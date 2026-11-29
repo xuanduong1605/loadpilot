@@ -20,6 +20,8 @@ server:
         same-site: lax
         path: /
   tomcat:
+    remoteip:
+      internal-proxies: '127\.0\.0\.1|::1|0:0:0:0:0:0:0:1'
     threads:
       max: 24
     max-http-form-post-size: 64KB

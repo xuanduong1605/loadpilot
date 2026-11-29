@@ -1,0 +1,123 @@
+'use client';
+
+import { useEffect, useState, type FormEvent } from 'react';
+import { Button, Notice, TextField } from '../../components/form-controls';
+import { mutate } from '../../lib/api';
+import type { ConnectionView } from './connection-types';
+import type { Target } from './types';
+import styles from './targets.module.css';
+
+export function ExecutionCredentialForm({ target, connection, encryptionAvailable, onSaved }: {
+  target: Target; connection: ConnectionView; encryptionAvailable: boolean; onSaved: (view: ConnectionView) => void;
+}) {
+  const [secure, setSecure] = useState<boolean>();
+  const worker = connection.worker;
+  const [editing, setEditing] = useState(false);
+  const [url, setUrl] = useState('');
+  const [ca, setCa] = useState('');
+  const [namespace, setNamespace] = useState('');
+  const [token, setToken] = useState('');
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState<{ revision: number; renewed: boolean }>();
+  const [check, setCheck] = useState<{ state: string; message: string }>();
+  const [checking, setChecking] = useState(false);
+
+  useEffect(() => setSecure(window.isSecureContext), []);
+  useEffect(() => {
+    if (editing) document.getElementById('worker-api-url')?.focus();
+    else if (saved) document.getElementById('edit-worker-token')?.focus();
+  }, [editing, saved]);
+
+  function edit() {
+    setUrl(worker?.url ?? '');
+    setCa(worker?.ca ?? '');
+    setNamespace(worker?.namespace ?? '');
+    setSaved(undefined);
+    setEditing(true);
+  }
+
+  function close() {
+    setEditing(false);
+    setToken('');
+    setAcknowledged(false);
+    setError('');
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!secure || !encryptionAvailable || !acknowledged || !token.trim() || !url.trim() || !namespace.trim() || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await mutate<ConnectionView>(`/api/integrations/targets/${target.id}/execution-credential`, 'PUT', {
+        version: worker?.version ?? 0, targetRevision: target.revision, url: url.trim(), ca: ca.trim(),
+        namespace: namespace.trim(), token: token.trim(), scopeAcknowledged: acknowledged,
+      });
+      onSaved(result);
+      close();
+      setCheck(undefined);
+      if (result.worker) setSaved({ revision: result.worker.revision, renewed: result.worker.revision === worker?.revision });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Cannot save the execution credential.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function checkConnection() {
+    setChecking(true);
+    setCheck(undefined);
+    try {
+      setCheck(await mutate<{ state: string; message: string }>(
+        `/api/integrations/targets/${target.id}/execution-credential/check`, 'POST', {}));
+    } catch (reason) {
+      setCheck({ state: 'UNAVAILABLE', message: reason instanceof Error ? reason.message : 'Cannot complete the worker connection check.' });
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  return <section className={styles.panel} aria-labelledby="execution-credential-title">
+    <h2 id="execution-credential-title">Worker execution credential</h2>
+    <p>{worker?.legacy ? 'This worker uses a migrated connection. Set a scoped worker token to enable renewal during recovery.'
+      : worker ? `Runner namespace ${worker.namespace} · Worker revision ${worker.revision}`
+      : 'Configure the worker API and a ServiceAccount scoped to the approved runner namespace.'}</p>
+    {saved && <Notice title={saved.renewed ? 'Worker token renewed' : 'Worker connection saved'}>
+      {saved.renewed ? `The verified account and worker revision ${saved.revision} remain in use.`
+        : `Bind the execution grant to worker revision ${saved.revision}, then renew signed runtime evidence.`}
+    </Notice>}
+    {check && <Notice title={check.state === 'READY' ? 'Worker connection verified' : 'Worker connection needs attention'}
+      tone={check.state === 'READY' ? 'info' : 'error'}>{check.message}</Notice>}
+    {secure === false && <Notice title="Use a secure connection" tone="error">Open Loadpilot over HTTPS before entering the worker token.</Notice>}
+    {!encryptionAvailable && <Notice title="Credential storage unavailable" tone="error">Ask the platform operator to configure connection encryption.</Notice>}
+    {editing ? <form className={styles.form} onSubmit={save} aria-busy={busy} autoComplete="off">
+      {error && <Notice title="Worker token was not saved" tone="error">{error}</Notice>}
+      <TextField id="worker-api-url" label="Worker Kubernetes API URL" type="url" maxLength={2048} required
+        disabled={busy} value={url} onChange={event => setUrl(event.target.value)} />
+      <TextField id="worker-runner-namespace" label="Runner namespace" maxLength={63} required
+        disabled={busy} value={namespace} onChange={event => setNamespace(event.target.value)} />
+      <div>
+        <label htmlFor="worker-api-ca">Worker CA certificate</label>
+        <textarea id="worker-api-ca" rows={3} maxLength={16384} value={ca} disabled={busy}
+          onChange={event => setCa(event.target.value)} aria-describedby="worker-api-ca-hint" />
+        <p id="worker-api-ca-hint" className={styles.hint}>Paste the PEM certificate when the worker cluster uses a private CA.</p>
+      </div>
+      <TextField id="worker-execution-token" label="Worker ServiceAccount token" type="password" autoComplete="new-password"
+        spellCheck={false} maxLength={8192} required disabled={busy} value={token} onChange={event => setToken(event.target.value)}
+        hint="The token is stored encrypted and cannot be read back." />
+      <label className={styles.confirm}><input type="checkbox" checked={acknowledged} disabled={busy} required
+        onChange={event => setAcknowledged(event.target.checked)} /> This token is scoped to the approved runner namespace and required worker permissions.</label>
+      <div className={styles.actions}>
+        <Button type="submit" busy={busy} disabled={!secure || !encryptionAvailable || !token.trim() || !url.trim() || !namespace.trim() || !acknowledged}>Verify and save</Button>
+        <Button variant="secondary" disabled={busy} onClick={close}>Cancel</Button>
+      </div>
+    </form> : <div className={styles.actions}>
+      <Button id="edit-worker-token" variant="secondary" disabled={!secure || !encryptionAvailable || checking} onClick={edit}>
+        {worker ? 'Edit worker connection' : 'Set up worker connection'}
+      </Button>
+      {worker && <Button variant="secondary" busy={checking} onClick={() => void checkConnection()}>Check worker connection</Button>}
+    </div>}
+  </section>;
+}

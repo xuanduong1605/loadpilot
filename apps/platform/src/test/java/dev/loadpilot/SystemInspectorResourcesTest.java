@@ -37,11 +37,12 @@ class SystemInspectorResourcesTest {
         try {
             var id=UUID.randomUUID();String origin="https://127.0.0.1:"+server.getAddress().getPort();var targets=mock(TargetStore.class);var connections=mock(ConnectionStore.class);
             when(targets.get(id)).thenReturn(new Target(id,"fixture",origin+"/must-not-probe","STAGING","fixture","api","api",null,null,1,Instant.now(),Instant.now(),null));
-            when(connections.kubernetesMaterial(id)).thenReturn(new ConnectionStore.KubernetesMaterial(1,origin,cert.certificatePem(),"fixture-token"));
+            when(connections.inspectionKubernetesMaterial(id)).thenReturn(new ConnectionStore.KubernetesMaterial(1,origin,cert.certificatePem(),"fixture-token"));
             var inspector=new SystemInspector(targets,connections,new EndpointPolicy(origin,"127.0.0.1"),new ObjectMapper());
             var result=inspector.resources(id);assertThat(result.metrics().state()).isEqualTo("READY");assertThat(result.pods()).hasSize(1);assertThat(result.pods().getFirst().usage().cpuMillicores()).isEqualByComparingTo("50");
             assertThat(result.pods().getFirst().usage().memoryBytes()).isEqualByComparingTo("67108864");assertThat(result.api().state()).isEqualTo("NOT_COLLECTED");assertThat(result.prometheus().state()).isEqualTo("NOT_COLLECTED");
             verify(connections,never()).material(id);
+            verify(connections,never()).kubernetesMaterial(id);
             assertThat(requests).containsExactly("GET /apis/apps/v1/namespaces/fixture/deployments/api","GET /apis/apps/v1/namespaces/fixture/replicasets","GET /api/v1/namespaces/fixture/pods","GET /apis/metrics.k8s.io/v1beta1/namespaces/fixture/pods");
         } finally {server.stop(0);executor.shutdownNow();}
     }

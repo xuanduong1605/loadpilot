@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice } from '../../components/form-controls';
 import { api } from '../../lib/api';
 import { ConnectionForm } from './connection-form';
+import { ExecutionCredentialForm } from './execution-credential-form';
 import { useConnectionChecks } from './connection-checks';
 import { Icon } from '../../components/icon';
 import { ResourceChart } from './resource-chart';
@@ -75,14 +76,17 @@ export function ConnectionPanel(props: PanelProps) {
   const stale = !!snapshot && now - Date.parse(snapshot.collectedAt) > 30_000;
   if (screen === 'settings') {
     if (editing && connection && policy) return <ConnectionForm target={target} connection={connection} policy={policy} onCancel={() => setEditing(false)} onSaved={props.onSaved} />;
-    return <section className={styles.resourcePanel} aria-labelledby="connection-settings-title">
+    return <><section className={styles.resourcePanel} aria-labelledby="connection-settings-title">
       <h2 id="connection-settings-title">Connection</h2>
       {error ? <><Notice title="Cannot load connection settings" tone="error">{error}</Notice><Button onClick={() => void load()}>Retry</Button></> :
         !connection || !policy ? <p role="status">Loading connection settings…</p> : <>
-          <p>{connection.revision ? 'Manage the saved Kubernetes endpoint, monitoring and credentials.' : 'Add Kubernetes connection settings to inspect this workload.'}</p>
+          <p>{connection.revision ? 'Manage the Kubernetes endpoint, inspection credentials, and monitoring.' : 'Add Kubernetes connection settings to inspect this workload.'}</p>
           <Button variant="secondary" onClick={() => setEditing(true)}>{connection.revision ? 'Edit connection' : 'Set up connection'}</Button>
         </>}
-    </section>;
+    </section>
+      {connection && policy && !error && <ExecutionCredentialForm target={target} connection={connection}
+        encryptionAvailable={policy.encryptionAvailable} onSaved={setConnection} />}
+    </>;
   }
   if (connection?.revision === 0) return <Notice title="Connect this system">Add a Kubernetes connection in <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Settings</Link> to see workload metrics and diagnostics.</Notice>;
   const summary = snapshot ? resourceSummary(snapshot) : null;

@@ -14,7 +14,15 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import dev.loadpilot.audit.TargetAudit;
+import dev.loadpilot.integrations.WorkerCredentialVerifier;
+import dev.loadpilot.integrations.k6.ExecutionClusterClients;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.junit.jupiter.api.BeforeEach;
+import java.net.InetAddress;
+import java.util.List;
+import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.ArgumentMatchers.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.*;
@@ -31,6 +39,14 @@ class ConnectionIntegrationTest {
     @Autowired dev.loadpilot.integrations.ConnectionStore connections;
     @Autowired MockMvc mvc; @Autowired TargetStore targets; @Autowired JdbcTemplate database; @Autowired ObjectMapper json;
     @MockitoSpyBean TargetAudit audit;
+    @MockitoBean WorkerCredentialVerifier verifier;
+    @MockitoBean ExecutionClusterClients clusters;
+    @BeforeEach void workerIdentityFixture() throws Exception {
+        when(verifier.verify(anyString(),anyString(),anyString(),anyString(),nullable(List.class),eq(true))).thenAnswer(call -> {
+            String token=call.getArgument(2);
+            return new WorkerCredentialVerifier.Identity("system:serviceaccount:fixture:worker", token.equals("other-account-token") ? "other-uid" : "worker-uid");
+        });
+    }
     @Autowired @org.springframework.beans.factory.annotation.Qualifier("connectionRequestLimit")
     org.springframework.boot.web.servlet.FilterRegistrationBean<org.springframework.web.filter.OncePerRequestFilter> bodyLimit;
     Target create() { return targets.create(new TargetInput("Connection fixture " + java.util.UUID.randomUUID(),"https://fixture.example.invalid","STAGING","fixture","fixture-api","api",null,null,null),"admin"); }
@@ -38,9 +54,9 @@ class ConnectionIntegrationTest {
         var target=create();
         mvc.perform(put("/api/integrations/targets/"+target.id()+"/connection").with(csrf()).contentType("application/json").content(input(0,1).toString())).andExpect(status().isOk());
         database.update("UPDATE system_connection SET prometheus_token='unreadable-unused-fixture' WHERE target_id=?",target.id());
-        var material=connections.kubernetesMaterial(target.id());
-        assertThat(material.revision()).isEqualTo(1);assertThat(material.token()).isEqualTo("fixture-readonly-token");
-        assertThat(material.url()).isEqualTo("https://127.0.0.1:18443");assertThat(material.toString()).doesNotContain("fixture-readonly-token");
+        var material=connections.material(target.id());
+        assertThat(material.revision()).isEqualTo(1);assertThat(material.kubernetesToken()).isEqualTo("fixture-readonly-token");
+        assertThat(material.kubernetesUrl()).isEqualTo("https://127.0.0.1:18443");assertThat(material.toString()).doesNotContain("fixture-readonly-token");
     }
     ObjectNode input(long revision,long targetRevision) { return json.createObjectNode().put("revision",revision).put("targetRevision",targetRevision)
             .put("kubernetesUrl","https://127.0.0.1:18443").put("kubernetesCa","").put("kubernetesToken","fixture-readonly-token")
@@ -58,11 +74,95 @@ class ConnectionIntegrationTest {
         mvc.perform(put(url).with(csrf()).contentType("application/json").content(input(1,2).put("kubernetesToken","").toString()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2));
         assertThat(database.queryForObject("SELECT kubernetes_token FROM system_connection WHERE target_id=?",String.class,target.id())).isEqualTo(sealed);
-        mvc.perform(put(url).with(csrf()).contentType("application/json").content(input(2,3).put("kubernetesToken","").put("kubernetesUrl","https://127.0.0.1:18444").toString()))
+        mvc.perform(put(url).with(csrf()).contentType("application/json").content(input(2,2).put("kubernetesToken","").put("kubernetesUrl","https://127.0.0.1:18444").toString()))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("REPLACEMENT_TOKEN_REQUIRED"));
         mvc.perform(put(url).with(csrf()).contentType("application/json").content(input(1,2).toString())).andExpect(status().isConflict());
         assertThat(database.queryForObject("SELECT count(*) FROM access_audit WHERE action='CONNECTION_SAVED' AND object_id=?",Integer.class,target.id())).isEqualTo(2);
     }
+    @Test void workerConnectionUsesAnIndependentEndpointAndRevision() throws Exception {
+        var target = create();
+        String base = "/api/integrations/targets/" + target.id();
+        mvc.perform(put(base + "/connection").with(csrf()).contentType("application/json").content(input(0, 1).toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.worker").doesNotExist());
+        assertThat(connections.kubernetesMaterial(target.id())).isNull();
+        mvc.perform(put(base + "/execution-credential").with(csrf()).contentType("application/json")
+                .content(executionInput(0, 2).toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1))
+                .andExpect(jsonPath("$.worker.revision").value(1)).andExpect(jsonPath("$.worker.version").value(1))
+                .andExpect(jsonPath("$.worker.url").value("https://127.0.0.1:18444"))
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("fixture-worker-token"))));
+        assertThat(connections.kubernetesMaterial(target.id()).token()).isEqualTo("fixture-worker-token");
+        assertThat(connections.kubernetesMaterial(target.id()).url()).isEqualTo("https://127.0.0.1:18444");
+        assertThat(connections.material(target.id()).kubernetesToken()).isEqualTo("fixture-readonly-token");
+        assertThat(database.queryForObject("SELECT kubernetes_token FROM worker_connection WHERE target_id=?",
+                String.class, target.id())).isNotBlank().doesNotContain("fixture-worker-token");
+        mvc.perform(put(base + "/execution-credential").with(csrf()).contentType("application/json")
+                .content(executionInput(0, 2).toString())).andExpect(status().isConflict());
+        mvc.perform(put(base + "/connection").with(csrf()).contentType("application/json")
+                .content(input(1, 2).put("kubernetesToken", "second-inspection-token").toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2))
+                .andExpect(jsonPath("$.worker.revision").value(1)).andExpect(jsonPath("$.worker.version").value(1));
+        assertThat(targets.get(target.id()).revision()).isEqualTo(2);
+        assertThat(connections.kubernetesMaterial(target.id()).token()).isEqualTo("fixture-worker-token");
+    }
+
+    @Test void workerTokenRequiresDirectLoopbackOrHttpsAndSupportsSameAccountRenewalDuringRecovery() throws Exception {
+        var target = create();
+        String path = "/api/integrations/targets/" + target.id() + "/execution-credential";
+        var initial = executionInput(0, 1);
+        mvc.perform(put(path).with(csrf()).with(anonymous()).contentType("application/json").content(initial.toString()))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(put(path).contentType("application/json").content(initial.toString())).andExpect(status().isForbidden());
+        mvc.perform(put(path).with(csrf()).header("X-Forwarded-Proto", "http")
+                .contentType("application/json").content(initial.toString()))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("SECURE_TRANSPORT_REQUIRED"));
+        mvc.perform(put(path).with(csrf()).with(request -> { request.setServerName("public.example.invalid"); return request; })
+                .contentType("application/json").content(initial.toString()))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("SECURE_TRANSPORT_REQUIRED"));
+        mvc.perform(put(path).with(csrf()).contentType("application/json")
+                .content(initial.deepCopy().put("scopeAcknowledged", false).toString())).andExpect(status().isBadRequest());
+        mvc.perform(put(path).secure(true).with(csrf()).header("X-Forwarded-Proto", "https")
+                .contentType("application/json").content(initial.toString())).andExpect(status().isOk());
+
+        var draft = java.util.UUID.randomUUID();
+        var snapshot = java.util.UUID.randomUUID();
+        var run = java.util.UUID.randomUUID();
+        database.update("INSERT INTO experiment_draft(id,target_id,settings,created_by) VALUES (?,?,'{}','admin')", draft, target.id());
+        database.update("""
+                INSERT INTO experiment_input_snapshot(id,draft_id,draft_revision,sha256,inputs_json,created_by)
+                VALUES (?,?,1,?,'{}','admin')
+                """, snapshot, draft, "a".repeat(64));
+        database.update("""
+                INSERT INTO experiment_run(id,snapshot_id,target_id,request_key,status,deadline_at,created_by)
+                VALUES (?,?,?,?,'RECOVERY_REQUIRED',CURRENT_TIMESTAMP + INTERVAL '1 minute','admin')
+                """, run, snapshot, target.id(), java.util.UUID.randomUUID());
+        var binding = new ExecutionClusterClients.Binding(target.id(), 1, "https://127.0.0.1:18444", List.of("127.0.0.1"),
+                "fixture", List.of("RECOVER"), "a".repeat(64));
+        when(clusters.binding(target.id(), "fixture")).thenThrow(new ExecutionClusterClients.Problem(409, "stale"));
+        mvc.perform(put(path).with(csrf()).contentType("application/json").content(executionInput(1, 1).toString()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CONNECTION_IN_USE"));
+        doReturn(binding).when(clusters).binding(target.id(), "fixture");
+        when(clusters.workerCheckAddresses(binding)).thenReturn(List.of(InetAddress.getByName("127.0.0.1")));
+        mvc.perform(put(path).with(csrf()).contentType("application/json")
+                .content(executionInput(1, 1).put("token", "other-account-token").toString()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CONNECTION_IN_USE"));
+        mvc.perform(put(path).with(csrf()).contentType("application/json")
+                .content(executionInput(1, 1).put("url", "https://127.0.0.1:18443").toString()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CONNECTION_IN_USE"));
+        mvc.perform(put(path).with(csrf()).contentType("application/json")
+                .content(executionInput(1, 1).put("token", "renewed-worker-token").toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.worker.revision").value(1))
+                .andExpect(jsonPath("$.worker.version").value(2));
+        assertThat(connections.kubernetesMaterial(target.id()).token()).isEqualTo("renewed-worker-token");
+        assertThat(database.queryForObject("SELECT status FROM experiment_run WHERE id=?", String.class, run)).isEqualTo("RECOVERY_REQUIRED");
+    }
+
+    private ObjectNode executionInput(long version, long targetRevision) {
+        return json.createObjectNode().put("version", version).put("targetRevision", targetRevision)
+                .put("url", "https://127.0.0.1:18444").put("ca", "").put("namespace", "fixture")
+                .put("token", "fixture-worker-token").put("scopeAcknowledged", true);
+    }
+
     @Test void deniesUnapprovedOriginsInvalidCertificatesCsrfAndPublicHttpWithoutLeakingInput() throws Exception {
         var target=create(); String url="/api/integrations/targets/"+target.id()+"/connection";
         mvc.perform(put(url).with(csrf()).contentType("application/json").content(input(0,1).put("kubernetesUrl","https://unrelated.example.invalid").toString()))

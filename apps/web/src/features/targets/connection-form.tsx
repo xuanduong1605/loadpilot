@@ -44,7 +44,7 @@ export function ConnectionForm({ target, connection, policy, onSaved, onCancel }
   }
   return <form className={`${styles.form} ${styles.panel}`} onSubmit={save} aria-busy={pending} autoComplete="off">
     <h2>{connection.revision ? 'Edit connection' : 'Connect this system'}</h2>
-    {!secure && <Notice title="Use a secure connection" tone="error">Open Loadpilot over HTTPS or a loopback SSH tunnel before entering credentials.</Notice>}
+    {!secure && <Notice title="Use a secure connection" tone="error">Open Loadpilot over HTTPS before entering credentials.</Notice>}
     {!policy.encryptionAvailable && <Notice title="Connection setup is unavailable" tone="error">Ask the platform operator to configure the connection encryption key. Your system registration is still available.</Notice>}
     {error && <Notice title="Connection was not saved" tone="error">{error}</Notice>}
     <div className={styles.importBox}><label htmlFor="renew-connection-file">Import connection file (optional)</label>

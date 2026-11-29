@@ -35,6 +35,7 @@ class StartFlowIntegrationTest {
  @Autowired RunIntents runs;@Autowired RunStartProcessor processor;@Autowired StartWorkflows queue;@Autowired RunMonitor monitor;@Autowired RunMonitorStore monitorQueue;@Autowired ExperimentSnapshots.Store snapshots;
  @Autowired RunPartialResults partialResults;@Autowired WorkerHttpMetrics workerMetrics;
  @MockitoBean RuntimeAdmission admission;@MockitoBean ExecutionClusterClients clients;@MockitoBean SystemInspector inspector;
+ @MockitoBean WorkerConnections workers;
  // Explicit deterministic scheduler control; real schedule behavior has its own tests, no cross-test background I/O.
  @MockitoBean RunStartSchedule startSchedule;@MockitoBean RunMonitorSchedule monitorSchedule;@MockitoBean RunPartialResultSchedule partialSchedule;
  ExperimentSnapshotIntegrationTest helper;KubernetesWorkerActivatorTest.Fixture server;
@@ -43,7 +44,19 @@ class StartFlowIntegrationTest {
   helper=new ExperimentSnapshotIntegrationTest();context.getAutowireCapableBeanFactory().autowireBean(helper);
   server=new KubernetesWorkerActivatorTest().new Fixture();server.fresh=true;
   when(admission.available()).thenReturn(true);
+  when(workers.check(any())).thenReturn(new WorkerCredentialVerifier.Check(WorkerCredentialVerifier.State.READY));
   when(admission.verify(any())).thenAnswer(c->{K6PlanEnvelope.Prepared p=c.getArgument(0);server.configure(p);return new RuntimeAdmission.Grant(UUID.randomUUID(),p.sha256(),Instant.now().plusSeconds(600),"a".repeat(64));});
+ }
+ @Test void workerConnectionFailureBlocksQueueAndExplainsTheReason() throws Exception {
+  var request=input();
+  when(workers.check(any())).thenReturn(new WorkerCredentialVerifier.Check(WorkerCredentialVerifier.State.AUTHENTICATION_FAILED));
+  mvc.perform(get("/api/experiments/runs/start-readiness?snapshotId="+request.snapshotId()))
+      .andExpect(status().isOk()).andExpect(jsonPath("$.gate").value("WORKER_CONNECTION_NOT_READY"))
+      .andExpect(jsonPath("$.workerState").value("AUTHENTICATION_FAILED"));
+  mvc.perform(post("/api/experiments/runs").with(csrf()).contentType("application/json").content(json.writeValueAsString(request)))
+      .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.message").value(WorkerCredentialVerifier.State.AUTHENTICATION_FAILED.message()));
+  assertThat(db.queryForObject("SELECT count(*) FROM experiment_run WHERE snapshot_id=?",Integer.class,request.snapshotId())).isZero();
+  assertThat(server.requests).isEmpty();
  }
  @AfterEach void cleanup(){
   try{for(UUID id:owned){helper.closeObservationFixture(id);db.update("UPDATE experiment_start_workflow SET state='HALTED',reason='STOP_REQUESTED',lease_token=NULL,lease_until=NULL WHERE run_id=? AND state IN ('QUEUED','DISPATCHING')",id);}}finally{if(server!=null)server.close();}
@@ -154,7 +167,7 @@ class StartFlowIntegrationTest {
  }
  @Test void queuedStopAndUnavailableAdmissionCannotCreateWorkers() throws Exception {
   var request=input();when(admission.available()).thenReturn(false);
-  var disabled=new RunStarts(runs,queue,admission,false);
+  var disabled=new RunStarts(runs,queue,admission,snapshots,workers,false);
   assertThat(disabled.readiness(request.snapshotId()).gate()).isEqualTo(RunStarts.Gate.MONITOR_DISABLED);
   String readiness="/api/experiments/runs/start-readiness?snapshotId="+request.snapshotId();
   mvc.perform(get(readiness)).andExpect(status().isOk()).andExpect(jsonPath("$.gate").value("RUNTIME_ADMISSION_UNCONFIGURED"));

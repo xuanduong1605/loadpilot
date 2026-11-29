@@ -11,15 +11,23 @@ import okhttp3.*;
 /** One destination, fixed DNS resolution, validated TLS and bounded GET responses. */
 public final class ReadOnlyHttp implements AutoCloseable {
     public static final int MAX_BYTES = 2 * 1024 * 1024;
+    private static final String SELF_IDENTITY = "/apis/authentication.k8s.io/v1/selfsubjectreviews";
+    private static final String SELF_ACCESS = "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews";
     private final ApiClient api;
     private final OkHttpClient http;
     private final String token;
+    private final String base;
     public ReadOnlyHttp(EndpointPolicy policy, String base, String ca, String token, boolean tls) throws IOException {
+        this(policy, base, ca, token, tls, null, false);
+    }
+    ReadOnlyHttp(EndpointPolicy policy, String base, String ca, String token, boolean tls,
+                 List<InetAddress> pinned, boolean allowSelfReviews) throws IOException {
         URI uri = policy.validate(base, tls);
         String host = uri.getHost().replace("[", "").replace("]", "");
-        List<InetAddress> addresses = policy.resolve(host);
+        List<InetAddress> addresses = pinned == null ? policy.resolve(host) : policy.check(pinned);
         this.token = token;
-        api = new ApiClient().setBasePath(base.replaceAll("/+$", ""));
+        this.base = base.replaceAll("/+$", "");
+        api = new ApiClient().setBasePath(this.base);
         if (!ca.isBlank()) api.setSslCaCert(new ByteArrayInputStream(ca.getBytes(StandardCharsets.US_ASCII)));
         api.setApiKey(token); api.setApiKeyPrefix("Bearer");
         http = api.getHttpClient().newBuilder().proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
@@ -30,7 +38,10 @@ public final class ReadOnlyHttp implements AutoCloseable {
                 }).addInterceptor(chain -> {
                     HttpUrl destination = chain.request().url();
                     int port = uri.getPort() < 0 ? "https".equals(uri.getScheme()) ? 443 : 80 : uri.getPort();
-                    if (!"GET".equals(chain.request().method()) || !host.equalsIgnoreCase(destination.host())
+                    boolean selfReview = allowSelfReviews && "POST".equals(chain.request().method())
+                            && destination.query() == null
+                            && (destination.encodedPath().equals(SELF_IDENTITY) || destination.encodedPath().equals(SELF_ACCESS));
+                    if ((!"GET".equals(chain.request().method()) && !selfReview) || !host.equalsIgnoreCase(destination.host())
                             || port != destination.port() || !uri.getScheme().equals(destination.scheme()))
                         throw new IOException("Read-only destination policy rejected request");
                     Response response = chain.proceed(chain.request());
@@ -47,7 +58,15 @@ public final class ReadOnlyHttp implements AutoCloseable {
     public ApiClient api() { return api; }
     public record Result(int status, String body) {}
     public Result get(String url) throws IOException {
-        Request.Builder request = new Request.Builder().url(url).get().header("Accept", "application/json");
+        return send(new Request.Builder().url(url).get());
+    }
+    Result reviewIdentity(String json) throws IOException { return review(SELF_IDENTITY, json); }
+    Result reviewAccess(String json) throws IOException { return review(SELF_ACCESS, json); }
+    private Result review(String path, String json) throws IOException {
+        return send(new Request.Builder().url(base + path).post(RequestBody.create(json, MediaType.get("application/json"))));
+    }
+    private Result send(Request.Builder request) throws IOException {
+        request.header("Accept", "application/json");
         if (!token.isEmpty()) request.header("Authorization", "Bearer " + token);
         try (Response response = http.newCall(request.build()).execute()) {
             return new Result(response.code(), response.body() == null ? "" : response.body().string());

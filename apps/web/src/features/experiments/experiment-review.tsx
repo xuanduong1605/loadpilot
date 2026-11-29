@@ -27,7 +27,8 @@ type Inputs = {
 };
 type Preview = { inputs: Inputs; sha256: string };
 type Snapshot = Preview & { id: string; createdBy: string; createdAt: string; runtimeCheckRequired: boolean; executionAvailable: boolean };
-type StartReadiness = { gate: 'READY' | 'MONITOR_DISABLED' | 'RUNTIME_ADMISSION_UNCONFIGURED'; message: string; existingRunId: string | null };
+type StartReadiness = { gate: 'READY' | 'MONITOR_DISABLED' | 'RUNTIME_ADMISSION_UNCONFIGURED' | 'WORKER_CONNECTION_NOT_READY';
+  message: string; existingRunId: string | null };
 type StartResponse = { id: string; snapshotId: string; requestKey: string };
 
 function startRequestKey(snapshot: Snapshot) {
@@ -101,7 +102,8 @@ function StartExperiment({ snapshot }: { snapshot: Snapshot }) {
     {checkError && <Notice title={needsReview ? 'Fresh input review required' : 'Cannot check execution readiness'} tone="error">{checkError.message}{needsReview && ' Save the draft again, then review and finalize its new revision.'}</Notice>}
     {needsReview && <div><Link className={guide.secondary} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}`}>Review a new draft revision</Link></div>}
     {readiness?.existingRunId && <div><Link className={guide.button} href={`/experiments/monitor/?run=${encodeURIComponent(readiness.existingRunId)}`}>Open run</Link></div>}
-    {readiness && !readiness.existingRunId && !startReady && <Notice title={readiness.gate === 'MONITOR_DISABLED' ? 'Execution monitoring is disabled' : 'Runtime admission is unavailable'}>{readiness.message}</Notice>}
+    {readiness && !readiness.existingRunId && !startReady && <Notice title={readiness.gate === 'MONITOR_DISABLED' ? 'Execution monitoring is disabled'
+      : readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Worker connection needs attention' : 'Runtime admission is unavailable'}>{readiness.message}</Notice>}
     {((checkError && !needsReview) || (readiness && !startReady && !readiness.existingRunId)) && <div><Button variant="secondary" onClick={recheck}>Check again</Button></div>}
     {startReady && <>
       <p>Starting queues these inputs for runtime admission. The worker can launch after the checks pass.</p>

@@ -68,7 +68,7 @@ export function RegistrationForm({ onSaved, onCancel }: { onSaved: (target: Targ
     </div>
     {error && <Notice title="System was not saved" tone="error">{error}</Notice>}
     {connect && <>
-      {!secure && <Notice title="Use a secure connection" tone="error">Open Loadpilot over HTTPS or a loopback SSH tunnel before importing or entering credentials. You can still register details only.</Notice>}
+      {!secure && <Notice title="Use a secure connection" tone="error">Open Loadpilot over HTTPS before importing or entering credentials. You can still register details only.</Notice>}
       {policy && !policy.encryptionAvailable && <Notice title="Connection setup is unavailable" tone="error">Ask the platform operator to configure the connection encryption key. You can still register details only.</Notice>}
       <section className={styles.importBox} aria-label="Quick connection setup">
         <h2>Connect from your Kubernetes PC</h2>

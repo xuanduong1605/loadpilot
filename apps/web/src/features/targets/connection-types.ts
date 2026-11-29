@@ -1,5 +1,6 @@
 export type ConnectionView = { revision: number; kubernetesUrl: string; kubernetesCa: string; hasKubernetesToken: boolean;
-  prometheusUrl: string; prometheusCa: string; hasPrometheusToken: boolean; updatedAt: string | null };
+  prometheusUrl: string; prometheusCa: string; hasPrometheusToken: boolean; updatedAt: string | null;
+  worker?: { revision: number; version: number; url: string; ca: string; namespace: string | null; legacy: boolean } | null };
 export type ConnectionPolicy = { encryptionAvailable: boolean; allowedOrigins: string[] };
 export type Check = { state: string; message: string; checkedAt: string; source: string; httpStatus: number | null };
 export type Usage = { state: string; timestamp: string | null; window: string | null; cpuMillicores: number | null; memoryBytes: number | null };

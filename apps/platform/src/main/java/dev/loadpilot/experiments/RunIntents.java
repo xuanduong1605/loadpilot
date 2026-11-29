@@ -59,11 +59,7 @@ public class RunIntents {
         db.queryForObject("SELECT id FROM registered_target WHERE id=? FOR UPDATE", UUID.class, input.target().id());
         if (runForSnapshot(snapshot.id()) != null) throw new ExperimentDrafts.Problem(409, "This snapshot already has a run. Retry its original start key or review a new draft revision.");
         verifyScope(input);
-        boolean targetOccupied=Boolean.TRUE.equals(db.queryForObject("""
-            SELECT EXISTS (SELECT 1 FROM experiment_run r WHERE r.target_id=?
-                AND (r.status IN ('QUEUED','SUBMITTING','RUNNING','STOPPING','RECOVERY_REQUIRED') OR %s))
-            """.formatted(WorkerRecoveryStore.UNVERIFIED_RESOURCES),Boolean.class,input.target().id()));
-        if(targetOccupied)
+        if(hasActiveOrUnresolvedRun(input.target().id()))
             throw new ExperimentDrafts.Problem(409, "This target already has an active or unresolved run.");
         UUID id=UUID.randomUUID(), attempt=UUID.randomUUID(), shard=UUID.randomUUID();
         db.update("INSERT INTO experiment_run(id,snapshot_id,target_id,request_key,status,deadline_at,created_by) VALUES (?,?,?,?,'QUEUED',CURRENT_TIMESTAMP + ? * INTERVAL '1 second',?)",
@@ -72,6 +68,12 @@ public class RunIntents {
         db.update("INSERT INTO experiment_operation(id,attempt_id,kind,status) VALUES (?,?,'SUBMIT','PENDING')", UUID.randomUUID(),attempt);
         audit(actor,"RUN_RESERVED",id);
         return get(id);
+    }
+    public boolean hasActiveOrUnresolvedRun(UUID targetId) {
+        return Boolean.TRUE.equals(db.queryForObject("""
+            SELECT EXISTS (SELECT 1 FROM experiment_run r WHERE r.target_id=?
+                AND (r.status IN ('QUEUED','SUBMITTING','RUNNING','STOPPING','RECOVERY_REQUIRED') OR %s))
+            """.formatted(WorkerRecoveryStore.UNVERIFIED_RESOURCES),Boolean.class,targetId));
     }
     private UUID runForSnapshot(UUID snapshotId) {
         return db.queryForList("SELECT id FROM experiment_run WHERE snapshot_id=?", UUID.class, snapshotId).stream().findFirst().orElse(null);

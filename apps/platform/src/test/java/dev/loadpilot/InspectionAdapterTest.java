@@ -12,12 +12,25 @@ import static org.mockito.Mockito.*;
 
 class InspectionAdapterTest {
     private SystemInspector inspector(InspectionFixture fixture, String token, String ca) {
+        return inspector(fixture, token, ca, false);
+    }
+    private SystemInspector inspector(InspectionFixture fixture, String token, String ca, boolean prometheusUnavailable) {
         var targets = mock(TargetStore.class);
         var connections = mock(ConnectionStore.class);
         var id = UUID.fromString("00000000-0000-0000-0000-000000000001");
         when(targets.get(id)).thenReturn(new Target(id,"Fixture",fixture.apiOrigin()+"/health","STAGING","fixture","fixture-api","api",null,null,1,Instant.now(),Instant.now(),null));
-        when(connections.material(id)).thenReturn(new ConnectionStore.Material(1,fixture.origin(),ca,token,fixture.origin(),ca,token));
+        when(connections.material(id)).thenReturn(new ConnectionStore.Material(1,fixture.origin(),ca,token,fixture.origin(),ca,token,
+                false, prometheusUnavailable));
         return new SystemInspector(targets,connections,new EndpointPolicy(fixture.origin()+","+fixture.apiOrigin(),"127.0.0.1"),new ObjectMapper());
+    }
+    @Test void anUnreadablePrometheusCredentialKeepsKubernetesAvailable() throws Exception {
+        try (var fixture = new InspectionFixture(0,0)) {
+            var result = inspect(inspector(fixture,"fixture-readonly-token",fixture.ca,true));
+            assertThat(result.kubernetes().state()).isEqualTo("READY");
+            assertThat(result.metrics().state()).isEqualTo("READY");
+            assertThat(result.prometheus().state()).isEqualTo("CONNECTION_UNAVAILABLE");
+            assertThat(fixture.requests).noneMatch(request -> request.contains("/-/ready") || request.contains("/api/v1/query"));
+        }
     }
     private Inspection inspect(SystemInspector inspector) { return inspector.inspect(UUID.fromString("00000000-0000-0000-0000-000000000001")); }
     @Test void realTlsJavaClientFiltersOwnershipAndRetainsUnitsAndSampleTime() throws Exception {

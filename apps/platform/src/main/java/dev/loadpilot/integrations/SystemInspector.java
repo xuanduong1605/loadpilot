@@ -45,7 +45,7 @@ public class SystemInspector {
             try {
                 if(includeProbes) config=connections.material(id);
                 else {
-                    var kube=connections.kubernetesMaterial(id);
+                    var kube=connections.inspectionKubernetesMaterial(id);
                     config=kube==null?null:new ConnectionStore.Material(kube.revision(),kube.url(),kube.ca(),kube.token(),"","","");
                 }
             }
@@ -57,9 +57,11 @@ public class SystemInspector {
                 Check missing = check("NOT_CONFIGURED", "Configure a connection to inspect this system.", "Configuration", null);
                 return new Inspection(id, target.revision(), 0, Instant.now(), api, missing, missing, missing, null, List.of());
             }
-            var kube = kubernetes(target, config);
+            Check kubeUnavailable = check("CONNECTION_UNAVAILABLE", "Kubernetes inspection credential is unavailable.", "Kubernetes", null);
+            var kube = config.kubernetesUnavailable() ? new Kubernetes(kubeUnavailable, kubeUnavailable, null, List.of()) : kubernetes(target, config);
             Check prom = !includeProbes ? check("NOT_COLLECTED", "Prometheus readiness is not part of resource polling.", "Prometheus", null)
                     : config.prometheusUrl().isEmpty() ? check("NOT_CONFIGURED", "Prometheus is not configured.", "Prometheus", null)
+                    : config.prometheusUnavailable() ? check("CONNECTION_UNAVAILABLE", "Prometheus credential is unavailable.", "Prometheus", null)
                     : prometheus(config, target.namespace());
             return new Inspection(id, target.revision(), config.revision(), Instant.now(), api, kube.state, kube.metrics, prom, kube.workload, kube.pods);
         } finally { capacity.release(); }

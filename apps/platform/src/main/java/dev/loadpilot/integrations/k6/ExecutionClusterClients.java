@@ -54,11 +54,19 @@ public class ExecutionClusterClients {
         var grant=grants.get(targetId);
         if(grant==null || !grant.namespace().equals(namespace)) throw new Problem(403,"Execution cluster scope is not allowed.");
         var view=connections.view(targetId);
-        if(view==null || view.revision()!=grant.revision()) throw new Problem(409,"Execution connection revision changed.");
-        URI endpoint;try{endpoint=origin(view.kubernetesUrl());}catch(RuntimeException invalid){throw new Problem(403,"Stored execution endpoint is invalid.");}
+        var worker=view==null?null:view.worker();
+        if(worker==null) throw new Problem(503,"Worker connection is not configured.");
+        if(worker.revision()!=grant.revision()) throw new Problem(409,"Execution connection revision changed.");
+        if(worker.namespace()!=null && !namespace.equals(worker.namespace())) throw new Problem(403,"Stored worker namespace differs from its operator grant.");
+        URI endpoint;try{endpoint=origin(worker.url());}catch(RuntimeException invalid){throw new Problem(403,"Stored execution endpoint is invalid.");}
         if(!endpoint.equals(grant.origin())) throw new Problem(409,"Stored execution endpoint differs from its operator grant.");
-        return new Binding(targetId,view.revision(),endpoint.toString(),grant.addresses().stream().map(InetAddress::getHostAddress).toList(),namespace,
-                grant.operations().stream().map(Enum::name).toList(),K6PlanEnvelope.hash(view.kubernetesCa()==null?"":view.kubernetesCa()));
+        return new Binding(targetId,worker.revision(),endpoint.toString(),grant.addresses().stream().map(InetAddress::getHostAddress).toList(),namespace,
+                grant.operations().stream().map(Enum::name).toList(),K6PlanEnvelope.hash(worker.ca()==null?"":worker.ca()));
+    }
+    public List<InetAddress> workerCheckAddresses(Binding expected) {
+        if (!expected.equals(binding(expected.targetId(), expected.namespace())))
+            throw new Problem(409, "Execution cluster binding changed after review.");
+        return grants.get(expected.targetId()).addresses();
     }
     public Session openBound(Scope scope,Binding expected) {
         return openBound(scope,expected,null,null,null,null);
