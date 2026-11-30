@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.node.*;
 import com.sun.net.httpserver.*;
 import dev.loadpilot.integrations.ConnectionStore;
 import dev.loadpilot.integrations.k6.*;
+import io.kubernetes.client.openapi.JSON;
+import io.kubernetes.client.openapi.models.V1Job;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.time.*;
@@ -19,6 +21,21 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class KubernetesProbeCollectorTest {
+    private static final Map<String, String> OPTIONAL_JOB_ARRAYS = Map.ofEntries(
+            Map.entry("/template/metadata/finalizers", "\"fixture.invalid/keep\""),
+            Map.entry("/template/metadata/ownerReferences", "{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"name\":\"foreign\",\"uid\":\"foreign-uid\"}"),
+            Map.entry("/template/spec/affinity/nodeAffinity/preferredDuringSchedulingIgnoredDuringExecution", "{\"weight\":1,\"preference\":{\"matchExpressions\":[{\"key\":\"foreign\",\"operator\":\"Exists\"}]}}"),
+            Map.entry("/template/spec/affinity/nodeAffinity/requiredDuringSchedulingIgnoredDuringExecution/nodeSelectorTerms/0/matchExpressions", "{\"key\":\"foreign\",\"operator\":\"Exists\"}"),
+            Map.entry("/template/spec/containers/0/resizePolicy", "{\"resourceName\":\"cpu\",\"restartPolicy\":\"NotRequired\"}"),
+            Map.entry("/template/spec/containers/0/resources/claims", "{\"name\":\"foreign\"}"),
+            Map.entry("/template/spec/containers/0/restartPolicyRules", "{\"action\":\"Restart\",\"exitCodes\":{\"operator\":\"In\",\"values\":[1]}}"),
+            Map.entry("/template/spec/containers/0/securityContext/capabilities/add", "\"CHOWN\""),
+            Map.entry("/template/spec/dnsConfig/options", "{\"name\":\"ndots\",\"value\":\"2\"}"),
+            Map.entry("/template/spec/dnsConfig/searches", "\"fixture.invalid\""),
+            Map.entry("/template/spec/securityContext/supplementalGroups", "12345"),
+            Map.entry("/template/spec/securityContext/sysctls", "{\"name\":\"net.ipv4.ip_unprivileged_port_start\",\"value\":\"1024\"}"),
+            Map.entry("/template/spec/volumes/0/configMap/items", "{\"key\":\"entry.js\",\"path\":\"altered.js\"}"));
+
     final ObjectMapper json=new ObjectMapper().findAndRegisterModules();
     final Instant now=Instant.parse("2026-11-06T00:00:00Z");
     final RuntimeProbePlan builder=new RuntimeProbePlan(json);
@@ -48,14 +65,19 @@ class KubernetesProbeCollectorTest {
                     spec.remove("ingress");
                     if(spec.path("egress").isArray() && spec.path("egress").isEmpty())spec.remove("egress");
                 }
-                if(field.equals("job"))((ObjectNode)resource.at("/spec/template/metadata")).putNull("creationTimestamp");
+                if(field.equals("job")) {
+                    ((ObjectNode)resource.at("/spec/template/metadata")).putNull("creationTimestamp");
+                    omitReviewedEmptyArrays(resource.path("spec"), "");
+                }
                 reads.put(paths.get(i),resource.toString());
             }
             reads.put(paths.get(3),"{\"metadata\":{\"name\":\"node-a\",\"uid\":\"node-uid\",\"resourceVersion\":\"1\"},\"status\":{\"conditions\":[{\"type\":\"Ready\",\"status\":\"True\"}]}}");
             var job=(ObjectNode)json.readTree(reads.get(paths.get(2)));boolean negative=Set.of(RuntimeProbePlan.Phase.LATE_GUARD,RuntimeProbePlan.Phase.EXPIRED_GUARD,RuntimeProbePlan.Phase.DEADLINE).contains(phase);
             if(phase!=RuntimeProbePlan.Phase.CLOCK)job.putObject("status").putArray("conditions").addObject().put("type",negative?"Failed":"Complete").put("status","True").put("reason",phase==RuntimeProbePlan.Phase.DEADLINE?"DeadlineExceeded":negative?"BackoffLimitExceeded":"CompletionsReached");reads.put(paths.get(2),job.toString());
             var pod=json.createObjectNode();var meta=pod.putObject("metadata");meta.put("name",podName).put("namespace",ns).put("uid","pod-uid").put("resourceVersion","1");meta.set("labels",body.path("job").path("spec").path("template").path("metadata").path("labels"));meta.set("annotations",body.path("job").path("spec").path("template").path("metadata").path("annotations"));meta.putArray("ownerReferences").addObject().put("name",name).put("kind","Job").put("uid","job-uid").put("controller",true);
-            pod.set("spec",body.path("job").path("spec").path("template").path("spec").deepCopy());((ObjectNode)pod.path("spec")).put("nodeName","node-a");var status=pod.putObject("status");status.put("startTime",now.plusSeconds(1).toString()).put("phase",phase==RuntimeProbePlan.Phase.CLOCK?"Running":negative?"Failed":"Succeeded");if(phase==RuntimeProbePlan.Phase.DEADLINE)status.put("reason","DeadlineExceeded");
+            pod.set("spec",body.path("job").path("spec").path("template").path("spec").deepCopy());
+            omitReviewedEmptyArrays(pod.path("spec"), "/template/spec");
+            ((ObjectNode)pod.path("spec")).put("nodeName","node-a");var status=pod.putObject("status");status.put("startTime",now.plusSeconds(1).toString()).put("phase",phase==RuntimeProbePlan.Phase.CLOCK?"Running":negative?"Failed":"Succeeded");if(phase==RuntimeProbePlan.Phase.DEADLINE)status.put("reason","DeadlineExceeded");
             var container=status.putArray("containerStatuses").addObject();container.put("name","k6").put("restartCount",0).put("imageID",body.path("job").path("spec").path("template").path("spec").path("containers").get(0).path("image").asText());
             if(phase==RuntimeProbePlan.Phase.CLOCK){container.putObject("state").putObject("running").put("startedAt",now.plusSeconds(1).toString());reads.put(paths.get(6),now.plusSeconds(2)+" LP_PROBE_CLOCK:"+body.path("probeId").asText()+":node-uid:"+now.plusSeconds(2).toEpochMilli()+"\n");}
             else{
@@ -68,6 +90,36 @@ class KubernetesProbeCollectorTest {
         String origin(){return "https://127.0.0.1:"+server.getAddress().getPort();}
         KubernetesProbeCollector collector(){return new KubernetesProbeCollector(clients,json,clock);}
         public void close(){server.stop(0);executor.shutdownNow();}
+    }
+
+    private static void omitReviewedEmptyArrays(JsonNode spec, String prefix) {
+        for (String jobPath : OPTIONAL_JOB_ARRAYS.keySet()) {
+            if (!jobPath.startsWith(prefix)) continue;
+            String path = jobPath.substring(prefix.length());
+            assertThat(spec.at(path).isArray() && spec.at(path).isEmpty()).as(path).isTrue();
+            arrayParent(spec, path).remove(path.substring(path.lastIndexOf('/') + 1));
+        }
+    }
+
+    private static ObjectNode arrayParent(JsonNode spec, String path) {
+        return (ObjectNode) spec.at(path.substring(0, path.lastIndexOf('/')));
+    }
+
+    @Test void nonemptyDifferencesInAnyOmissibleJobArrayAreRejected() throws Exception {
+        try (var fixture = new Fixture(RuntimeProbePlan.Phase.ALLOWED, List.of("PROBE_READ"))) {
+            String jobPath = fixture.paths.get(2);
+            var original = json.readTree(fixture.reads.get(jobPath));
+            for (var change : OPTIONAL_JOB_ARRAYS.entrySet()) {
+                var modified = original.deepCopy();
+                String pointer = change.getKey();
+                arrayParent(modified.path("spec"), pointer).putArray(pointer.substring(pointer.lastIndexOf('/') + 1))
+                        .add(json.readTree(change.getValue()));
+                JSON.deserialize(modified.toString(), V1Job.class);
+                fixture.reads.put(jobPath, modified.toString());
+                assertThatThrownBy(() -> fixture.collector().collect(fixture.original, fixture.plan))
+                        .as(pointer).isInstanceOf(IllegalStateException.class);
+            }
+        }
     }
     ObjectNode summary(JsonNode body,RuntimeProbePlan.Phase phase){
         boolean guard=phase==RuntimeProbePlan.Phase.VALID_GUARD,blocked=phase==RuntimeProbePlan.Phase.BLOCKED,timeout=phase==RuntimeProbePlan.Phase.TIMEOUT;var value=json.createObjectNode();

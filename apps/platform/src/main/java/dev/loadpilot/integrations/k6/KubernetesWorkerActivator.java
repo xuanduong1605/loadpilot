@@ -122,6 +122,7 @@ public final class KubernetesWorkerActivator implements AutoCloseable {
         removeDefault(spec,"suspend",false,json);removeDefault(spec,"manualSelector",false,json);removeDefault(spec,"completionMode","NonIndexed",json);removeDefault(spec,"managedBy","kubernetes.io/job-controller",json);
         var templateMetadata=spec.path("template").path("metadata");
         if(templateMetadata instanceof ObjectNode values && values.path("creationTimestamp").isNull())values.remove("creationTimestamp");
+        omitEmptyArrays(templateMetadata,"finalizers","ownerReferences");
         var labels=templateMetadata.path("labels");
         if(labels instanceof ObjectNode values) for(String key:List.of("controller-uid","batch.kubernetes.io/controller-uid","job-name","batch.kubernetes.io/job-name")) {
             String expected=key.endsWith("job-name")?name:uid;if(expected.equals(values.path(key).asText())) values.remove(key);
@@ -139,11 +140,24 @@ public final class KubernetesWorkerActivator implements AutoCloseable {
         for(String field:List.of("hostNetwork","hostPID","hostIPC"))removeDefault(pod,field,false,json);
         for(String field:List.of("hostAliases","initContainers","ephemeralContainers","imagePullSecrets","tolerations","resourceClaims","schedulingGates","topologySpreadConstraints","readinessGates"))omitEmpty(pod,field,true);
         for(String field:List.of("nodeSelector","overhead"))omitEmpty(pod,field,false);
+        // The Java client emits these optional lists even when the API omits them.
+        var nodeAffinity=pod.at("/affinity/nodeAffinity");
+        omitEmptyArrays(nodeAffinity,"preferredDuringSchedulingIgnoredDuringExecution");
+        for(var term:nodeAffinity.at("/requiredDuringSchedulingIgnoredDuringExecution/nodeSelectorTerms"))
+            omitEmptyArrays(term,"matchExpressions");
+        omitEmptyArrays(pod.path("dnsConfig"),"options","searches");
+        omitEmptyArrays(pod.path("securityContext"),"supplementalGroups","sysctls");
+        for(var volume:pod.path("volumes")) omitEmptyArrays(volume.path("configMap"),"items");
         for(var container:pod.path("containers")) if(container instanceof ObjectNode value) {
             removeDefault(value,"terminationMessagePath","/dev/termination-log",json);removeDefault(value,"terminationMessagePolicy","File",json);
-            for(String field:List.of("env","envFrom","ports","volumeDevices"))omitEmpty(value,field,true);
+            omitEmptyArrays(value,"env","envFrom","ports","volumeDevices","resizePolicy","restartPolicyRules");
+            omitEmptyArrays(value.path("resources"),"claims");
+            omitEmptyArrays(value.at("/securityContext/capabilities"),"add");
             for(var env:value.path("env"))if(env instanceof ObjectNode variable && !variable.hasNonNull("valueFrom"))removeDefault(variable,"value","",json);
         }
+    }
+    private static void omitEmptyArrays(JsonNode parent,String... fields) {
+        if(parent instanceof ObjectNode object) for(String field:fields) omitEmpty(object,field,true);
     }
     private static void omitEmpty(ObjectNode node,String field,boolean array) {
         var value=node.path(field);

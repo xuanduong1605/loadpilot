@@ -87,6 +87,7 @@ class KubernetesWorkerActivatorTest {
             if(omittedDefaults){
                 var pod=(ObjectNode)body.at("/spec/template/spec");
                 pod.remove(List.of("hostNetwork","hostPID","hostIPC"));
+                ((ObjectNode)pod.at("/containers/0/resources")).remove("claims");
                 pod.putArray("tolerations");
                 for(var env:pod.at("/containers/0/env"))if("K6_ADDRESS".equals(env.path("name").asText()))((ObjectNode)env).remove("value");
                 if(!body.at("/spec/suspend").asBoolean())((ObjectNode)body.path("spec")).remove("suspend");
@@ -116,6 +117,7 @@ class KubernetesWorkerActivatorTest {
             assertThat(patch.get(0).path("path").asText()).isEqualTo("/metadata/uid");assertThat(patch.get(1).path("path").asText()).isEqualTo("/metadata/resourceVersion");assertThat(patch.get(2).path("path").asText()).isEqualTo("/spec");
             assertThat(patch.get(2).at("/value/template/metadata/creationTimestamp").isNull()).isTrue();
             assertThat(patch.get(2).at("/value/template/spec/hostNetwork").isMissingNode()).isTrue();
+            assertThat(patch.get(2).at("/value/template/spec/containers/0/resources/claims").isMissingNode()).isTrue();
             assertThat(activator.activate(command,UUID.randomUUID())).isEqualTo(new KubernetesWorkerActivator.Receipt("job-uid","11"));
             assertThat(server.requests).hasSize(4);assertThat(server.types.getLast()).startsWith("application/json-patch+json");assertThat(server.job.getSpec().getSuspend()).isFalse();
         }
