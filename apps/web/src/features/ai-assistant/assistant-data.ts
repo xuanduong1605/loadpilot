@@ -1,4 +1,4 @@
-export type Task = 'ASK' | 'SCRIPT' | 'STATUS' | 'START' | 'RESULT' | 'EDIT' | 'REPORT';
+type Task = 'ASK' | 'SCRIPT' | 'STATUS' | 'START' | 'RESULT' | 'EDIT' | 'REPORT';
 
 export const starterPrompts = [
   'How do I approve a script?',
@@ -15,11 +15,11 @@ const linkedPrompts: Partial<Record<Task, string>> = {
 };
 export type Summary = { id: string; title: string; turnCount: number; updatedAt: string };
 type Destination = 'SYSTEMS' | 'SCRIPTS' | 'SCRIPT_EDITOR' | 'RUNS' | 'RUN_MONITOR' | 'RUN_EVIDENCE' | 'INPUTS' | 'INPUT_REVIEW' | 'SETUP';
-export type AnswerLink = { destination: Destination; recordId: string | null; version: number | null; label: string };
+type AnswerLink = { destination: Destination; recordId: string | null; version: number | null; label: string };
 export type Message = { text: string; task: Task; recordId: string | null; requestId: string; expectedTurns: number };
 export type EvidenceId = 'WHOLE_RUN' | 'PARTIAL_HTTP' | 'COMPARISON_WHOLE_RUN';
 export type SuggestedRunChange = 'CAPTURE_POST_WARMUP_WINDOW' | 'ISOLATE_FAILING_REQUEST' | 'REPEAT_MATCHED_RUN';
-export type ProviderIssue = 'BUSY' | 'TIMEOUT' | 'REQUEST_REJECTED' | 'INVALID_RESPONSE' | 'UNAVAILABLE';
+type ProviderIssue = 'BUSY' | 'TIMEOUT' | 'REQUEST_REJECTED' | 'INVALID_RESPONSE' | 'UNAVAILABLE';
 
 export function providerIssueMessage(issue?: ProviderIssue) {
   switch (issue) {

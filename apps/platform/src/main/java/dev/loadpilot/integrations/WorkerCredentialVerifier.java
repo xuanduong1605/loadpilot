@@ -58,7 +58,7 @@ public class WorkerCredentialVerifier {
         this.json = json;
     }
 
-    public Identity verify(String url, String ca, String token, String namespace, List<InetAddress> pinned, boolean checkPermissions) {
+    public Identity verify(String url, String ca, String token, String namespace, List<InetAddress> pinned) {
         if (!capacity.tryAcquire()) throw new Failure(State.BUSY);
         try (var transport = new ReadOnlyHttp(policy, url, ca, token, true, pinned, true)) {
             long deadline = System.nanoTime() + 8_000_000_000L;
@@ -70,7 +70,7 @@ public class WorkerCredentialVerifier {
             if (!name.startsWith(prefix)
                     || !name.substring(prefix.length()).matches("[a-z0-9][a-z0-9.-]{0,252}")
                     || !uid.matches("[A-Za-z0-9._:-]{1,128}")) throw new Failure(State.IDENTITY_MISMATCH);
-            if (checkPermissions) checkPermissions(transport, namespace, deadline);
+            checkPermissions(transport, namespace, deadline);
             return new Identity(name, uid);
         } catch (SSLException failure) {
             throw new Failure(State.TLS_FAILED);

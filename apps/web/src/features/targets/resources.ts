@@ -1,7 +1,7 @@
 import type { Inspection, Usage } from './connection-types';
 
 export type ResourcePoint = { collectedAt: string; cpuMillicores: number | null; memoryBytes: number | null };
-export type ResourceSummary = ResourcePoint & { readyPods: number | null; totalPods: number | null; restarts: number | null };
+type ResourceSummary = ResourcePoint & { readyPods: number | null; totalPods: number | null; restarts: number | null };
 
 const valid = (value: number | null): value is number => value !== null && Number.isFinite(value) && value >= 0;
 export function validUsage(usage: Usage, collectedAt: string): boolean {

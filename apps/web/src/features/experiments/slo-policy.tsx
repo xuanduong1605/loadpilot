@@ -5,7 +5,7 @@ import styles from './settings.module.css';
 
 export type ResourceCondition = { metric: string; threshold: number; scope: string; aggregation: string; operator: string };
 export type SloPolicy = { latencyPercentile: string; latencyThresholdMs: number; maximumErrorRatio: number; successDefinition: string; throughputKind?: string | null; minimumThroughputRps?: number | null; throughputOperator?: string | null; resourceConditions?: ResourceCondition[] | null };
-export type SloValues = { latencyPercentile: string; throughputChoice: string; minimumThroughputRps: string; resourceChoice: string; cpu: string; memory: string };
+type SloValues = { latencyPercentile: string; throughputChoice: string; minimumThroughputRps: string; resourceChoice: string; cpu: string; memory: string };
 export function sloValues(policy?: SloPolicy | null): SloValues {
   return policy ? { latencyPercentile: policy.latencyPercentile, throughputChoice: policy.throughputKind ?? 'NONE', minimumThroughputRps: policy.minimumThroughputRps == null ? '' : String(policy.minimumThroughputRps),
     resourceChoice: policy.resourceConditions == null ? '' : policy.resourceConditions.length ? 'CUSTOM' : 'NONE',

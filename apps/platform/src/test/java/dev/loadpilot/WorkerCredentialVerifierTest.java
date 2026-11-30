@@ -47,7 +47,7 @@ class WorkerCredentialVerifierTest {
             origin = "https://127.0.0.1:" + listener.getLocalPort();
         }
         var verifier = new WorkerCredentialVerifier(new EndpointPolicy(origin, "127.0.0.1"), JSON);
-        failure(() -> verifier.verify(origin, "", "worker-token", "fixture", null, true), State.UNREACHABLE);
+        failure(() -> verifier.verify(origin, "", "worker-token", "fixture", null), State.UNREACHABLE);
     }
 
     private void failure(org.assertj.core.api.ThrowableAssert.ThrowingCallable action, State state) {
@@ -102,7 +102,7 @@ class WorkerCredentialVerifierTest {
 
         WorkerCredentialVerifier.Identity verify(String token, String trust, String namespace) throws Exception {
             var verifier = new WorkerCredentialVerifier(new EndpointPolicy(origin, "127.0.0.1"), JSON);
-            return verifier.verify(origin, trust, token, namespace, List.of(InetAddress.getByName("127.0.0.1")), true);
+            return verifier.verify(origin, trust, token, namespace, List.of(InetAddress.getByName("127.0.0.1")));
         }
 
         @Override public void close() { server.stop(0); }

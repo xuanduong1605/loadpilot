@@ -42,7 +42,7 @@ class ConnectionIntegrationTest {
     @MockitoBean WorkerCredentialVerifier verifier;
     @MockitoBean ExecutionClusterClients clusters;
     @BeforeEach void workerIdentityFixture() throws Exception {
-        when(verifier.verify(anyString(),anyString(),anyString(),anyString(),nullable(List.class),eq(true))).thenAnswer(call -> {
+        when(verifier.verify(anyString(),anyString(),anyString(),anyString(),nullable(List.class))).thenAnswer(call -> {
             String token=call.getArgument(2);
             return new WorkerCredentialVerifier.Identity("system:serviceaccount:fixture:worker", token.equals("other-account-token") ? "other-uid" : "worker-uid");
         });

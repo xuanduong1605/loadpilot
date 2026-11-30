@@ -40,7 +40,7 @@ public class WorkerConnections {
             }
         }
         try {
-            var user = verifier.verify(url, input.ca(), input.token(), input.namespace(), pinned, true);
+            var user = verifier.verify(url, input.ca(), input.token(), input.namespace(), pinned);
             return store.saveExecutionCredential(target, input, url, user, pinned != null, actor);
         } catch (WorkerCredentialVerifier.Failure failure) {
             throw new ConnectionProblem(failure.state() == State.BUSY ? 429 : 422,
@@ -68,7 +68,7 @@ public class WorkerConnections {
             var material = store.kubernetesMaterial(target);
             if (material == null || material.revision() != binding.connectionRevision()
                     || !material.url().equals(worker.url()) || !material.ca().equals(worker.ca())) return new Check(State.GRANT_STALE);
-            var identity = verifier.verify(material.url(), material.ca(), material.token(), namespace, address, true);
+            var identity = verifier.verify(material.url(), material.ca(), material.token(), namespace, address);
             if (worker.accountUid() != null && (!identity.name().equals(worker.accountName()) || !identity.uid().equals(worker.accountUid())))
                 return new Check(State.IDENTITY_MISMATCH);
             if (rememberMigratedIdentity && worker.legacy() && worker.accountUid() == null)
