@@ -53,8 +53,16 @@ export function TargetDetail() {
   }
   const record = !create && target?.id === id ? target : undefined;
   return <>
-    <PageHeading title={create ? 'Register system' : 'System'} back={{ href: '/targets/', label: 'Back to systems' }} actions={record && <>
-      <RecordMetadata name={record.name}>Revision {record.revision}{record.updatedAt && <> · Updated <time dateTime={record.updatedAt}>{new Date(record.updatedAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC</time></>}</RecordMetadata>
+    <PageHeading
+      title={create ? 'Register system' : (record?.name ?? 'System')}
+      description={create ? 'Register an application API URL and Kubernetes Deployment/container target.' : record ? `${record.namespace} / ${record.deployment} / ${record.container}` : undefined}
+      back={{ href: '/targets/', label: 'Back to systems' }}
+      breadcrumbs={[
+        { label: 'Systems', href: '/targets/' },
+        { label: create ? 'Register system' : (record?.name ?? 'Details') },
+      ]}
+      actions={record && <>
+      <RecordMetadata>Revision {record.revision}{record.updatedAt && <> · Updated <time dateTime={record.updatedAt}>{new Date(record.updatedAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC</time></>}</RecordMetadata>
       <span className={detail.environment}>{record.environment.toLowerCase()}</span>
       {record.archivedAt && <StatusBadge>Archived</StatusBadge>}
     </>} />

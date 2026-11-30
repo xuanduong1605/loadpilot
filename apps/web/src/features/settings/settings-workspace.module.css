@@ -1,0 +1,25 @@
+.layout { display: grid; gap: 20px; min-width: 0; }
+.grid { display: grid; grid-template-columns: minmax(260px, 0.75fr) minmax(0, 1.25fr); gap: 20px; align-items: start; }
+.card { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); overflow: hidden; }
+.cardHead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 14px 18px; background: var(--surface-subtle); border-bottom: 1px solid var(--line-subtle); }
+.cardHead h2 { margin: 0; font-size: var(--text-subheading); }
+.cardBody { padding: 18px; display: grid; gap: 14px; min-width: 0; }
+.toggleRow { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid var(--line-subtle); border-radius: var(--radius-md); background: var(--surface-subtle); cursor: pointer; }
+.toggleRow input { margin-top: 3px; }
+.toggleRow strong { display: block; font-size: var(--text-body); color: var(--ink); }
+.toggleRow small { display: block; color: var(--muted); font-size: var(--text-metadata); line-height: 1.5; margin-top: 2px; }
+.hint { margin: 0; color: var(--muted); font-size: var(--text-metadata); line-height: 1.6; }
+.errorBox { display: grid; gap: 10px; }
+
+.systemList { list-style: none; padding: 0; margin: 0; border: 1px solid var(--line-subtle); border-radius: var(--radius-md); overflow: hidden; }
+.systemList li + li { border-top: 1px solid var(--line-subtle); }
+.systemRow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px 14px; color: var(--ink); text-decoration: none; }
+.systemRow:hover { background: var(--surface-hover); }
+.systemInfo { display: grid; gap: 2px; min-width: 0; }
+.systemInfo strong { font-size: var(--text-body); font-weight: 600; }
+.systemInfo small { font-family: var(--mono); color: var(--muted); font-size: var(--text-metadata); overflow-wrap: anywhere; }
+.systemMeta { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+.rowCue { display: inline-flex; align-items: center; gap: 5px; font-size: var(--text-metadata); font-weight: 500; color: var(--guide-blue); }
+.systemRow:hover .rowCue { color: var(--guide-ink); }
+
+@media (max-width: 920px) { .grid { grid-template-columns: minmax(0, 1fr); } }
