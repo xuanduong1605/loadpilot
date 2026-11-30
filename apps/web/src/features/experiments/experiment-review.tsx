@@ -235,18 +235,32 @@ export function SavedExperimentInputs({ id }: { id: string }) {
     return () => { active = false; };
   }, [id, retry]);
   return <>
-    <PageHeading title="Input review" back={{ href: '/experiments/review/', label: 'Choose saved inputs' }} actions={snapshot && <>
-      <RecordMetadata name={snapshot.inputs.target.name}>
-        Finalized by {snapshot.createdBy} · <time dateTime={snapshot.createdAt}>{new Date(snapshot.createdAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC</time> · Draft revision {snapshot.inputs.draftRevision}
-      </RecordMetadata>
-      <Link className={guide.secondary} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}`}>Edit draft</Link>
-    </>} />
+    <PageHeading
+      title={snapshot ? snapshot.inputs.target.name : 'Input review'}
+      description={snapshot ? `${snapshot.inputs.scenario.script.name} · v${snapshot.inputs.scenario.script.version} · Finalized immutable experiment inputs` : 'Inspect finalized experiment inputs and execution readiness.'}
+      back={{ href: '/experiments/review/', label: 'Choose saved inputs' }}
+      breadcrumbs={[
+        { label: 'Experiments', href: '/experiments/' },
+        { label: 'Saved inputs', href: '/experiments/review/' },
+        { label: snapshot ? snapshot.inputs.target.name : 'Snapshot' },
+      ]}
+      actions={snapshot && <>
+        <RecordMetadata name={`Draft rev ${snapshot.inputs.draftRevision}`}>
+          Finalized by {snapshot.createdBy} · <time dateTime={snapshot.createdAt}>{new Date(snapshot.createdAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC</time>
+        </RecordMetadata>
+        <StatusBadge tone="success">Finalized</StatusBadge>
+        <Link className={guide.secondary} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}`}>Edit draft</Link>
+      </>}
+    />
     <ExperimentNavigation screen="review" />
     <section className={summary.stack} aria-labelledby="finalized-inputs-title">
-      <div className={summary.sectionHead}><h2 id="finalized-inputs-title">Finalized experiment inputs</h2>{snapshot && <StatusBadge tone="success">Finalized</StatusBadge>}</div>
       {!snapshot && !error && <p role="status">Loading input snapshot…</p>}
       {error && <><Notice title="Cannot load snapshot" tone="error">{error}</Notice><div><Button onClick={() => setRetry(value => value + 1)}>Try again</Button></div></>}
-      {snapshot?.id === id && <><InputDetails {...snapshot} /><StartExperiment key={`${snapshot.id}:${snapshot.sha256}`} snapshot={snapshot} /></>}
+      {snapshot?.id === id && <>
+        <StartExperiment key={`${snapshot.id}:${snapshot.sha256}`} snapshot={snapshot} />
+        <div className={summary.sectionHead}><h2 id="finalized-inputs-title">Finalized experiment inputs</h2></div>
+        <InputDetails {...snapshot} />
+      </>}
     </section>
   </>;
 }
