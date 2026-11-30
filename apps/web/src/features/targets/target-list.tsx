@@ -29,9 +29,9 @@ export function TargetList({ dashboard = false }: { dashboard?: boolean }) {
   }, [offset, archived, retry]);
 
   return <>
-    <PageHeading title={dashboard ? 'Dashboard' : 'Systems'} actions={<Link className={guide.button} href="/targets/detail/?new=1"><Icon name="plus" width={16} height={16} />Register system</Link>} />
+    {!dashboard && <PageHeading title="Systems" description="Register authorized applications and check their API, Kubernetes and monitoring connections." actions={<Link className={guide.button} href="/targets/detail/?new=1"><Icon name="plus" width={16} height={16} />Register system</Link>} />}
     <div className={styles.toolbar}>{dashboard ? <h2>System connections</h2> : <label><input type="checkbox" checked={archived} onChange={event => { setArchived(event.target.checked); setOffset(0); }} /> Include archived systems</label>}
-      {page && !loading && !error && <small>{page.total} registered</small>}</div>
+      <div className={styles.actions}>{page && !loading && !error && <small>{page.total} registered</small>}{dashboard && <Link className={guide.textLink} href="/targets/">All systems <Icon name="arrow" width={14} height={14} /></Link>}</div></div>
     {loading && <p role="status">Loading systems…</p>}
     {error && <><Notice title="Cannot load systems" tone="error">{error}</Notice><div className={styles.actions}><Button onClick={() => setRetry(retry + 1)}>Try again</Button></div></>}
     {!loading && !error && page && <>

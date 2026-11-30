@@ -1,2 +1,14 @@
-.dashboard { display: grid; gap: 28px; min-width: 0; }
+.dashboard { display: grid; gap: 24px; min-width: 0; }
 .dashboard > * { min-width: 0; }
+.quickBar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.quickAction { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border: 1px solid var(--line-control); border-radius: var(--radius-lg); background: var(--surface); color: var(--ink); text-decoration: none; min-width: 0; }
+.quickAction:hover { background: var(--surface-hover); border-color: var(--ink); }
+.quickIcon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--radius-md); background: var(--primary-soft); color: var(--guide-ink); flex-shrink: 0; }
+.quickText { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.quickText strong { font-size: var(--text-body); font-weight: 600; }
+.quickText span { font-size: var(--text-metadata); color: var(--muted); line-height: 1.4; }
+.quickArrow { color: var(--muted); flex-shrink: 0; transition: transform 160ms ease-out; }
+.quickAction:hover .quickArrow { transform: translateX(3px); color: var(--ink); }
+.systemsSection { min-width: 0; }
+@media (max-width: 1120px) { .quickBar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .quickBar { grid-template-columns: minmax(0, 1fr); } }
