@@ -140,7 +140,7 @@
 .composerFooter { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px 12px; padding-top: 6px; color: var(--muted); font-size: var(--text-metadata); }
 .send { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding-inline: 14px; border: 1px solid var(--action); border-radius: var(--radius-md); background: var(--action); color: var(--canvas); font-weight: 550; cursor: pointer; }
 .send:hover:not(:disabled) { background: var(--action-hover); }
-.send:disabled { background: var(--primary-soft); color: var(--muted); border-color: var(--line); cursor: default; }
+.send:disabled { background: var(--disabled-bg); color: var(--disabled-ink); border: 1px dashed var(--line-control); cursor: not-allowed; }
 .hint { margin: 7px 0 0; color: var(--muted); font-size: var(--text-metadata); }
 .error { color: var(--danger) !important; }
 .sendError { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 8px; }

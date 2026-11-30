@@ -12,7 +12,8 @@
 .preferences::backdrop { background: rgb(15 23 42 / 30%); }
 .preferencesHeader { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .preferencesHeader h2 { margin: 0; }
-.closePreferences { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--muted); font-size: 22px; cursor: pointer; }
+.closePreferences { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 1px solid var(--line-control); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); font-size: 22px; cursor: pointer; }
+.closePreferences:hover { background: var(--surface-hover); border-color: var(--ink); }
 .preferenceHint { margin: 10px 0 24px; font-size: var(--text-body); color: var(--muted); }
 .preferenceOption { display: flex; align-items: flex-start; gap: 12px; padding: 16px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); cursor: pointer; }
 .preferenceOption input { margin-top: 3px; }
