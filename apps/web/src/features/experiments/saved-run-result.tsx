@@ -1,14 +1,15 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
+import { useAssistantDock } from '../../components/assistant-dock';
 import { api, mutate } from '../../lib/api';
+import { humanize, UUID_PATTERN } from '../../lib/format';
 import { requestId } from '../../lib/request-id';
 import { Button, Notice } from '../../components/form-controls';
 import { StatusBadge } from '../../components/console-ui';
 import { Icon } from '../../components/icon';
 import controls from '../../components/form-controls.module.css';
-import { uuid, type Sent } from '../ai-assistant/assistant-data';
+import type { Sent } from '../ai-assistant/assistant-data';
 import { recordLabel, useRunComparisonRecords } from './experiment-records';
 import runStyles from './run-monitor.module.css';
 
@@ -17,44 +18,40 @@ type Result = { runId: string; resultState: string; result: { evidence: {
   startedAt: string; finishedAt: string; summary: { httpRequests: number; k6HttpFailureRate: number; httpDurationMs: { p95: number } } | null;
 } } | null; partialHttp: Window | null };
 
-export type ConfiguredSloContext = {
-  latencyPercentile?: string;
-  latencyThresholdMs?: number;
-  maximumErrorRatio?: number;
-  requestedLoadUnit?: string;
-  requestedRate?: number | null;
+export type SavedResultSnapshot = {
+  resultState: string;
+  wholeRequests: number | null;
+  wholeP95Ms: number | null;
+  wholeErrorRatio: number | null;
+  partialRequests: number | null;
+  partialRps: number | null;
+  partialP95Ms: number | null;
+  partialErrorRatio: number | null;
 };
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 2 });
-const shortDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
 
-function formatUtcRange(from: string, until: string) {
-  const start = Date.parse(from);
-  const end = Date.parse(until);
-  if (!Number.isFinite(start) || !Number.isFinite(end)) return `${from} → ${until}`;
-  const seconds = Math.max(0, Math.round((end - start) / 1000));
-  return `${shortDate.format(new Date(start))} → ${shortDate.format(new Date(end))} (${seconds} s)`;
+function formatWindowRange(from: string, until: string) {
+  const start = new Date(from);
+  const end = new Date(until);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return `${from} – ${until}`;
+  const seconds = Math.max(0, Math.round((end.getTime() - start.getTime()) / 1000));
+  const timeFmt = (d: Date) => d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  const dateFmt = (d: Date) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  if (start.toDateString() === end.toDateString()) {
+    return `${dateFmt(start)}, ${timeFmt(start)} – ${timeFmt(end)} (${seconds} s)`;
+  }
+  return `${dateFmt(start)} ${timeFmt(start)} – ${dateFmt(end)} ${timeFmt(end)} (${seconds} s)`;
 }
 
-function verdictTone(verdict?: string): 'neutral' | 'info' | 'success' | 'warning' | 'danger' {
-  if (!verdict) return 'neutral';
-  const upper = verdict.toUpperCase();
-  if (upper === 'PASS' || upper === 'PASSED') return 'success';
-  if (upper === 'FAIL' || upper === 'FAILED') return 'danger';
-  if (upper.includes('INSUFFICIENT') || upper.includes('PENDING')) return 'warning';
-  return 'neutral';
-}
-
-export function SavedRunResult({ runId, refreshKey, completed, verdict, cleanupVerified, sloContext }: {
+export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
   runId: string;
   refreshKey: string;
   completed: boolean;
-  verdict?: string;
-  cleanupVerified?: boolean;
-  sloContext?: ConfiguredSloContext;
+  onSnapshot?: (snapshot: SavedResultSnapshot | undefined) => void;
 }) {
-  const router = useRouter();
+  const dock = useAssistantDock();
   const [result, setResult] = useState<Result>();
   const [error, setError] = useState('');
   const [analysisError, setAnalysisError] = useState<{ comparisonRunId?: string; message: string }>();
@@ -73,11 +70,29 @@ export function SavedRunResult({ runId, refreshKey, completed, verdict, cleanupV
     void api<Result>(`/api/experiments/runs/${runId}/result`, { signal: controller.signal })
       .then(value => {
         if (value.runId !== runId) throw new Error('The saved result could not be matched to this run.');
-        if (active) setResult(value);
+        if (!active) return;
+        setResult(value);
+        const w = value.resultState === 'AVAILABLE' ? value.result?.evidence?.summary : undefined;
+        const p = value.partialHttp;
+        onSnapshot?.({
+          resultState: value.resultState,
+          wholeRequests: w?.httpRequests ?? null,
+          wholeP95Ms: w?.httpDurationMs.p95 ?? null,
+          wholeErrorRatio: w?.k6HttpFailureRate ?? null,
+          partialRequests: p?.requestCount ?? null,
+          partialRps: p?.requestsPerSecond ?? null,
+          partialP95Ms: p?.p95LatencyMs ?? null,
+          partialErrorRatio: p?.errorRatio ?? null,
+        });
       })
-      .catch(reason => { if (active) setError(reason.message); });
+      .catch(reason => {
+        if (active && !controller.signal.aborted) {
+          setError(reason.message);
+          onSnapshot?.(undefined);
+        }
+      });
     return () => { active = false; controller.abort(); };
-  }, [runId, refreshKey]);
+  }, [runId, refreshKey, onSnapshot]);
 
   async function analyze(comparisonRunId?: string) {
     if (sending.current) return;
@@ -91,12 +106,12 @@ export function SavedRunResult({ runId, refreshKey, completed, verdict, cleanupV
       const saved = await mutate<Sent>(`/api/assistant/conversations/${request.conversationId}/analysis`, 'POST', {
         runId, requestId: request.requestId, expectedTurns: 0, comparisonRunId,
       });
-      if (saved.summary.id !== request.conversationId || !uuid.test(saved.summary.id)
+      if (saved.summary.id !== request.conversationId || !UUID_PATTERN.test(saved.summary.id)
           || saved.turn.recordId !== runId || !saved.turn.reply.analysis
           || saved.turn.reply.analysis.comparison?.runId !== comparisonRunId) {
         throw new Error('Could not match the saved analysis to this request. Try again.');
       }
-      if (mounted.current) router.push(`/assistant/?chat=${saved.summary.id}`);
+      if (mounted.current) dock.openChat({ chatId: saved.summary.id });
     } catch (reason) {
       if (mounted.current) setAnalysisError({ comparisonRunId, message: reason instanceof Error ? reason.message : 'Could not request analysis.' });
     } finally {
@@ -105,20 +120,15 @@ export function SavedRunResult({ runId, refreshKey, completed, verdict, cleanupV
     }
   }
 
-  const whole = result?.resultState === 'AVAILABLE' ? result.result?.evidence : undefined;
-  const partial = result?.partialHttp;
-  const canAnalyze = (whole?.summary?.httpRequests ?? 0) > 0 || (partial?.requestCount ?? 0) > 0;
-
-  // Choose primary display figures honestly: whole-run summary first, or partial window clearly labeled.
-  const headlineRequests = whole?.summary ? whole.summary.httpRequests : partial?.requestCount;
-  const headlineP95 = whole?.summary ? whole.summary.httpDurationMs.p95 : partial?.p95LatencyMs;
-  const headlineError = whole?.summary ? whole.summary.k6HttpFailureRate : partial?.errorRatio;
-  const headlineScope = whole?.summary ? 'Whole-run k6 summary (includes warm-up)' : partial ? 'Saved partial HTTP window' : 'Not available yet';
-
   if (error) {
     return (
       <section className={runStyles.card} aria-labelledby="saved-run-result-title">
-        <div className={runStyles.cardHead}><h2 id="saved-run-result-title">Saved test results</h2></div>
+        <div className={runStyles.cardHead}>
+          <div className={runStyles.cardTitleRow}>
+            <Icon name="fileText" width={15} height={15} />
+            <h2 id="saved-run-result-title">Saved test results</h2>
+          </div>
+        </div>
         <div className={runStyles.cardBody}>
           <Notice title="Cannot load saved results" tone="error">{error} Use Reload to try again.</Notice>
         </div>
@@ -129,154 +139,129 @@ export function SavedRunResult({ runId, refreshKey, completed, verdict, cleanupV
   if (!result) {
     return (
       <section className={runStyles.card} aria-labelledby="saved-run-result-title">
-        <div className={runStyles.cardHead}><h2 id="saved-run-result-title">Saved test results</h2></div>
-        <div className={runStyles.cardBody}><p role="status">Loading saved test results…</p></div>
+        <div className={runStyles.cardHead}>
+          <div className={runStyles.cardTitleRow}>
+            <Icon name="fileText" width={15} height={15} />
+            <h2 id="saved-run-result-title">Saved test results</h2>
+          </div>
+        </div>
+        <div className={runStyles.cardBody}><p role="status" className={runStyles.cardNote}>Loading saved test results…</p></div>
       </section>
     );
   }
 
+  const whole = result.resultState === 'AVAILABLE' ? result.result?.evidence : undefined;
+  const partial = result.partialHttp;
+  const canAnalyze = (whole?.summary?.httpRequests ?? 0) > 0 || (partial?.requestCount ?? 0) > 0;
+
   return (
     <div className={runStyles.resultsStack}>
-      <dl className={runStyles.kpiGrid} aria-label="Test result summary">
-        <div className={`${runStyles.kpiCard} ${runStyles.kpiHighlight}`}>
-          <dt className={runStyles.kpiLabel}>p95 HTTP duration</dt>
-          <dd className={runStyles.kpiValue}>
-            {headlineP95 != null ? <>{number.format(headlineP95)}<span className={runStyles.kpiUnit}>ms</span></> : '—'}
-          </dd>
-          <span className={runStyles.kpiSub}>
-            {sloContext?.latencyThresholdMs != null
-              ? `Configured ${sloContext.latencyPercentile?.toLowerCase() ?? 'p95'} target: ≤ ${number.format(sloContext.latencyThresholdMs)} ms`
-              : headlineScope}
-          </span>
-        </div>
-        <div className={runStyles.kpiCard}>
-          <dt className={runStyles.kpiLabel}>HTTP requests</dt>
-          <dd className={runStyles.kpiValue}>
-            {headlineRequests != null ? number.format(headlineRequests) : '—'}
-          </dd>
-          <span className={runStyles.kpiSub}>
-            {partial ? `${number.format(partial.requestsPerSecond)} req/s in partial window` : headlineScope}
-          </span>
-        </div>
-        <div className={runStyles.kpiCard}>
-          <dt className={runStyles.kpiLabel}>{whole?.summary ? 'k6 HTTP failure rate' : 'HTTP error ratio'}</dt>
-          <dd className={runStyles.kpiValue}>
-            {headlineError != null ? percent.format(headlineError) : '—'}
-          </dd>
-          <span className={runStyles.kpiSub}>
-            {sloContext?.maximumErrorRatio != null
-              ? `Configured max: ≤ ${percent.format(sloContext.maximumErrorRatio)}`
-              : headlineScope}
-          </span>
-        </div>
-        <div className={runStyles.kpiCard}>
-          <dt className={runStyles.kpiLabel}>SLO verdict</dt>
-          <dd className={runStyles.kpiValue}>
-            <StatusBadge tone={verdictTone(verdict)}>{verdict ? verdict.toLowerCase().replaceAll('_', ' ') : 'Unavailable'}</StatusBadge>
-          </dd>
-          <span className={runStyles.kpiSub}>
-            {cleanupVerified ? 'Worker cleanup verified' : 'Cleanup not yet verified'} · Restoration unverified
-          </span>
-        </div>
-      </dl>
-
-      <div className={runStyles.resultsGrid}>
+      <div className={partial ? runStyles.resultsGrid : runStyles.resultsSingle}>
         <section className={runStyles.card} aria-labelledby="saved-run-result-title">
           <div className={runStyles.cardHead}>
-            <h2 id="saved-run-result-title">Whole-run k6 summary</h2>
-            <StatusBadge tone={whole?.summary ? 'success' : 'neutral'}>{result.resultState.toLowerCase().replaceAll('_', ' ')}</StatusBadge>
+            <div className={runStyles.cardTitleRow}>
+              <Icon name="checkCircle" width={15} height={15} />
+              <h2 id="saved-run-result-title">Whole-run k6 summary</h2>
+            </div>
+            <StatusBadge tone={whole?.summary ? 'success' : 'neutral'}>{humanize(result.resultState)}</StatusBadge>
           </div>
           <div className={runStyles.cardBody}>
             {whole?.summary ? <>
-              <p className={runStyles.cardNote}>
-                Covers the full k6 execution including warm-up. Validated measurement-window evidence owns the SLO verdict.
-              </p>
-              <dl className={runStyles.metricRows}>
-                <div><dt>Window</dt><dd>{formatUtcRange(whole.startedAt, whole.finishedAt)}</dd></div>
-                <div><dt>UTC range</dt><dd>{whole.startedAt} → {whole.finishedAt}</dd></div>
-                <div><dt>HTTP requests</dt><dd>{number.format(whole.summary.httpRequests)}</dd></div>
-                <div><dt>p95 HTTP duration</dt><dd>{number.format(whole.summary.httpDurationMs.p95)} ms</dd></div>
-                <div><dt>k6 HTTP failure rate</dt><dd>{percent.format(whole.summary.k6HttpFailureRate)}</dd></div>
+              <dl className={partial ? runStyles.kvGrid : runStyles.kvGridWide}>
+                <div className={partial ? `${runStyles.kvItem} ${runStyles.kvItemWide}` : runStyles.kvItem}>
+                  <dt>Execution window</dt>
+                  <dd title={`${whole.startedAt} → ${whole.finishedAt}`}>{formatWindowRange(whole.startedAt, whole.finishedAt)}</dd>
+                </div>
+                <div className={runStyles.kvItem}>
+                  <dt>HTTP requests</dt>
+                  <dd>{number.format(whole.summary.httpRequests)}</dd>
+                </div>
+                <div className={runStyles.kvItem}>
+                  <dt>p95 duration</dt>
+                  <dd>{number.format(whole.summary.httpDurationMs.p95)} ms</dd>
+                </div>
+                <div className={runStyles.kvItem}>
+                  <dt>Failure rate</dt>
+                  <dd>{percent.format(whole.summary.k6HttpFailureRate)}</dd>
+                </div>
               </dl>
+              <p className={runStyles.cardNote}>Includes warm-up; measurement window owns the SLO verdict.</p>
             </> : (
               <p className={runStyles.cardNote}>
                 Whole-run evidence is currently <strong>{result.resultState.toLowerCase().replaceAll('_', ' ')}</strong>.
-                {!completed && ' Complete or stop the run for final whole-run evidence collection.'}
+                {!completed && ' Complete or stop the run for final collection.'}
               </p>
             )}
           </div>
         </section>
 
-        <section className={runStyles.card} aria-labelledby="partial-window-title">
-          <div className={runStyles.cardHead}>
-            <h2 id="partial-window-title">Saved partial HTTP window</h2>
-            <StatusBadge tone={partial ? 'info' : 'neutral'}>{partial ? 'Recorded' : 'Unavailable'}</StatusBadge>
-          </div>
-          <div className={runStyles.cardBody}>
-            {partial ? <>
-              <p className={runStyles.cardNote}>
-                Historical HTTP sample captured during execution. Distinct from the whole-run k6 summary.
-              </p>
-              <dl className={runStyles.metricRows}>
-                <div><dt>Window</dt><dd>{formatUtcRange(partial.windowFrom, partial.windowUntil)}</dd></div>
-                <div><dt>UTC range</dt><dd>{partial.windowFrom} → {partial.windowUntil}</dd></div>
-                <div><dt>Achieved HTTP rate</dt><dd>{number.format(partial.requestsPerSecond)} requests/s</dd></div>
-                <div><dt>HTTP requests</dt><dd>{number.format(partial.requestCount)}</dd></div>
-                <div><dt>p95 HTTP duration</dt><dd>{number.format(partial.p95LatencyMs)} ms</dd></div>
-                <div><dt>Error ratio</dt><dd>{percent.format(partial.errorRatio)}</dd></div>
+        {partial && (
+          <section className={runStyles.card} aria-labelledby="partial-window-title">
+            <div className={runStyles.cardHead}>
+              <div className={runStyles.cardTitleRow}>
+                <Icon name="activity" width={15} height={15} />
+                <h2 id="partial-window-title">Partial HTTP window</h2>
+              </div>
+              <StatusBadge tone="info">Recorded</StatusBadge>
+            </div>
+            <div className={runStyles.cardBody}>
+              <dl className={runStyles.kvGrid}>
+                <div className={`${runStyles.kvItem} ${runStyles.kvItemWide}`}>
+                  <dt>Sample window</dt>
+                  <dd title={`${partial.windowFrom} → ${partial.windowUntil}`}>{formatWindowRange(partial.windowFrom, partial.windowUntil)}</dd>
+                </div>
+                <div className={runStyles.kvItem}>
+                  <dt>Achieved rate</dt>
+                  <dd>{number.format(partial.requestsPerSecond)} req/s</dd>
+                </div>
+                <div className={runStyles.kvItem}>
+                  <dt>Sampled requests</dt>
+                  <dd>{number.format(partial.requestCount)}</dd>
+                </div>
+                <div className={runStyles.kvItem}>
+                  <dt>p95 / Error rate</dt>
+                  <dd>{number.format(partial.p95LatencyMs)} ms · {percent.format(partial.errorRatio)}</dd>
+                </div>
               </dl>
-            </> : (
-              <p className={runStyles.cardNote}>
-                No saved partial HTTP observation window is recorded for this run.
-              </p>
-            )}
-          </div>
-        </section>
+              <p className={runStyles.cardNote}>In-flight sample; separate from whole-run summary.</p>
+            </div>
+          </section>
+        )}
       </div>
 
       {canAnalyze && (
-        <section className={runStyles.card} aria-labelledby="gemini-analysis-title">
-          <div className={runStyles.cardHead}>
-            <h2 id="gemini-analysis-title">AI evidence analysis</h2>
-            <span className={runStyles.cardNote}>Advisory only · cannot alter SLO verdicts</span>
-          </div>
-          <div className={runStyles.cardBody}>
-            <div className={runStyles.aiGrid}>
-              <div className={runStyles.aiBox}>
-                <h3><Icon name="sparkles" width={16} height={16} />Explain this run</h3>
-                <p id="run-analysis-disclosure">
-                  Gemini receives saved HTTP metrics and observation lengths. The generated report is saved in Assistant history.
-                </p>
-                <div>
-                  <Button busy={analyzing === 'single'} disabled={analyzing === 'comparison'}
-                    aria-describedby="run-analysis-disclosure" onClick={() => void analyze()}>
-                    {analyzing === 'single' ? 'Analyzing saved results…' : analysisError && !analysisError.comparisonRunId ? 'Retry analysis' : 'Analyze with Gemini'}
-                  </Button>
-                </div>
-                {analysisError && !analysisError.comparisonRunId && (
-                  <Notice title="Cannot open run analysis" tone="error">{analysisError.message}</Notice>
-                )}
-              </div>
-
+        <section className={runStyles.card} aria-labelledby="ai-analysis-title">
+          <div className={runStyles.aiBar}>
+            <div className={runStyles.aiBarLead}>
+              <Icon name="sparkles" width={15} height={15} />
+              <h2 id="ai-analysis-title">AI evidence analysis</h2>
+              <span id="run-analysis-disclosure" className={runStyles.cardNote}>Advisory only · cannot alter SLO verdicts</span>
+            </div>
+            <div className={runStyles.aiBarActions}>
+              <Button busy={analyzing === 'single'} disabled={analyzing === 'comparison'}
+                aria-describedby="run-analysis-disclosure" onClick={() => void analyze()}>
+                {analyzing === 'single' ? 'Analyzing…' : analysisError && !analysisError.comparisonRunId ? 'Retry analysis' : 'Analyze with AI'}
+              </Button>
               {completed && (whole?.summary?.httpRequests ?? 0) > 0 && (
-                <div className={runStyles.aiBox}>
-                  <h3><Icon name="compare" width={16} height={16} />Compare with another run</h3>
-                  {!showCompare ? <>
-                    <p>Compare this run’s whole-run HTTP summary against another completed run sharing the same inputs.</p>
-                    <div>
-                      <Button variant="secondary" disabled={Boolean(analyzing)} onClick={() => setShowCompare(true)}>
-                        Choose comparison run
-                      </Button>
-                    </div>
-                  </> : (
-                    <RunComparisonPicker key={runId} baseline={runId} busy={analyzing === 'comparison'}
-                      disabled={Boolean(analyzing)} error={analysisError?.comparisonRunId ? analysisError : undefined}
-                      analyze={id => void analyze(id)} />
-                  )}
-                </div>
+                <Button variant="secondary" disabled={Boolean(analyzing)} onClick={() => setShowCompare(open => !open)}>
+                  {showCompare ? 'Hide compare' : 'Compare run'}
+                </Button>
               )}
             </div>
           </div>
+
+          {(analysisError && !analysisError.comparisonRunId) || showCompare ? (
+            <div className={runStyles.cardBody}>
+              {analysisError && !analysisError.comparisonRunId && (
+                <Notice title="Cannot open run analysis" tone="error">{analysisError.message}</Notice>
+              )}
+              {showCompare && completed && (whole?.summary?.httpRequests ?? 0) > 0 && (
+                <RunComparisonPicker key={runId} baseline={runId} busy={analyzing === 'comparison'}
+                  disabled={Boolean(analyzing)} error={analysisError?.comparisonRunId ? analysisError : undefined}
+                  analyze={id => void analyze(id)} />
+              )}
+            </div>
+          ) : null}
         </section>
       )}
     </div>
@@ -296,7 +281,7 @@ function RunComparisonPicker({ baseline, busy, disabled, error, analyze }: {
         aria-describedby="run-comparison-disclosure" onChange={event => setSelected(event.target.value)}>
         <option value="">Choose a compatible run</option>
         {runs.items.map(run => <option key={run.id} value={run.id}>
-          {run.targetName ?? 'Unnamed system'} · {recordLabel(run)} · {new Date(run.listedAt).toLocaleString()}
+          {run.targetName ?? 'Unnamed service'} · {recordLabel(run)} · {new Date(run.listedAt).toLocaleString()}
         </option>)}
       </select>
     </>}
@@ -313,12 +298,12 @@ function RunComparisonPicker({ baseline, busy, disabled, error, analyze }: {
         ? 'No compatible runs on this page. Load older runs to keep looking.'
         : 'No completed runs share these inputs and have a usable whole-run summary.'}</p>
     )}
-    <p id="run-comparison-disclosure">Gemini receives both whole-run HTTP summaries and the shared requested rate. This comparison uses historical evidence.</p>
+    <p id="run-comparison-disclosure">Sends both whole-run HTTP summaries and the shared requested rate to AI.</p>
     {runs.items.length > 0 && (
       <div>
         <Button variant="secondary" busy={busy} disabled={!selected || disabled} aria-describedby="run-comparison-disclosure"
           onClick={() => analyze(selected)}>
-          {busy ? 'Comparing saved results…' : currentError ? 'Retry comparison' : 'Compare with Gemini'}
+          {busy ? 'Comparing saved results…' : currentError ? 'Retry comparison' : 'Compare with AI'}
         </Button>
       </div>
     )}

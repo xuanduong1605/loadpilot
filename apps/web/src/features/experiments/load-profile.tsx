@@ -69,17 +69,15 @@ export function LoadProfileEditor({ value, onChange, durationSeconds, onSyncDura
           </select>
         </div>
 
-        <TextField id="measurement-seconds" label="Measurement window length (seconds)" type="number" min={1} max={3600} step={1} required
+        <TextField id="measurement-seconds" label="Measurement window (s)" type="number" min={1} max={3600} step={1} required
           value={value.measurementSeconds}
-          onChange={event => onChange({ ...value, measurementSeconds: event.target.value })}
-          hint="Starts after warm-up. Ramp/spike tests measure a constant peak plateau." />
+          onChange={event => onChange({ ...value, measurementSeconds: event.target.value })} />
 
         {single && (
           <TextField id="profile-start-rate"
-            label={value.shape === 'STEADY' ? 'Steady rate (iterations/s)' : 'Starting rate (iterations/s; 0 allowed)'}
+            label={value.shape === 'STEADY' ? 'Steady rate (iter/s)' : 'Starting rate (iter/s)'}
             type="number" min={value.shape === 'STEADY' ? 1 : 0} max={10000} step={1} required value={value.startRate}
-            onChange={event => onChange({ ...value, startRate: event.target.value })}
-            hint={value.shape === 'STEADY' ? 'Held constant across the full run duration.' : 'Initial arrival rate before Stage 1 begins.'} />
+            onChange={event => onChange({ ...value, startRate: event.target.value })} />
         )}
       </div>
 
@@ -88,7 +86,6 @@ export function LoadProfileEditor({ value, onChange, durationSeconds, onSyncDura
           <div className={styles.stagesHeader}>
             <div>
               <h3>Load stages</h3>
-              <p>Stages include warm-up and recovery and must sum to the run duration. Equal consecutive targets hold a plateau.</p>
             </div>
             <div className={styles.stageSumMeta}>
               <span className={styles.mathPill} data-tone={stageMismatch ? 'warning' : stageSum > 0 && durationSeconds === stageSum ? 'success' : 'neutral'}>

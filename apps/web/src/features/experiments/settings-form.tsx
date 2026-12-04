@@ -1,13 +1,16 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useAssistantDock, useAssistantPageBridge } from '../../components/assistant-dock';
 import { Button, Notice, TextField } from '../../components/form-controls';
-import { PageHeading, RecordMetadata, StatusBadge } from '../../components/console-ui';
-import { Icon } from '../../components/icon';
-import { ExperimentNavigation } from './experiment-navigation';
+import { PageHeading, StatusBadge } from '../../components/console-ui';
+import { Icon, type IconName } from '../../components/icon';
+import { useSystemScope } from '../../components/system-scope';
 import { api, mutate } from '../../lib/api';
-import type { Target, TargetPage } from '../targets/types';
+import { humanize } from '../../lib/format';
+import type { Target } from '../targets/types';
 import styles from './settings.module.css';
 import { ExperimentReview, type Draft } from './experiment-review';
 import { LoadProfileEditor, encodeProfile, profileValues, type LoadProfile, type ProfileValues } from './load-profile';
@@ -15,49 +18,37 @@ import { SloPolicyEditor, encodeSlo, sloValues, type SloValues } from './slo-pol
 import { ProfilePreview } from './profile-preview';
 import { LoadSummary, SloSummary, SummaryRows } from './experiment-summary';
 import summary from './experiment-summary.module.css';
-import { SettingsAssistant, type EffectiveSettings, type SettingsChange, type SettingsSnapshot } from './settings-assistant';
+import { type EffectiveSettings, type SettingsChange, type SettingsSnapshot } from './settings-assistant';
+import { setCustomRecordName, useExperimentNames } from './experiment-names';
 
 const fields = [
-  ['minimumRate', 'Minimum load (iterations/s)', 1, 10000, 1],
-  ['maximumRate', 'Maximum load (iterations/s)', 1, 10000, 1],
-  ['durationSeconds', 'Run duration including warm-up (seconds)', 1, 3600, 1],
-  ['warmupSeconds', 'Warm-up excluded from measurement (seconds)', 0, 3599, 1],
-  ['p95LatencyMs', 'Maximum latency (milliseconds)', 1, 600000, 1],
-  ['maximumErrorRatio', 'Maximum error ratio (0–1)', 0, 1, 0.001],
-  ['repetitions', 'Repetitions per tested load', 1, 20, 1],
-  ['maximumRuns', 'Maximum total attempts (including retries)', 1, 100, 1],
-  ['totalBudgetSeconds', 'Total time budget (seconds)', 1, 86400, 1],
+  ['minimumRate', 'Min load (iter/s)', 1, 10000, 1],
+  ['maximumRate', 'Max load (iter/s)', 1, 10000, 1],
+  ['durationSeconds', 'Total duration (s)', 1, 3600, 1],
+  ['warmupSeconds', 'Warm-up excluded (s)', 0, 3599, 1],
+  ['p95LatencyMs', 'Max latency (ms)', 1, 600000, 1],
+  ['maximumErrorRatio', 'Max error ratio (0–1)', 0, 1, 0.001],
+  ['repetitions', 'Repetitions per load', 1, 20, 1],
+  ['maximumRuns', 'Max total attempts', 1, 100, 1],
+  ['totalBudgetSeconds', 'Total time budget (s)', 1, 86400, 1],
 ] as const;
 
 const executionFields = [
-  ['precisionIterationsPerSecond', 'Search precision (iterations/s)', 1, 10000],
-  ['preAllocatedVUs', 'Preallocated virtual users', 1, 1000],
-  ['maximumVUs', 'Maximum virtual users', 1, 1000],
-  ['workerCount', 'Worker count (single worker supported)', 1, 1],
-  ['generatorCpuMillicores', 'Generator CPU limit (millicores)', 50, 4000],
+  ['precisionIterationsPerSecond', 'Search precision (iter/s)', 1, 10000],
+  ['preAllocatedVUs', 'Preallocated VUs', 1, 1000],
+  ['maximumVUs', 'Max VUs', 1, 1000],
+  ['workerCount', 'Workers (single worker)', 1, 1],
+  ['generatorCpuMillicores', 'Generator CPU limit (mCPU)', 50, 4000],
   ['generatorMemoryMiB', 'Generator memory limit (MiB)', 64, 4096],
-  ['requestTimeoutMs', 'Per-request timeout (milliseconds)', 1, 120000],
-  ['startupTimeoutSeconds', 'Worker startup timeout (seconds)', 1, 300],
-  ['gracefulStopSeconds', 'Graceful stop allowance (seconds)', 0, 60],
-  ['maximumAttemptsPerRun', 'Maximum attempts per run (including first)', 1, 3],
+  ['requestTimeoutMs', 'Per-request timeout (ms)', 1, 120000],
+  ['startupTimeoutSeconds', 'Worker startup timeout (s)', 1, 300],
+  ['gracefulStopSeconds', 'Graceful stop allowance (s)', 0, 60],
+  ['maximumAttemptsPerRun', 'Max attempts per run', 1, 3],
 ] as const;
-
-const generatorCapacityKeys = new Set([
-  'precisionIterationsPerSecond',
-  'preAllocatedVUs',
-  'maximumVUs',
-  'workerCount',
-  'generatorCpuMillicores',
-  'generatorMemoryMiB',
-]);
 
 const settingsLabels = {
   ...Object.fromEntries([...fields, ...executionFields].map(([key, label]) => [key, label])),
-  minimumRate: 'Minimum load (iter/s)',
-  maximumRate: 'Maximum load (iter/s)',
-  durationSeconds: 'Run duration (s)',
-  warmupSeconds: 'Warm-up (s)',
-  latencyThresholdMs: 'Maximum latency (ms)',
+  latencyThresholdMs: 'Max latency (ms)',
   latencyPercentile: 'Latency percentile',
   measurementSeconds: 'Window (s)',
 };
@@ -130,15 +121,33 @@ const starterPresets: Preset[] = [
   },
 ];
 
+const stepNames = ['Service & script', 'Load & SLO', 'Review & save'] as const;
+const stepIcons: IconName[] = ['server', 'sliders', 'checkCircle'];
+const defaultPreset = starterPresets[0];
+
 type Review = { valid: boolean; errors: string[]; maximumAttemptSeconds: number; reservedAttemptsPerLoad: number };
 type ScenarioPage = { items: { id: string; name: string; latestVersion: number }[]; total: number };
 type ScriptVersion = { scenarioId: string; name: string; version: number; sha256: string; approved: boolean };
 
 export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: string) => void }) {
+  const searchParams = useSearchParams();
+  const initialDraftId = searchParams.get('draft');
+  const {
+    systems,
+    scopedSystems,
+    selectedSystem,
+    selectedProject,
+    loading: systemsLoading,
+    error: systemsError,
+    refresh: refreshSystems,
+  } = useSystemScope();
+  const savedNames = useExperimentNames();
   const [step, setStep] = useState(0);
+  const [experimentName, setExperimentName] = useState('');
   const stepHeading = useRef<HTMLHeadingElement>(null);
   const form = useRef<HTMLFormElement>(null);
-  const stepNames = ['Target & script', 'SLO policy', 'Load & budgets', 'Execution limits', 'Review & save'];
+  const dock = useAssistantDock();
+
   function goToStep(next: number) {
     setStep(next);
     requestAnimationFrame(() => { stepHeading.current?.focus(); stepHeading.current?.scrollIntoView({ block: 'nearest' }); });
@@ -146,18 +155,27 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
 
   const [review, setReview] = useState<Review>();
   const [error, setError] = useState('');
-  const [presetNotice, setPresetNotice] = useState('');
+  const [activePreset, setActivePreset] = useState(initialDraftId ? '' : defaultPreset.id);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<Draft>();
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [executionValues, setExecutionValues] = useState<Record<string, string>>({});
-  const [profile, setProfile] = useState(profileValues());
-  const [slo, setSlo] = useState(sloValues());
+  const [values, setValues] = useState<Record<string, string>>(() => (initialDraftId ? {} : { ...defaultPreset.values }));
+  const [executionValues, setExecutionValues] = useState<Record<string, string>>(() => (initialDraftId ? {} : { ...defaultPreset.executionValues }));
+  const [profile, setProfile] = useState<ProfileValues>(() => (initialDraftId ? profileValues() : { ...defaultPreset.profile, stages: [] }));
+  const [slo, setSlo] = useState<SloValues>(() => (initialDraftId ? sloValues() : { ...defaultPreset.slo }));
   const [targetId, setTargetId] = useState('');
-  const [targets, setTargets] = useState<TargetPage>();
-  const [offset, setOffset] = useState(0);
-  const [targetRetry, setTargetRetry] = useState(0);
-  const [targetError, setTargetError] = useState('');
+  const [selectedTarget, setSelectedTarget] = useState<Target>();
+  const [reviewPreviewOpen, setReviewPreviewOpen] = useState(false);
+  const preselectedTarget = useRef(false);
+
+  const visibleTargets = selectedProject && scopedSystems.length > 0 ? scopedSystems : systems;
+
+  useEffect(() => {
+    if (preselectedTarget.current || draft || targetId || !selectedSystem || initialDraftId) return;
+    preselectedTarget.current = true;
+    setTargetId(selectedSystem.id);
+    setSelectedTarget(selectedSystem);
+  }, [draft, targetId, selectedSystem, initialDraftId]);
+
   const [saved, setSaved] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [reviewBusy, setReviewBusy] = useState(false);
@@ -169,17 +187,15 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
   const [scenarioError, setScenarioError] = useState('');
   const [script, setScript] = useState<ScriptVersion>();
   const [scriptError, setScriptError] = useState('');
-  const [selectedTarget, setSelectedTarget] = useState<Target>();
   const [latestScript, setLatestScript] = useState<ScriptVersion>();
-  const [versionLimit, setVersionLimit] = useState(25);
 
-  const listedTarget = targets?.items.find(item => item.id === targetId);
-  const resolvedTarget = listedTarget ?? (selectedTarget?.id === targetId ? selectedTarget : undefined);
+  const listedTarget = visibleTargets.find(item => item.id === targetId);
+  const knownTarget = listedTarget ?? systems.find(item => item.id === targetId);
+  const resolvedTarget = knownTarget ?? (selectedTarget?.id === targetId ? selectedTarget : undefined);
   const listedScript = scenarios?.items.find(item => item.id === scenarioId);
   const targetName = resolvedTarget?.name;
   const latest = latestScript?.scenarioId === scenarioId ? latestScript : undefined;
   const scriptName = listedScript?.name ?? latest?.name ?? (script?.scenarioId === scenarioId ? script.name : undefined);
-  const newestVersion = Math.max(listedScript?.latestVersion ?? latest?.version ?? 0, Number(scenarioVersion));
 
   const duration = values.durationSeconds ? Number(values.durationSeconds) : undefined;
   const warmup = values.warmupSeconds !== undefined && values.warmupSeconds !== '' ? Number(values.warmupSeconds) : undefined;
@@ -192,17 +208,25 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
     && (profile.shape === 'STEADY' || (profile.stages.length > 0 && profile.stages.every(stage => Number(stage.durationSeconds) > 0 && stage.targetRate !== '')
       && profile.stages.reduce((total, stage) => total + Number(stage.durationSeconds), 0) === duration));
 
-  const reviewedPolicy = step === 4 ? encodeSlo(slo, { p95LatencyMs: Number(values.p95LatencyMs), maximumErrorRatio: Number(values.maximumErrorRatio) }) : null;
-  const versions = Array.from({ length: Math.min(versionLimit, newestVersion) }, (_, index) => newestVersion - index);
+  const reviewedPolicy = step === 2 ? encodeSlo(slo, { p95LatencyMs: Number(values.p95LatencyMs), maximumErrorRatio: Number(values.maximumErrorRatio) }) : null;
 
-  // Per-step completion indicators for the progress stepper.
+  const sloDone = Boolean(
+    slo.latencyPercentile && values.p95LatencyMs && values.maximumErrorRatio !== undefined && values.maximumErrorRatio !== ''
+    && slo.throughputChoice && slo.resourceChoice,
+  );
+  const loadDone = Boolean(
+    profile.mode && profile.shape && profile.measurementSeconds
+    && values.minimumRate && values.maximumRate && values.durationSeconds
+    && values.warmupSeconds !== undefined && values.warmupSeconds !== ''
+    && values.repetitions && values.maximumRuns && values.totalBudgetSeconds && !windowOverflow,
+  );
+  const executionDone = executionFields
+    .filter(([key]) => key !== 'precisionIterationsPerSecond' || profile.mode !== 'SINGLE_RUN')
+    .every(([key]) => executionValues[key] !== undefined && executionValues[key] !== '');
+
   const stepDone = [
     Boolean(targetId && scenarioId && scenarioVersion),
-    Boolean(slo.latencyPercentile && values.p95LatencyMs && values.maximumErrorRatio !== undefined && values.maximumErrorRatio !== '' && slo.throughputChoice && slo.resourceChoice),
-    Boolean(profile.mode && profile.shape && profile.measurementSeconds && values.minimumRate && values.maximumRate && values.durationSeconds && values.warmupSeconds !== undefined && values.warmupSeconds !== '' && values.repetitions && values.maximumRuns && values.totalBudgetSeconds && !windowOverflow),
-    executionFields
-      .filter(([key]) => key !== 'precisionIterationsPerSecond' || profile.mode !== 'SINGLE_RUN')
-      .every(([key]) => executionValues[key] !== undefined && executionValues[key] !== ''),
+    Boolean(sloDone && loadDone && executionDone),
     Boolean(draft && !dirty),
   ];
 
@@ -211,70 +235,76 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
     : undefined;
 
   useEffect(() => {
-    let active = true; setScenarios(undefined); setScenarioError('');
-    void api<ScenarioPage>(`/api/scenarios?offset=${scenarioOffset}&limit=12`).then(value => { if (active) setScenarios(value); })
-      .catch(reason => { if (active) setScenarioError(reason.message); });
-    return () => { active = false; };
+    let active = true;
+    const controller = new AbortController();
+    setScenarios(undefined); setScenarioError('');
+    void api<ScenarioPage>(`/api/scenarios?offset=${scenarioOffset}&limit=12`, { signal: controller.signal })
+      .then(value => { if (active) setScenarios(value); })
+      .catch(reason => { if (active && !controller.signal.aborted) setScenarioError(reason.message); });
+    return () => { active = false; controller.abort(); };
   }, [scenarioOffset, scenarioRetry]);
 
   useEffect(() => {
-    let active = true; setScript(undefined); setScriptError('');
+    let active = true;
+    const controller = new AbortController();
+    setScript(undefined); setScriptError('');
     if (scenarioId && Number.isInteger(Number(scenarioVersion)) && Number(scenarioVersion) > 0) {
-      void api<ScriptVersion>(`/api/scenarios/${encodeURIComponent(scenarioId)}/versions/${encodeURIComponent(scenarioVersion)}`)
-        .then(value => { if (active) setScript(value); }).catch(reason => { if (active) setScriptError(reason.message); });
+      void api<ScriptVersion>(`/api/scenarios/${encodeURIComponent(scenarioId)}/versions/${encodeURIComponent(scenarioVersion)}`, { signal: controller.signal })
+        .then(value => { if (active) setScript(value); })
+        .catch(reason => { if (active && !controller.signal.aborted) setScriptError(reason.message); });
     }
-    return () => { active = false; };
+    return () => { active = false; controller.abort(); };
   }, [scenarioId, scenarioVersion]);
 
   useEffect(() => {
+    if (!targetId || knownTarget) return;
     let active = true;
-    setTargets(undefined); setTargetError('');
-    void api<TargetPage>(`/api/targets?offset=${offset}&limit=12`)
-      .then(value => { if (active) setTargets(value); })
-      .catch(reason => { if (active) setTargetError(reason.message); });
-    return () => { active = false; };
-  }, [offset, targetRetry]);
-
-  useEffect(() => {
-    if (!targetId || !targets || listedTarget) return;
-    let active = true;
-    void api<Target>(`/api/targets/${encodeURIComponent(targetId)}`).then(value => { if (active && value.id === targetId) setSelectedTarget(value); }).catch(() => {});
-    return () => { active = false; };
-  }, [targetId, targets, listedTarget]);
+    const controller = new AbortController();
+    void api<Target>(`/api/targets/${encodeURIComponent(targetId)}`, { signal: controller.signal })
+      .then(value => { if (active && value.id === targetId) setSelectedTarget(value); })
+      .catch(() => {});
+    return () => { active = false; controller.abort(); };
+  }, [targetId, knownTarget]);
 
   useEffect(() => {
     if (!scenarioId || !scenarios || listedScript) return;
     let active = true;
-    void api<ScriptVersion>(`/api/scenarios/${encodeURIComponent(scenarioId)}`).then(value => { if (active && value.scenarioId === scenarioId) setLatestScript(value); }).catch(() => {});
-    return () => { active = false; };
+    const controller = new AbortController();
+    void api<ScriptVersion>(`/api/scenarios/${encodeURIComponent(scenarioId)}`, { signal: controller.signal })
+      .then(value => { if (active && value.scenarioId === scenarioId) setLatestScript(value); })
+      .catch(() => {});
+    return () => { active = false; controller.abort(); };
   }, [scenarioId, scenarios, listedScript]);
 
   useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get('draft');
-    if (!id) return;
+    if (!initialDraftId) return;
     let active = true;
+    const controller = new AbortController();
     setBusy(true);
-    void api<Draft>(`/api/experiments/drafts/${encodeURIComponent(id)}`)
+    void api<Draft>(`/api/experiments/drafts/${encodeURIComponent(initialDraftId)}`, { signal: controller.signal })
       .then(value => {
         if (!active) return;
         setDraft(value); setTargetId(value.targetId);
+        if (savedNames[value.id]) setExperimentName(savedNames[value.id]);
         setScenarioId(value.scenarioId ?? ''); setScenarioVersion(value.scenarioVersion ? String(value.scenarioVersion) : ''); setDirty(false);
         setValues(Object.fromEntries(Object.entries(value.settings).map(([key, number]) => [key, String(number)])));
         setExecutionValues(Object.fromEntries(Object.entries(value.executionBounds ?? {}).map(([key, number]) => [key, number == null ? '' : String(number)])));
         setProfile(profileValues(value.loadProfile));
         setSlo(sloValues(value.sloPolicy));
-      }).catch(reason => { if (active) setError(reason.message); })
+      })
+      .catch(reason => { if (active && !controller.signal.aborted) setError(reason.message); })
       .finally(() => { if (active) setBusy(false); });
-    return () => { active = false; };
-  }, []);
+    return () => { active = false; controller.abort(); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialDraftId]);
 
   function applyPreset(preset: Preset) {
-    setValues(preset.values);
-    setExecutionValues(preset.executionValues);
-    setProfile(preset.profile);
-    setSlo(preset.slo);
+    setValues({ ...preset.values });
+    setExecutionValues({ ...preset.executionValues });
+    setProfile({ ...preset.profile, stages: preset.profile.stages.map(s => ({ ...s })) });
+    setSlo({ ...preset.slo });
+    setActivePreset(preset.id);
     setDirty(true); setSaved(false); setReview(undefined); setError('');
-    setPresetNotice(`Applied "${preset.label}" starter values. Review and adjust any field before validating or saving.`);
   }
 
   function effectiveSettings(element: HTMLFormElement): EffectiveSettings {
@@ -287,7 +317,7 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
 
   function readCurrentSettings() {
     if (!form.current) return null;
-    const controls = form.current.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-setup-step]:not([data-setup-step="0"]) :is(input, select)');
+    const controls = form.current.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-setup-step="1"] :is(input, select)');
     return Array.from(controls).every(control => control.validity.valid) ? effectiveSettings(form.current) : null;
   }
 
@@ -316,8 +346,24 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
     if (loadProfile) setProfile(profileValues(loadProfile));
     else if (proposed.measurementSeconds) setProfile(previous => ({ ...previous, measurementSeconds: proposed.measurementSeconds }));
     if (proposed.latencyPercentile) setSlo(previous => ({ ...previous, latencyPercentile: `P${proposed.latencyPercentile}` }));
-    setDirty(true); setSaved(false); setReview(undefined); setError(''); setPresetNotice('');
+    setActivePreset('');
+    setDirty(true); setSaved(false); setReview(undefined); setError('');
   }
+
+  const readRef = useRef(settingsSnapshot);
+  readRef.current = settingsSnapshot;
+  const applyRef = useRef(applySettings);
+  applyRef.current = applySettings;
+
+  const settingsBridge = useMemo(() => ({
+    kind: 'settings' as const,
+    title: 'Suggest settings',
+    read: () => readRef.current(),
+    apply: (changes: SettingsChange[], nextProfile?: LoadProfile) => applyRef.current(changes, nextProfile),
+    labels: settingsLabels,
+    disabled: busy || reviewBusy,
+  }), [busy, reviewBusy]);
+  useAssistantPageBridge(settingsBridge);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -325,6 +371,7 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
     const invalid = Array.from(event.currentTarget.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input, select, textarea')).find(control => !control.checkValidity());
     if (invalid) {
       const section = invalid.closest<HTMLElement>('[data-setup-step]');
+      invalid.closest('details')?.setAttribute('open', '');
       setError('Complete the highlighted field before validating or saving.');
       if (section) goToStep(Number(section.dataset.setupStep));
       requestAnimationFrame(() => invalid.reportValidity());
@@ -337,6 +384,8 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
       if (save) {
         const value = await mutate<Draft>(draft ? `/api/experiments/drafts/${draft.id}` : '/api/experiments/drafts', draft ? 'PUT' : 'POST',
           { targetId, ...effective, revision: draft?.revision, scenarioId: scenarioId || null, scenarioVersion: scenarioVersion ? Number(scenarioVersion) : null });
+        if (experimentName.trim()) setCustomRecordName(value.id, experimentName.trim());
+        else if (draft?.id) setCustomRecordName(value.id, '');
         setDraft(value); setSaved(true); setDirty(false);
         window.history.replaceState(null, '', `/experiments/new/?draft=${encodeURIComponent(value.id)}`);
       } else {
@@ -353,23 +402,31 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
     ? `${Number((Number(values.maximumErrorRatio) * 100).toPrecision(12))}%`
     : undefined;
 
+  const readyCount = stepDone.slice(0, 2).filter(Boolean).length;
+  const showAside = step < 2 && !dock.visible;
+
+  const primaryFieldKeys = profile.mode === 'ADAPTIVE_LOAD'
+    ? new Set(['durationSeconds', 'warmupSeconds', 'minimumRate', 'maximumRate'])
+    : new Set(['durationSeconds', 'warmupSeconds']);
+
+  const advancedFieldKeys = fields.filter(([key]) =>
+    key !== 'p95LatencyMs' && key !== 'maximumErrorRatio' && !primaryFieldKeys.has(key));
+
+  const advancedExecutionFields = executionFields.filter(([key]) =>
+    !(key === 'precisionIterationsPerSecond' && (profile.mode === 'SINGLE_RUN' || profile.mode === 'ADAPTIVE_LOAD')));
+
   return <>
     <PageHeading
-      title={draft ? 'Edit experiment draft' : 'Configure experiment'}
-      description="Define the target system, SLO thresholds, load profile and generator limits, then review and finalize an immutable input snapshot."
-      back={{ href: '/experiments/', label: 'Back to experiments' }}
+      title={experimentName.trim() || (draft ? 'Edit experiment draft' : 'Configure experiment')}
+      description={draft && targetName ? targetName : undefined}
       breadcrumbs={[
         { label: 'Experiments', href: '/experiments/' },
-        { label: draft ? `Draft rev ${draft.revision}` : 'Configure test' },
+        { label: draft ? 'Edit draft' : 'Configure experiment' },
       ]}
-      actions={draft && <>
-        <RecordMetadata name={targetName}>
-          Revision {draft.revision}{draft.updatedAt && <> · Updated <time dateTime={draft.updatedAt}>{new Date(draft.updatedAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC</time></>}
-        </RecordMetadata>
-        <StatusBadge tone="warning">{dirty ? 'Unsaved edits' : 'Draft saved'}</StatusBadge>
-      </>}
+      actions={draft && (
+        <StatusBadge tone={dirty ? 'warning' : 'success'}>{dirty ? 'Unsaved edits' : 'Draft saved'}</StatusBadge>
+      )}
     />
-    <ExperimentNavigation screen="setup" />
 
     <nav className={styles.stepperBar} aria-label="Setup steps">
       {stepNames.map((name, index) => (
@@ -378,306 +435,290 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
           data-complete={stepDone[index]}
           onClick={() => goToStep(index)}>
           <span className={styles.stepIndex}>
-            {stepDone[index] && step !== index ? <Icon name="check" width={13} height={13} /> : index + 1}
+            {stepDone[index] && step !== index ? <Icon name="check" width={12} height={12} /> : index + 1}
           </span>
           <span className={styles.stepLabel}>{name}</span>
         </button>
       ))}
     </nav>
 
-    <div className={step === 4 ? styles.builderSingle : styles.builderGrid}>
+    <div className={showAside ? styles.builderGrid : styles.builderSingle}>
       <div className={styles.builderMain}>
-        {step < 4 && (
+        {step === 1 && (
           <section className={styles.presetBar} aria-label="Editable starter presets">
             <div className={styles.presetHeader}>
               <strong>Starter presets</strong>
-              <span>Populate editable defaults for SLOs, load profile and generator limits without overwriting target or script.</span>
             </div>
             <div className={styles.presetButtons}>
               {starterPresets.map(preset => (
-                <button key={preset.id} type="button" className={styles.presetBtn} disabled={busy || reviewBusy}
-                  onClick={() => applyPreset(preset)}>
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={styles.presetBtn}
+                  aria-pressed={activePreset === preset.id}
+                  disabled={busy || reviewBusy}
+                  onClick={() => applyPreset(preset)}
+                >
                   <strong>{preset.label}</strong>
                   <span>{preset.caption}</span>
                 </button>
               ))}
             </div>
-            {presetNotice && <p className={styles.presetNotice} role="status">{presetNotice}</p>}
           </section>
         )}
 
-        <form ref={form} noValidate className={step === 4 ? `${styles.form} ${styles.reviewForm}` : styles.form}
-          onSubmit={event => { if (step !== 4) { event.preventDefault(); goToStep(step + 1); } else void submit(event); }}
-          onChange={() => { setReview(undefined); setError(''); setSaved(false); setDirty(true); setPresetNotice(''); }}>
-          <div className={styles.stepTitleRow}>
-            <h2 ref={stepHeading} tabIndex={-1} className={styles.stepHeading}>{stepNames[step]}</h2>
-            <span className={styles.stepCounter}>Step {step + 1} of {stepNames.length}</span>
-          </div>
-
-          <div data-setup-step={0} hidden={step !== 0}>
-            <fieldset disabled={busy || reviewBusy} className={styles.fields}>
-              <legend>Choose a target system and approved script</legend>
-
-              <div className={styles.subGroup}>
-                <h3>Target system</h3>
-                <div className={styles.selectField}>
-                  <label htmlFor="experiment-system">Registered system</label>
-                  <select id="experiment-system" value={targetId} onChange={event => setTargetId(event.target.value)}>
-                    <option value="">Choose a registered system</option>
-                    {targetId && !listedTarget && <option value={targetId}>{targetName ?? 'Selected system'}</option>}
-                    {targets?.items.map(target => <option key={target.id} value={target.id}>{target.name} ({target.environment.toLowerCase()})</option>)}
-                  </select>
-                </div>
-                {!targets && !targetError && <p role="status">Loading systems…</p>}
-                {targetError && <>
-                  <Notice title="Cannot load systems" tone="error">{targetError}</Notice>
-                  <div><Button onClick={() => setTargetRetry(value => value + 1)}>Retry systems</Button></div>
-                </>}
-                {targets && targets.total > 12 && (
-                  <div className={styles.pagerRow}>
-                    <Button variant="secondary" disabled={!offset} onClick={() => setOffset(value => Math.max(0, value - 12))}>Previous systems</Button>
-                    <Button variant="secondary" disabled={offset + 12 >= targets.total} onClick={() => setOffset(value => value + 12)}>Next systems</Button>
-                    <span>{targets.total ? `Systems ${offset + 1}–${Math.min(offset + 12, targets.total)} of ${targets.total}` : 'Register a system before saving a draft.'}</span>
-                  </div>
-                )}
-                {resolvedTarget && (
-                  <div className={styles.selectionPreview}>
-                    <div>
-                      <strong>{resolvedTarget.name}</strong>
-                      <span className={styles.previewMeta}>{resolvedTarget.baseUrl}</span>
-                    </div>
-                    <div className={styles.previewBadges}>
-                      <StatusBadge tone="info">{resolvedTarget.environment.toLowerCase()}</StatusBadge>
-                      <span className={styles.monoChip}>{resolvedTarget.namespace} / {resolvedTarget.deployment} / {resolvedTarget.container}</span>
-                    </div>
-                  </div>
-                )}
+        <form ref={form} noValidate className={step === 2 ? `${styles.form} ${styles.reviewForm}` : styles.form}
+          onSubmit={event => { if (step !== 2) { event.preventDefault(); goToStep(step + 1); } else void submit(event); }}
+          onChange={() => { setReview(undefined); setError(''); setSaved(false); setDirty(true); setActivePreset(''); }}>
+          {step < 2 && (
+            <div className={styles.stepTitleRow}>
+              <div className={styles.stepTitleLeft}>
+                <Icon name={stepIcons[step]} width={16} height={16} />
+                <h2 ref={stepHeading} tabIndex={-1} className={styles.stepHeading}>{stepNames[step]}</h2>
               </div>
+              <span className={styles.stepCounter}>Step {step + 1} of {stepNames.length}</span>
+            </div>
+          )}
 
-              <div className={styles.subGroup}>
-                <h3>Approved k6 script</h3>
-                <div className={styles.boundFields}>
+          <div className={styles.formBody}>
+            <div data-setup-step={0} hidden={step !== 0}>
+              <fieldset disabled={busy || reviewBusy} className={styles.fields}>
+                <legend>Choose a service and approved script</legend>
+
+                <div className={styles.subGroup}>
+                  <TextField
+                    id="experiment-display-name"
+                    label="Experiment name (optional)"
+                    value={experimentName}
+                    maxLength={120}
+                    placeholder="e.g. Catalog peak capacity check"
+                    onChange={event => {
+                      setExperimentName(event.target.value);
+                      if (draft) setCustomRecordName(draft.id, event.target.value);
+                    }}
+                  />
+                </div>
+
+                <div className={styles.subGroup}>
                   <div className={styles.selectField}>
-                    <label htmlFor="experiment-scenario">Scenario</label>
+                    <label htmlFor="experiment-system">Service</label>
+                    <select id="experiment-system" value={targetId} onChange={event => setTargetId(event.target.value)}>
+                      <option value="">Choose a service</option>
+                      {targetId && !listedTarget && <option value={targetId}>{targetName ?? 'Selected service'}</option>}
+                      {visibleTargets.map(target => <option key={target.id} value={target.id}>{target.name} ({humanize(target.environment)})</option>)}
+                    </select>
+                  </div>
+                  {systemsLoading && visibleTargets.length === 0 && !systemsError && <p role="status">Loading services…</p>}
+                  {systemsError && <>
+                    <Notice title="Cannot load services" tone="error">{systemsError}</Notice>
+                    <div><Button onClick={refreshSystems}>Retry services</Button></div>
+                  </>}
+                  {resolvedTarget && (
+                    <p className={styles.targetCaption}>
+                      <code>{resolvedTarget.baseUrl}</code>
+                      <span>·</span>
+                      <code>{resolvedTarget.namespace} / {resolvedTarget.deployment} / {resolvedTarget.container}</code>
+                    </p>
+                  )}
+                </div>
+
+                <div className={styles.subGroup}>
+                  <div className={styles.selectField}>
+                    <label htmlFor="experiment-scenario">k6 script</label>
                     <select id="experiment-scenario" value={scenarioId} onChange={event => {
                       setScenarioId(event.target.value);
                       setScenarioVersion(String(scenarios?.items.find(item => item.id === event.target.value)?.latestVersion ?? ''));
-                      setVersionLimit(25);
                     }}>
-                      <option value="">Choose a scenario (required to finalize)</option>
+                      <option value="">Choose a script (required to finalize)</option>
                       {scenarioId && !listedScript && <option value={scenarioId}>{scriptName ?? 'Selected script'}</option>}
                       {scenarios?.items.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
                     </select>
                   </div>
-                  <div className={styles.selectField}>
-                    <label htmlFor="experiment-scenario-version">Exact script version</label>
-                    <select id="experiment-scenario-version" required={!!scenarioId} disabled={!scenarioId} value={scenarioVersion}
-                      onChange={event => setScenarioVersion(event.target.value)}>
-                      <option value="">Choose a version</option>
-                      {scenarioVersion && !versions.includes(Number(scenarioVersion)) && <option value={scenarioVersion}>Version {scenarioVersion}</option>}
-                      {versions.map(version => <option key={version} value={version}>Version {version}</option>)}
-                    </select>
-                  </div>
-                </div>
-                {!scenarios && !scenarioError && <p role="status">Loading scenarios…</p>}
-                {scenarioError && <>
-                  <Notice title="Cannot load scenarios" tone="error">{scenarioError}</Notice>
-                  <div><Button onClick={() => setScenarioRetry(value => value + 1)}>Retry scenarios</Button></div>
-                </>}
-                {scenarios && scenarios.total > 12 && (
-                  <div className={styles.pagerRow}>
-                    <Button variant="secondary" disabled={!scenarioOffset} onClick={() => setScenarioOffset(value => Math.max(0, value - 12))}>Previous scenarios</Button>
-                    <Button variant="secondary" disabled={scenarioOffset + 12 >= scenarios.total} onClick={() => setScenarioOffset(value => value + 12)}>Next scenarios</Button>
-                  </div>
-                )}
-                {newestVersion > versionLimit && (
-                  <div><Button variant="secondary" onClick={() => setVersionLimit(value => value + 25)}>Show earlier versions</Button></div>
-                )}
-                {scriptError && <Notice title="Cannot load script version" tone="error">{scriptError}</Notice>}
-                {script && (
-                  <div className={styles.selectionPreview}>
-                    <div>
-                      <strong>{script.name} · v{script.version}</strong>
-                      <span className={styles.previewMeta}>SHA-256: <code>{script.sha256.slice(0, 24)}…</code></span>
+                  {!scenarios && !scenarioError && <p role="status">Loading scripts…</p>}
+                  {scenarioError && <>
+                    <Notice title="Cannot load scripts" tone="error">{scenarioError}</Notice>
+                    <div><Button onClick={() => setScenarioRetry(value => value + 1)}>Retry scripts</Button></div>
+                  </>}
+                  {scenarios && scenarios.total > 12 && (
+                    <div className={styles.pagerRow}>
+                      <Button variant="secondary" disabled={!scenarioOffset} onClick={() => setScenarioOffset(value => Math.max(0, value - 12))}>Previous</Button>
+                      <Button variant="secondary" disabled={scenarioOffset + 12 >= scenarios.total} onClick={() => setScenarioOffset(value => value + 12)}>Next</Button>
                     </div>
-                    <div className={styles.previewBadges}>
-                      <StatusBadge tone={script.approved ? 'success' : 'warning'}>
-                        {script.approved ? 'Approved saved version' : 'Unapproved saved version'}
-                      </StatusBadge>
-                      <Link className={styles.inlineLink} href={`/scenarios/editor/?id=${encodeURIComponent(script.scenarioId)}&version=${script.version}`}>
-                        Open in editor <Icon name="arrow" width={13} height={13} />
+                  )}
+                  {scriptError && <Notice title="Cannot load script" tone="error">{scriptError}</Notice>}
+                  {script && (
+                    <div className={styles.selectionPreview}>
+                      <strong>{script.name}</strong>
+                      <div className={styles.previewBadges}>
+                        <StatusBadge tone={script.approved ? 'success' : 'warning'}>
+                          {script.approved ? 'Approved' : 'Needs approval'}
+                        </StatusBadge>
+                        <Link className={styles.inlineLink} href={`/scenarios/editor/?id=${encodeURIComponent(script.scenarioId)}`}>
+                          Open editor <Icon name="arrow" width={13} height={13} />
+                        </Link>
+                      </div>
+                    </div>
+                  )}
+                  {!script && (
+                    <div>
+                      <Link className={styles.inlineLink} href={scenarioId ? `/scenarios/editor/?id=${encodeURIComponent(scenarioId)}` : '/scenarios/'}>
+                        Create or approve a script <Icon name="arrow" width={13} height={13} />
                       </Link>
                     </div>
-                  </div>
-                )}
-                {!script && (
-                  <div>
-                    <Link className={styles.inlineLink} href={scenarioId ? `/scenarios/?id=${encodeURIComponent(scenarioId)}&version=${encodeURIComponent(scenarioVersion)}` : '/scenarios/'}>
-                      Edit or approve a script in Scripts <Icon name="arrow" width={13} height={13} />
-                    </Link>
-                  </div>
-                )}
-              </div>
-            </fieldset>
-          </div>
-
-          <div data-setup-step={1} hidden={step !== 1}>
-            <fieldset disabled={busy || reviewBusy} className={styles.fields}>
-              <legend>SLO policy</legend>
-              <SloPolicyEditor value={slo} onChange={value => { setSlo(value); setDirty(true); setSaved(false); setReview(undefined); }}
-                latencyThreshold={values.p95LatencyMs ?? ''} errorRatio={values.maximumErrorRatio ?? ''}
-                onLatency={value => setValues(previous => ({ ...previous, p95LatencyMs: value }))}
-                onError={value => setValues(previous => ({ ...previous, maximumErrorRatio: value }))} />
-              {draft && !draft.sloPolicy && (
-                <Notice title="SLO review needed">Choose an explicit percentile and throughput condition before creating a new review of this older draft.</Notice>
-              )}
-              {draft?.sloPolicy && draft.sloPolicy.resourceConditions == null && (
-                <Notice title="Resource SLO review needed">Choose target resource conditions or explicitly leave them unconfigured before creating a new review.</Notice>
-              )}
-            </fieldset>
-          </div>
-
-          <div data-setup-step={2} hidden={step !== 2}>
-            <fieldset disabled={busy || reviewBusy} className={styles.fields}>
-              <legend>Load profile and measurement</legend>
-              <p className={styles.leadHint}>Iterations/s equals HTTP requests/s only when each iteration sends exactly one request.</p>
-
-              {step === 2 && canPlot && duration !== undefined && warmup !== undefined && (
-                <div className={styles.livePreviewBox}>
-                  <ProfilePreview profile={encodeProfile(profile, duration)} durationSeconds={duration} warmupSeconds={warmup} />
-                </div>
-              )}
-
-              <LoadProfileEditor value={profile}
-                durationSeconds={duration}
-                onSyncDuration={seconds => { setValues(previous => ({ ...previous, durationSeconds: String(seconds) })); setDirty(true); setSaved(false); setReview(undefined); }}
-                onChange={value => { setProfile(value); setDirty(true); setSaved(false); setReview(undefined); }} />
-              {draft && !draft.loadProfile && (
-                <Notice title="Load profile needed">This older draft has no explicit load profile. Choose and save one before creating a new review.</Notice>
-              )}
-
-              <div className={styles.subGroup}>
-                <div className={styles.subGroupHead}>
-                  <h3>Rate bounds, timing &amp; trial budgets</h3>
-                  {duration !== undefined && warmup !== undefined && measurement !== undefined && (
-                    <span className={styles.mathPill} data-tone={windowOverflow ? 'danger' : 'success'}>
-                      {windowOverflow
-                        ? `Warm-up (${warmup} s) + window (${measurement} s) exceeds duration (${duration} s)`
-                        : `Measurement window: ${warmup}–${warmup + measurement} s of ${duration} s`}
-                    </span>
                   )}
                 </div>
-                <div className={styles.boundFields}>
-                  {fields.filter(([key]) => key !== 'p95LatencyMs' && key !== 'maximumErrorRatio').map(([key, label, min, max, fieldStep]) => (
-                    <TextField key={key} id={key} name={key} label={label} type="number" required min={min} max={max} step={fieldStep}
-                      value={values[key] ?? ''} onChange={event => setValues(previous => ({ ...previous, [key]: event.target.value }))} />
-                  ))}
-                </div>
-              </div>
-            </fieldset>
-          </div>
-
-          <div data-setup-step={3} hidden={step !== 3}>
-            <fieldset disabled={busy || reviewBusy} className={styles.fields}>
-              <legend>Generator and execution limits</legend>
-              <p className={styles.leadHint}>Resources apply to the load generator. Startup, shutdown and retries consume the attempt and time budgets.</p>
-
-              <div className={styles.subGroup}>
-                <h3>Load generator capacity</h3>
-                <div className={styles.boundFields}>
-                  {executionFields
-                    .filter(([key]) => generatorCapacityKeys.has(key) && (key !== 'precisionIterationsPerSecond' || profile.mode !== 'SINGLE_RUN'))
-                    .map(([key, label, min, max]) => (
-                      <TextField key={key} id={key} name={key} label={label} type="number" required min={min} max={max} step={1}
-                        value={executionValues[key] ?? ''} onChange={event => setExecutionValues(previous => ({ ...previous, [key]: event.target.value }))} />
-                    ))}
-                </div>
-              </div>
-
-              <div className={styles.subGroup}>
-                <div className={styles.subGroupHead}>
-                  <h3>Timeouts &amp; retry ceilings</h3>
-                  {attemptCeiling !== undefined && (
-                    <span className={styles.mathPill} data-tone="neutral">
-                      Estimated attempt ceiling: {attemptCeiling} s
-                    </span>
-                  )}
-                </div>
-                <div className={styles.boundFields}>
-                  {executionFields
-                    .filter(([key]) => !generatorCapacityKeys.has(key))
-                    .map(([key, label, min, max]) => (
-                      <TextField key={key} id={key} name={key} label={label} type="number" required min={min} max={max} step={1}
-                        value={executionValues[key] ?? ''} onChange={event => setExecutionValues(previous => ({ ...previous, [key]: event.target.value }))} />
-                    ))}
-                </div>
-              </div>
-
-              {draft && !draft.executionBounds && (
-                <Notice title="Execution limits needed">This older draft has no recorded execution limits. Complete these fields and save a new revision before reviewing it.</Notice>
-              )}
-            </fieldset>
-          </div>
-
-          {reviewedPolicy && (
-            <div className={summary.stack}>
-              <div className={styles.reviewActionBar}>
-                <div>
-                  <strong>Save &amp; validate draft</strong>
-                  <p>Save your configuration to unlock exact input review and snapshot finalization.</p>
-                </div>
-                <div className={summary.actions}>
-                  <Button type="submit" variant="secondary" disabled={busy || reviewBusy}>Validate settings</Button>
-                  <Button type="submit" name="action" value="save" busy={busy} disabled={reviewBusy || !targetId}>Save draft</Button>
-                </div>
-              </div>
-
-              <SloSummary percentile={slo.latencyPercentile} latency={values.p95LatencyMs} errorRatio={values.maximumErrorRatio}
-                throughputKind={reviewedPolicy.throughputKind} throughput={slo.minimumThroughputRps}
-                throughputEmpty={slo.throughputChoice === 'NONE' ? 'Not configured' : slo.throughputChoice ? 'Not entered' : 'Not selected'}
-                resources={reviewedPolicy.resourceConditions} resourceEmpty={slo.resourceChoice === 'NONE' ? 'Not configured' : slo.resourceChoice ? 'Not entered' : 'Not selected'}
-                httpDefinition edit={<Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(1)}>Edit SLO policy</Button>} />
-
-              <LoadSummary profile={canPlot ? encodeProfile(profile, duration!) : null} duration={duration} warmup={warmup}
-                edit={<Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(2)}>Edit load &amp; budgets</Button>} rows={[
-                  ['Test mode', profile.mode === 'SINGLE_RUN' ? 'Single-run profile' : profile.mode === 'ADAPTIVE_LOAD' ? 'Adaptive steady-load trials' : 'Not selected'],
-                  ['Load shape', profile.shape ? profile.shape.toLowerCase() : 'Not selected'],
-                  ['Starting rate', profile.mode === 'ADAPTIVE_LOAD' ? 'Selected per trial' : profile.startRate ? `${profile.startRate} iterations/s` : 'Not entered'],
-                  ['Load bounds', values.minimumRate && values.maximumRate ? `${values.minimumRate}–${values.maximumRate} iterations/s` : 'Not entered'],
-                  ['Duration / warm-up', duration !== undefined && warmup !== undefined ? `${duration} s total / ${warmup} s excluded` : 'Not entered'],
-                  ['Measurement window', measurement !== undefined && warmup !== undefined ? `${warmup}–${warmup + measurement} s (${measurement} s)` : 'Not entered'],
-                ]} />
-
-              <section className={summary.section} aria-label="System and script">
-                <div className={summary.sectionHead}>
-                  <h3>System and script</h3>
-                  <Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(0)}>Edit target &amp; script</Button>
-                </div>
-                <SummaryRows rows={[
-                  ['System', targetName ?? (targetId ? 'Selected system' : 'Not selected')],
-                  ['Script', scriptName && scenarioVersion ? `${scriptName} · version ${scenarioVersion}` : 'Not selected'],
-                  ['Script approval', script ? script.approved ? 'Approved' : 'Unapproved' : 'Unavailable'],
-                ]} />
-              </section>
-
-              <details className={summary.more}>
-                <summary>Execution limits and budgets</summary>
-                <SummaryRows rows={[
-                  ...fields.filter(([key]) => ['repetitions', 'maximumRuns', 'totalBudgetSeconds'].includes(key)).map(([key, label]): [string, string | undefined] => [label, values[key] || undefined]),
-                  ...executionFields.filter(([key]) => key !== 'precisionIterationsPerSecond' || profile.mode !== 'SINGLE_RUN').map(([key, label]): [string, string | undefined] => [label, executionValues[key] || undefined]),
-                ]} />
-                <div className={styles.actions}>
-                  <Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(3)}>Edit execution limits</Button>
-                </div>
-              </details>
+              </fieldset>
             </div>
-          )}
 
-          {error && <Notice title="Validation unavailable" tone="error">{error}</Notice>}
-          {saved && <Notice title="Draft saved">Bookmark this page to reopen the saved settings. Saving does not approve or start a load test.</Notice>}
-          {review && (review.valid
-            ? <Notice title="Settings validated">Each attempt has a {review.maximumAttemptSeconds} s ceiling. The budget reserves {review.reservedAttemptsPerLoad} attempts per tested load. Validation does not save or approve inputs.</Notice>
-            : <Notice title="Review settings" tone="error">{review.errors.join(' ')}</Notice>)}
+            <div data-setup-step={1} hidden={step !== 1}>
+              <fieldset disabled={busy || reviewBusy} className={styles.fields}>
+                <legend>Load profile, SLO, and execution limits</legend>
+
+                <div className={styles.subGroup}>
+                  {step === 1 && canPlot && duration !== undefined && warmup !== undefined && (
+                    <div className={styles.livePreviewBox}>
+                      <ProfilePreview profile={encodeProfile(profile, duration)} durationSeconds={duration} warmupSeconds={warmup} />
+                    </div>
+                  )}
+
+                  <LoadProfileEditor value={profile}
+                    durationSeconds={duration}
+                    onSyncDuration={seconds => { setValues(previous => ({ ...previous, durationSeconds: String(seconds) })); setDirty(true); setSaved(false); setReview(undefined); }}
+                    onChange={value => { setProfile(value); setDirty(true); setSaved(false); setReview(undefined); }} />
+                  {draft && !draft.loadProfile && (
+                    <Notice title="Load profile needed">Choose and save an explicit load profile before reviewing this draft.</Notice>
+                  )}
+
+                  <div className={styles.subGroupHead}>
+                    <h3>Timing{profile.mode === 'ADAPTIVE_LOAD' ? ' & search bounds' : ''}</h3>
+                    {duration !== undefined && warmup !== undefined && measurement !== undefined && (
+                      <span className={styles.mathPill} data-tone={windowOverflow ? 'danger' : 'success'}>
+                        {windowOverflow
+                          ? `Warm-up (${warmup} s) + window (${measurement} s) exceeds duration (${duration} s)`
+                          : `Measurement window: ${warmup}–${warmup + measurement} s of ${duration} s`}
+                      </span>
+                    )}
+                  </div>
+                  <div className={styles.boundFields}>
+                    {fields.filter(([key]) => primaryFieldKeys.has(key)).map(([key, label, min, max, fieldStep]) => (
+                      <TextField key={key} id={key} name={key} label={label} type="number" required min={min} max={max} step={fieldStep}
+                        value={values[key] ?? ''} onChange={event => setValues(previous => ({ ...previous, [key]: event.target.value }))} />
+                    ))}
+                    {profile.mode === 'ADAPTIVE_LOAD' && (
+                      <TextField id="precisionIterationsPerSecond" name="precisionIterationsPerSecond" label="Search precision (iter/s)"
+                        type="number" required min={1} max={10000} step={1}
+                        value={executionValues.precisionIterationsPerSecond ?? ''}
+                        onChange={event => setExecutionValues(previous => ({ ...previous, precisionIterationsPerSecond: event.target.value }))} />
+                    )}
+                  </div>
+                </div>
+
+                <div className={styles.subGroup}>
+                  <SloPolicyEditor value={slo} onChange={value => { setSlo(value); setDirty(true); setSaved(false); setReview(undefined); }}
+                    latencyThreshold={values.p95LatencyMs ?? ''} errorRatio={values.maximumErrorRatio ?? ''}
+                    onLatency={value => setValues(previous => ({ ...previous, p95LatencyMs: value }))}
+                    onError={value => setValues(previous => ({ ...previous, maximumErrorRatio: value }))} />
+                  {draft && !draft.sloPolicy && (
+                    <Notice title="SLO review needed">Choose an explicit percentile and throughput condition before reviewing this draft.</Notice>
+                  )}
+                  {draft?.sloPolicy && draft.sloPolicy.resourceConditions == null && (
+                    <Notice title="Resource SLO review needed">Choose target resource conditions or leave them unconfigured before reviewing.</Notice>
+                  )}
+                </div>
+
+                <details className={styles.inlineDisclosure} open={Boolean(draft && !draft.executionBounds)}>
+                  <summary>
+                    Advanced budgets &amp; execution limits
+                    {attemptCeiling !== undefined ? ` · ${attemptCeiling} s ceiling` : ''}
+                  </summary>
+                  <div className={styles.disclosureBody}>
+                    {draft && !draft.executionBounds && (
+                      <Notice title="Execution limits needed">Complete these limits and save a new revision before reviewing.</Notice>
+                    )}
+                    <div className={styles.boundFields}>
+                      {advancedFieldKeys.map(([key, label, min, max, fieldStep]) => (
+                        <TextField key={key} id={key} name={key} label={label} type="number" required min={min} max={max} step={fieldStep}
+                          value={values[key] ?? ''} onChange={event => setValues(previous => ({ ...previous, [key]: event.target.value }))} />
+                      ))}
+                      {advancedExecutionFields.map(([key, label, min, max]) => (
+                        <TextField key={key} id={key} name={key} label={label} type="number" required min={min} max={max} step={1}
+                          value={executionValues[key] ?? ''} onChange={event => setExecutionValues(previous => ({ ...previous, [key]: event.target.value }))} />
+                      ))}
+                    </div>
+                  </div>
+                </details>
+              </fieldset>
+            </div>
+
+            {reviewedPolicy && (
+              <div className={summary.stack}>
+                <h2 ref={stepHeading} tabIndex={-1} className={styles.srOnly}>Review &amp; save</h2>
+                <div className={styles.reviewActionBar}>
+                  <strong>Save &amp; validate draft</strong>
+                  <div className={summary.actions}>
+                    <Button type="submit" variant="secondary" disabled={busy || reviewBusy}>Validate settings</Button>
+                    <Button type="submit" name="action" value="save" busy={busy} disabled={reviewBusy || !targetId}>Save draft</Button>
+                  </div>
+                </div>
+
+                {!reviewPreviewOpen && (
+                  <>
+                    <SloSummary percentile={slo.latencyPercentile} latency={values.p95LatencyMs} errorRatio={values.maximumErrorRatio}
+                      throughputKind={reviewedPolicy.throughputKind} throughput={slo.minimumThroughputRps}
+                      throughputEmpty={slo.throughputChoice === 'NONE' ? 'Not configured' : slo.throughputChoice ? 'Not entered' : 'Not selected'}
+                      resources={reviewedPolicy.resourceConditions} resourceEmpty={slo.resourceChoice === 'NONE' ? 'Not configured' : slo.resourceChoice ? 'Not entered' : 'Not selected'}
+                      httpDefinition edit={<Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(1)}>Edit load &amp; SLO</Button>} />
+
+                    <LoadSummary profile={canPlot ? encodeProfile(profile, duration!) : null} duration={duration} warmup={warmup}
+                      edit={<Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(1)}>Edit load &amp; SLO</Button>} rows={[
+                        ['Test mode', profile.mode === 'SINGLE_RUN' ? 'Single run' : profile.mode === 'ADAPTIVE_LOAD' ? 'Adaptive capacity' : 'Not selected'],
+                        ['Load shape', profile.shape ? humanize(profile.shape) : 'Not selected'],
+                        ['Starting rate', profile.mode === 'ADAPTIVE_LOAD' ? 'Selected per trial' : profile.startRate ? `${profile.startRate} iter/s` : 'Not entered'],
+                        ['Load bounds', values.minimumRate && values.maximumRate ? `${values.minimumRate}–${values.maximumRate} iter/s` : 'Not entered'],
+                        ['Duration / warm-up', duration !== undefined && warmup !== undefined ? `${duration} s total / ${warmup} s warm-up` : 'Not entered'],
+                        ['Measurement window', measurement !== undefined && warmup !== undefined ? `${warmup}–${warmup + measurement} s (${measurement} s)` : 'Not entered'],
+                      ]} />
+
+                    <section className={summary.section} aria-label="Service and script">
+                      <div className={summary.sectionHead}>
+                        <div className={summary.sectionTitleRow}>
+                          <Icon name="server" width={16} height={16} />
+                          <h3>Service &amp; script</h3>
+                        </div>
+                        <Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(0)}>Edit service &amp; script</Button>
+                      </div>
+                      <div className={summary.sectionBody}>
+                        <SummaryRows rows={[
+                          ['Service', targetName ?? (targetId ? 'Selected service' : 'Not selected')],
+                          ['Script', scriptName ?? 'Not selected'],
+                          ['Script approval', script ? script.approved ? 'Approved' : 'Needs approval' : 'Unavailable'],
+                        ]} />
+                      </div>
+                    </section>
+
+                    <details className={summary.more}>
+                      <summary>Execution limits &amp; budgets</summary>
+                      <div className={summary.moreBody}>
+                        <SummaryRows rows={[
+                          ...fields.filter(([key]) => ['repetitions', 'maximumRuns', 'totalBudgetSeconds'].includes(key)).map(([key, label]): [string, string | undefined] => [label, values[key] || undefined]),
+                          ...executionFields.filter(([key]) => key !== 'precisionIterationsPerSecond' || profile.mode !== 'SINGLE_RUN').map(([key, label]): [string, string | undefined] => [label, executionValues[key] || undefined]),
+                        ]} />
+                        <div className={summary.actions}>
+                          <Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(1)}>Edit limits</Button>
+                        </div>
+                      </div>
+                    </details>
+                  </>
+                )}
+              </div>
+            )}
+
+            {error && <Notice title="Validation unavailable" tone="error">{error}</Notice>}
+            {saved && <Notice title="Draft saved">Ready to review and finalize below.</Notice>}
+            {review && (review.valid
+              ? <Notice title="Settings validated">Attempt ceiling {review.maximumAttemptSeconds} s · {review.reservedAttemptsPerLoad} reserved attempts per load.</Notice>
+              : <Notice title="Review settings" tone="error">{review.errors.join(' ')}</Notice>)}
+          </div>
 
           <div className={styles.stepActions}>
             <Button variant="secondary" disabled={step === 0 || busy || reviewBusy} onClick={() => goToStep(step - 1)}>
@@ -685,7 +726,7 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
             </Button>
             <div className={styles.stepActionRight}>
               {draft && <a className={styles.inlineLink} href={`/experiments/new/?draft=${encodeURIComponent(draft.id)}`}>Reload saved draft</a>}
-              {step < 4 && (
+              {step < 2 && (
                 <Button disabled={busy || reviewBusy} onClick={() => goToStep(step + 1)}>
                   Next: {stepNames[step + 1]} <Icon name="arrow" width={14} height={14} />
                 </Button>
@@ -694,28 +735,47 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
           </div>
         </form>
 
-        <div hidden={step !== 4}>
-          {draft && <ExperimentReview draft={draft} dirty={dirty || busy} onFinalized={onFinalized} onBusyChange={setReviewBusy} />}
+        <div hidden={step !== 2}>
+          {draft && (
+            <ExperimentReview
+              draft={draft}
+              dirty={dirty || busy}
+              onFinalized={onFinalized}
+              onBusyChange={setReviewBusy}
+              onPreviewChange={setReviewPreviewOpen}
+            />
+          )}
         </div>
       </div>
 
-      {step < 4 && (
-        <aside className={styles.builderAside} aria-label="Configuration blueprint and AI assistant">
+      {showAside && (
+        <aside className={styles.builderAside} aria-label="Configuration blueprint">
           <section className={styles.blueprintCard}>
             <div className={styles.blueprintHead}>
-              <h3>Configuration blueprint</h3>
-              <span className={styles.blueprintCount}>{stepDone.slice(0, 4).filter(Boolean).length}/4 ready</span>
+              <div className={styles.blueprintTitle}>
+                <Icon name="fileText" width={15} height={15} />
+                <h3>Summary</h3>
+              </div>
+              <StatusBadge tone={readyCount === 2 ? 'success' : 'info'}>{readyCount}/2 ready</StatusBadge>
             </div>
             <div className={styles.blueprintList}>
               <button type="button" className={styles.blueprintItem} onClick={() => goToStep(0)}>
-                <span className={styles.blueprintKey}>System</span>
+                <span className={styles.blueprintKey}>Service</span>
                 <span className={styles.blueprintVal}>{targetName ?? <span className={styles.unsetText}>Not selected</span>}</span>
               </button>
               <button type="button" className={styles.blueprintItem} onClick={() => goToStep(0)}>
                 <span className={styles.blueprintKey}>Script</span>
                 <span className={styles.blueprintVal}>
-                  {scriptName && scenarioVersion ? `${scriptName} · v${scenarioVersion}` : <span className={styles.unsetText}>Not selected</span>}
-                  {script && <span className={styles.blueprintTag} data-approved={script.approved}>{script.approved ? 'Approved' : 'Unapproved'}</span>}
+                  {scriptName ?? <span className={styles.unsetText}>Not selected</span>}
+                  {script && <span className={styles.blueprintTag} data-approved={script.approved}>{script.approved ? 'Approved' : 'Needs approval'}</span>}
+                </span>
+              </button>
+              <button type="button" className={styles.blueprintItem} onClick={() => goToStep(1)}>
+                <span className={styles.blueprintKey}>Load profile</span>
+                <span className={styles.blueprintVal}>
+                  {profile.mode && profile.shape
+                    ? `${profile.mode === 'ADAPTIVE_LOAD' ? 'Adaptive' : humanize(profile.shape)}${duration ? ` · ${duration} s` : ''}${profile.mode === 'SINGLE_RUN' && profile.startRate ? ` · ${profile.startRate} iter/s` : values.minimumRate && values.maximumRate ? ` · ${values.minimumRate}–${values.maximumRate} iter/s` : ''}`
+                    : <span className={styles.unsetText}>Not configured</span>}
                 </span>
               </button>
               <button type="button" className={styles.blueprintItem} onClick={() => goToStep(1)}>
@@ -726,36 +786,22 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
                     : <span className={styles.unsetText}>Not configured</span>}
                 </span>
               </button>
-              <button type="button" className={styles.blueprintItem} onClick={() => goToStep(2)}>
-                <span className={styles.blueprintKey}>Load profile</span>
-                <span className={styles.blueprintVal}>
-                  {profile.mode && profile.shape
-                    ? `${profile.mode === 'ADAPTIVE_LOAD' ? 'Adaptive' : profile.shape.toLowerCase()}${duration ? ` · ${duration} s` : ''}${values.minimumRate && values.maximumRate ? ` · ${values.minimumRate}–${values.maximumRate} iter/s` : ''}`
-                    : <span className={styles.unsetText}>Not configured</span>}
-                </span>
-              </button>
-              <button type="button" className={styles.blueprintItem} onClick={() => goToStep(3)}>
-                <span className={styles.blueprintKey}>Generator</span>
-                <span className={styles.blueprintVal}>
-                  {executionValues.maximumVUs && executionValues.generatorCpuMillicores
-                    ? `${executionValues.preAllocatedVUs || '?'}–${executionValues.maximumVUs} VUs · ${executionValues.generatorCpuMillicores} mCPU`
-                    : <span className={styles.unsetText}>Not configured</span>}
-                </span>
-              </button>
             </div>
+
             <div className={styles.blueprintActions}>
-              <Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(4)}>
+              <Button variant={readyCount === 2 ? 'primary' : 'secondary'} disabled={busy || reviewBusy} onClick={() => goToStep(2)}>
                 Review &amp; save
               </Button>
             </div>
           </section>
 
-          <SettingsAssistant labels={settingsLabels} read={settingsSnapshot} apply={applySettings} disabled={busy || reviewBusy} />
-
-          <div className={styles.asideLinks}>
-            <Link href="/assistant/?task=EDIT">Open full Assistant chat</Link>
-            <Link href="/experiments/planning/">Optimization planning tools</Link>
-          </div>
+          <Button
+            variant="secondary"
+            disabled={busy || reviewBusy}
+            onClick={() => dock.openPageAction()}
+          >
+            <Icon name="sparkles" width={14} height={14} />Suggest settings with AI
+          </Button>
         </aside>
       )}
     </div>

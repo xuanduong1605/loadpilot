@@ -1,11 +1,12 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { LoadProfile } from './load-profile';
 import styles from './settings.module.css';
 
 /** Requested configuration only; never represents achieved or measured target load. */
 export function ProfilePreview({ profile, durationSeconds, warmupSeconds }: { profile: LoadProfile; durationSeconds: number; warmupSeconds: number }) {
+  const gradId = useId();
   const host = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(600);
   useEffect(() => {
@@ -24,20 +25,45 @@ export function ProfilePreview({ profile, durationSeconds, warmupSeconds }: { pr
   const y = (rate: number) => bottom - rate / peak * (bottom - top);
   let seconds = 0;
   const points = [`${x(0)},${y(profile.startRate)}`];
-  for (const stage of profile.stages) { seconds += stage.durationSeconds; points.push(`${x(seconds)},${y(stage.targetRate)}`); }
-  return <figure className={styles.profilePreview} ref={host}>
-    <figcaption>Requested load profile · iterations/s</figcaption>
-    <svg role="img" aria-label="Requested load profile" viewBox={`0 0 ${width} 210`} style={{ display: 'block', width: '100%', height: 210 }}>
-      <title>Requested load profile</title>
-      <desc>Peak {peak} iterations per second. Shaded measurement window {warmupSeconds} to {warmupSeconds + profile.measurementSeconds} seconds. This is configuration, not achieved load.</desc>
-      <rect x={x(warmupSeconds)} y={top} width={x(warmupSeconds + profile.measurementSeconds) - x(warmupSeconds)} height={bottom - top} fill="var(--primary-soft)" />
-      <path d={`M${left},${top}V${bottom}H${right}`} fill="none" stroke="var(--line-strong)" />
-      <polyline points={points.join(' ')} fill="none" stroke="var(--primary)" strokeWidth={2} />
-      <g fill="var(--muted)" style={{ fontSize: 'var(--text-metadata)' }}>
-        <text x={left - 8} y={top + 4} textAnchor="end">{peak}</text><text x={left - 8} y={bottom + 4} textAnchor="end">0</text>
-        <text x={left} y={bottom + 23}>0 s</text><text x={right} y={bottom + 23} textAnchor="end">{durationSeconds} s</text>
-      </g>
-    </svg>
-    <p>Shading marks the measurement window. Rates shown are requested, not achieved.</p>
-  </figure>;
+  for (const stage of profile.stages) {
+    seconds += stage.durationSeconds;
+    points.push(`${x(seconds)},${y(stage.targetRate)}`);
+  }
+  const areaPoints = `${x(0)},${bottom} ${points.join(' ')} ${x(seconds)},${bottom}`;
+
+  return (
+    <figure className={styles.profilePreview} ref={host}>
+      <figcaption>Requested load profile · iterations/s</figcaption>
+      <svg className={styles.profileSvg} role="img" aria-label="Requested load profile" viewBox={`0 0 ${width} 210`}>
+        <title>Requested load profile</title>
+        <desc>Peak {peak} iterations per second. Shaded measurement window {warmupSeconds} to {warmupSeconds + profile.measurementSeconds} seconds. This is configuration, not achieved load.</desc>
+        <defs>
+          <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.28" />
+            <stop offset="100%" stopColor="var(--primary)" stopOpacity="0.02" />
+          </linearGradient>
+        </defs>
+        {[0.5, 1].map(ratio => (
+          <line key={ratio} x1={left} x2={right} y1={y(peak * ratio)} y2={y(peak * ratio)} stroke="var(--line-subtle)" strokeDasharray="3 3" />
+        ))}
+        <rect
+          x={x(warmupSeconds)}
+          y={top}
+          width={Math.max(0, x(warmupSeconds + profile.measurementSeconds) - x(warmupSeconds))}
+          height={bottom - top}
+          fill="var(--primary-soft)"
+        />
+        <polygon points={areaPoints} fill={`url(#${gradId})`} />
+        <path d={`M${left},${top}V${bottom}H${right}`} fill="none" stroke="var(--line-control)" />
+        <polyline points={points.join(' ')} fill="none" stroke="var(--primary)" strokeWidth={2.25} />
+        <g className={styles.profileAxis} fill="var(--muted)">
+          <text x={left - 8} y={top + 4} textAnchor="end">{peak}</text>
+          <text x={left - 8} y={bottom + 4} textAnchor="end">0</text>
+          <text x={left} y={bottom + 22}>0 s</text>
+          <text x={right} y={bottom + 22} textAnchor="end">{durationSeconds} s</text>
+        </g>
+      </svg>
+      <p>Shading marks the measurement window. Rates shown are requested, not achieved.</p>
+    </figure>
+  );
 }

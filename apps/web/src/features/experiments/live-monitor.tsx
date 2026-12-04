@@ -4,15 +4,15 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { api, mutate } from '../../lib/api';
+import { formatLoadUnit, humanize, UUID_PATTERN } from '../../lib/format';
 import { Button, Notice } from '../../components/form-controls';
 import { Icon } from '../../components/icon';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
-import guide from '../../components/task-guide.module.css';
-import { ExperimentNavigation } from './experiment-navigation';
+import controls from '../../components/form-controls.module.css';
 import { TelemetryChart, type TelemetryPoint } from './telemetry-chart';
 import { ExperimentRecords } from './experiment-records';
-import { SavedRunResult, type ConfiguredSloContext } from './saved-run-result';
-import styles from '../../components/console-ui.module.css';
+import { SavedRunResult, type SavedResultSnapshot } from './saved-run-result';
+import { resolveRunResultName, useExperimentNames } from './experiment-names';
 import runStyles from './run-monitor.module.css';
 
 type Run = {
@@ -54,6 +54,8 @@ type Metric = {
 type RunSnapshot = {
   id: string;
   inputs: {
+    draftId?: string;
+    draftRevision?: number;
     mode: string;
     loadUnit: string;
     measurementRate?: number;
@@ -64,9 +66,9 @@ type RunSnapshot = {
   };
 };
 
-const uuid = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const terminal = (status: string) => ['COMPLETED', 'FAILED', 'CANCELLED'].includes(status);
-const number = (value: number | null | undefined, unit = '') => value == null || !Number.isFinite(value) ? '—' : `${value.toLocaleString('en', { maximumFractionDigits: 2 })}${unit}`;
+const fmtNum = (value: number | null | undefined, unit = '') => value == null || !Number.isFinite(value) ? '—' : `${value.toLocaleString('en', { maximumFractionDigits: 2 })}${unit}`;
+const fmtPct = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? '—' : `${(value * 100).toLocaleString('en', { maximumFractionDigits: 2 })}%`;
 const fresh = (at: string | null, age: number) => at !== null && Number.isFinite(Date.parse(at)) && Date.now() - Date.parse(at) <= age && Date.parse(at) <= Date.now() + 5000;
 
 function runTone(status?: string): 'neutral' | 'info' | 'success' | 'warning' | 'danger' {
@@ -78,15 +80,25 @@ function runTone(status?: string): 'neutral' | 'info' | 'success' | 'warning' | 
   return 'neutral';
 }
 
+function verdictTone(verdict?: string): 'neutral' | 'info' | 'success' | 'warning' | 'danger' {
+  if (!verdict) return 'neutral';
+  const upper = verdict.toUpperCase();
+  if (upper === 'PASS' || upper === 'PASSED') return 'success';
+  if (upper === 'FAIL' || upper === 'FAILED') return 'danger';
+  if (upper.includes('INSUFFICIENT') || upper.includes('PENDING')) return 'warning';
+  return 'neutral';
+}
+
 export function LiveMonitor() {
   const query = useSearchParams();
+  const names = useExperimentNames();
   const evidenceLink = query.get('panel') === 'evidence';
-  const [selection, setSelection] = useState<{ runId: string; evidenceLink: boolean; panel: 'results' | 'live' | 'provenance' }>();
   const runId = query.get('run') ?? '';
   const [run, setRun] = useState<Run>();
   const [snapshot, setSnapshot] = useState<RunSnapshot>();
   const [metrics, setMetrics] = useState<Metric>();
   const [monitoring, setMonitoring] = useState<Monitoring>();
+  const [savedSummary, setSavedSummary] = useState<SavedResultSnapshot>();
   const [startReason, setStartReason] = useState<string>();
   const [httpPoints, setHttpPoints] = useState<TelemetryPoint[]>([]);
   const [cpuPoints, setCpuPoints] = useState<TelemetryPoint[]>([]);
@@ -99,12 +111,8 @@ export function LiveMonitor() {
   const [now, setNow] = useState(0);
   const currentId = useRef(runId); currentId.current = runId;
 
-  // Smart default: show Results first for completed/failed/cancelled runs or explicit ?panel=evidence links; show Live telemetry for active runs.
-  const defaultPanel: 'results' | 'live' = evidenceLink || (run && terminal(run.status)) ? 'results' : 'live';
-  const panel = selection?.runId === runId && selection.evidenceLink === evidenceLink ? selection.panel : defaultPanel;
-
   useEffect(() => {
-    setRun(undefined); setSnapshot(undefined); setMetrics(undefined); setMonitoring(undefined);
+    setRun(undefined); setSnapshot(undefined); setMetrics(undefined); setMonitoring(undefined); setSavedSummary(undefined);
     setStartReason(undefined); setHttpPoints([]); setCpuPoints([]); setError('');
     setConfirmStop(false); setStopError(''); setStopping(false);
   }, [runId]);
@@ -117,12 +125,12 @@ export function LiveMonitor() {
     const controller = new AbortController();
     void api<RunSnapshot>(`/api/experiments/snapshots/${encodeURIComponent(run.snapshotId)}`, { signal: controller.signal })
       .then(value => { if (active && value.id === run.snapshotId) setSnapshot(value); })
-      .catch(() => { /* Optional context metadata; run evidence remains functional without it. */ });
+      .catch(() => {});
     return () => { active = false; controller.abort(); };
   }, [run?.snapshotId]);
 
   useEffect(() => {
-    if (!runId || !uuid.test(runId)) return;
+    if (!runId || !UUID_PATTERN.test(runId)) return;
     let active = true; let timer: ReturnType<typeof setTimeout>; const controller = new AbortController();
     async function load() {
       if (document.visibilityState === 'hidden') { timer = setTimeout(load, 5000); return; }
@@ -163,8 +171,14 @@ export function LiveMonitor() {
         if (fresh(http.collectedAt, 30000)) setHttpPoints(previous => append(previous, { at: http.collectedAt, requested: httpValid ? nonnegative(requestedRps) : null, actual: httpValid ? nonnegative(http.requestsPerSecond) : null }));
         if (fresh(resource.collectedAt, 30000)) setCpuPoints(previous => append(previous, { at: resource.collectedAt, requested: allocation, actual: cpuValid ? nonnegative(resource.cpuMillicores) : null }));
         if (delay) delay = Math.max(5, Math.min(60, observed.pollAfterSeconds || 5)) * 1000;
-      } catch (reason) { if (active) { setError(reason instanceof Error ? reason.message : 'Cannot load run.'); setMetrics(undefined); } }
-      finally { if (active) { setLoading(false); if (delay) timer = setTimeout(load, delay); } }
+      } catch (reason) {
+        if (active && !controller.signal.aborted) {
+          setError(reason instanceof Error ? reason.message : 'Cannot load run.');
+          setMetrics(undefined);
+        }
+      } finally {
+        if (active) { setLoading(false); if (delay) timer = setTimeout(load, delay); }
+      }
     }
     void load(); return () => { active = false; clearTimeout(timer); controller.abort(); };
   }, [runId, retry]);
@@ -184,10 +198,10 @@ export function LiveMonitor() {
     }
   }
 
-  if (!uuid.test(runId)) {
+  if (!UUID_PATTERN.test(runId)) {
     return <>
       {runId && <Notice title="Cannot open this run" tone="error">Choose a run from the list below.</Notice>}
-      <ExperimentRecords kind="RUNS" title="Choose a run to inspect" searchable />
+      <ExperimentRecords kind="RUNS" title="Recorded runs" searchable />
     </>;
   }
 
@@ -197,39 +211,59 @@ export function LiveMonitor() {
   const requestedRps = metrics && ['requests/s', 'HTTP_REQUESTS_PER_SECOND'].includes(metrics.requestedLoadUnit);
   const isFinished = run ? terminal(run.status) : false;
 
-  const sloContext: ConfiguredSloContext | undefined = snapshot ? {
-    latencyPercentile: snapshot.inputs.sloPolicy?.latencyPercentile ?? 'P95',
-    latencyThresholdMs: snapshot.inputs.sloPolicy?.latencyThresholdMs ?? snapshot.inputs.settings.p95LatencyMs,
-    maximumErrorRatio: snapshot.inputs.sloPolicy?.maximumErrorRatio ?? snapshot.inputs.settings.maximumErrorRatio,
-    requestedLoadUnit: snapshot.inputs.loadUnit,
-    requestedRate: snapshot.inputs.measurementRate ?? metrics?.requestedMeasurementRate ?? null,
-  } : undefined;
+  const sloThreshold = snapshot?.inputs.sloPolicy?.latencyThresholdMs ?? snapshot?.inputs.settings.p95LatencyMs;
+  const sloPercentile = snapshot?.inputs.sloPolicy?.latencyPercentile ?? 'P95';
+  const sloMaxError = snapshot?.inputs.sloPolicy?.maximumErrorRatio ?? snapshot?.inputs.settings.maximumErrorRatio;
+  const requestedRate = snapshot?.inputs.measurementRate ?? metrics?.requestedMeasurementRate ?? null;
 
-  const title = snapshot ? snapshot.inputs.target.name : 'Run results';
+  const headlineP95 = savedSummary?.wholeP95Ms ?? savedSummary?.partialP95Ms ?? (httpReady ? metrics?.http.p95LatencyMs ?? null : null);
+  const headlineRps = (httpReady ? metrics?.http.requestsPerSecond : null) ?? savedSummary?.partialRps ?? null;
+  const headlineError = savedSummary?.wholeErrorRatio ?? savedSummary?.partialErrorRatio ?? (httpReady ? metrics?.http.errorRatio ?? null : null);
+  const cpuMillicores = cpuReady ? metrics?.resources.cpuMillicores ?? null : null;
+  const cpuRequestSum = cpuReady && metrics?.resources.pods.length && metrics.resources.pods.every(p => p.cpuRequestMillicores != null)
+    ? metrics.resources.pods.reduce((s, p) => s + (p.cpuRequestMillicores ?? 0), 0)
+    : null;
+  const memoryMiB = cpuReady && metrics?.resources.memoryBytes != null ? metrics.resources.memoryBytes / 1048576 : null;
+
+  const cleanupVerified = Boolean(monitoring?.monitor.finished && monitoring.monitor.cleanupVerified);
+  const cleanupPending = Boolean(monitoring?.enabled && isFinished && !monitoring.monitor.finished);
+  const cleanupLabel = cleanupVerified ? 'Cleanup verified' : cleanupPending ? 'Verifying cleanup…' : 'Cleanup unverified';
+  const cleanupTone = cleanupVerified ? 'success' : cleanupPending ? 'warning' : 'neutral';
+
+  const runDisplay = snapshot
+    ? resolveRunResultName(
+        {
+          id: runId,
+          draftId: snapshot.inputs.draftId,
+          targetName: snapshot.inputs.target.name,
+          scriptName: snapshot.inputs.scenario.script.name,
+          scriptVersion: snapshot.inputs.scenario.script.version,
+        },
+        names,
+      )
+    : null;
+
+  const title = runDisplay ? runDisplay.title : 'Run result';
   const subtitle = snapshot
-    ? `${snapshot.inputs.scenario.script.name} · v${snapshot.inputs.scenario.script.version} · ${snapshot.inputs.target.environment.toLowerCase()} · ${snapshot.inputs.target.namespace}/${snapshot.inputs.target.deployment}`
+    ? `${snapshot.inputs.target.name} · ${humanize(snapshot.inputs.target.environment)} · ${snapshot.inputs.target.namespace} / ${snapshot.inputs.target.deployment}`
     : `Run ${runId.slice(0, 8)}…`;
+
+  const showLiveCharts = !isFinished || httpPoints.length > 0 || cpuPoints.length > 0;
+  const showWorkerInStrip = !isFinished || run?.status === 'FAILED';
 
   return (
     <>
       <PageHeading
         title={title}
         description={subtitle}
-        back={{ href: '/experiments/', label: 'Back to experiments' }}
         breadcrumbs={[
           { label: 'Experiments', href: '/experiments/' },
-          { label: 'Results & monitor', href: '/experiments/monitor/' },
-          { label: snapshot ? snapshot.inputs.target.name : `Run ${runId.slice(0, 8)}` },
+          { label: runDisplay ? runDisplay.title : `Run ${runId.slice(0, 8)}` },
         ]}
         actions={
           <>
-            <span role="status">
-              <StatusBadge tone={runTone(run?.status)}>
-                {run ? run.status.toLowerCase().replaceAll('_', ' ') : 'Loading status…'}
-              </StatusBadge>
-            </span>
             {run && (
-              <Link className={guide.secondary} href={`/experiments/review/?snapshot=${encodeURIComponent(run.snapshotId)}`}>
+              <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/review/?snapshot=${encodeURIComponent(run.snapshotId)}`}>
                 <Icon name="fileText" width={14} height={14} />Saved inputs
               </Link>
             )}
@@ -244,18 +278,17 @@ export function LiveMonitor() {
           </>
         }
       />
-      <ExperimentNavigation screen="monitor" />
 
       <div className={runStyles.runShell}>
         {confirmStop && run && !isFinished && (
           <section className={runStyles.stopConfirm} aria-labelledby="stop-confirm-title">
             <div>
               <h2 id="stop-confirm-title">Stop this active run?</h2>
-              <p>Stopping requests worker termination and retains any partial evidence collected so far. Keep monitoring until cleanup is confirmed.</p>
+              <p>Terminates the worker and keeps collected evidence until cleanup is verified.</p>
             </div>
             <div className={runStyles.stopActions}>
-              <Button variant="danger" busy={stopping} onClick={() => void stop()}>Confirm stop</Button>
               <Button variant="secondary" disabled={stopping} onClick={() => setConfirmStop(false)}>Cancel</Button>
+              <Button variant="danger" busy={stopping} onClick={() => void stop()}>Confirm stop</Button>
             </div>
           </section>
         )}
@@ -284,153 +317,176 @@ export function LiveMonitor() {
                 The platform will retry. Ask the deployment operator to check the worker connection if this persists.
               </Notice>
             )}
+            {!isFinished && stale && <Notice title="HTTP observations are stale">A current measurement is unavailable.</Notice>}
 
-            <div className={runStyles.contextStrip}>
-              <div className={runStyles.contextFacts}>
-                <div className={runStyles.fact}>
-                  <span className={runStyles.factLabel}>Requested load</span>
-                  <span className={`${runStyles.factValue} ${runStyles.factMono}`}>
-                    {number(metrics?.requestedMeasurementRate ?? snapshot?.inputs.measurementRate)} {metrics?.requestedLoadUnit ?? snapshot?.inputs.loadUnit ?? ''}
-                  </span>
-                </div>
-                <div className={runStyles.fact}>
-                  <span className={runStyles.factLabel}>Worker</span>
-                  <span className={`${runStyles.factValue} ${runStyles.factMono}`}>
-                    {run.workerName} · {run.workerState ?? 'Not observed'}
-                  </span>
-                </div>
-                <div className={runStyles.fact}>
-                  <span className={runStyles.factLabel}>SLO verdict</span>
-                  <span className={runStyles.factValue}>{run.verdict}</span>
-                </div>
-                <div className={runStyles.fact}>
-                  <span className={runStyles.factLabel}>Cleanup &amp; restoration</span>
-                  <span className={runStyles.factValue}>
-                    {monitoring?.monitor.finished && monitoring.monitor.cleanupVerified
-                      ? 'Cleanup verified'
-                      : monitoring?.enabled && isFinished && !monitoring.monitor.finished
-                        ? 'Verifying cleanup…'
-                        : 'Cleanup unverified'} · Restoration unverified
-                  </span>
-                </div>
+            <div className={runStyles.stateStrip} role="status" aria-label="Independent run states">
+              <div className={runStyles.stateGroup}>
+                <span className={runStyles.statePair}>
+                  <strong>Execution</strong>
+                  <StatusBadge tone={runTone(run.status)}>{humanize(run.status)}</StatusBadge>
+                </span>
+                <span className={runStyles.statePair}>
+                  <strong>SLO verdict</strong>
+                  <StatusBadge tone={verdictTone(run.verdict)}>{humanize(run.verdict)}</StatusBadge>
+                </span>
+                <span className={runStyles.statePair}>
+                  <strong>Restoration</strong>
+                  <StatusBadge tone={cleanupTone}>{cleanupLabel}</StatusBadge>
+                  <span className={runStyles.stateDetail}>Workload restoration unverified</span>
+                </span>
               </div>
-            </div>
-
-            <div className={runStyles.sectionTabs}>
-              <div className={runStyles.tabGroup} role="group" aria-label="Run views">
-                <button type="button" className={runStyles.tabButton} aria-pressed={panel === 'results'}
-                  onClick={() => setSelection({ runId, evidenceLink, panel: 'results' })}>
-                  <Icon name="chart" width={15} height={15} />Test results
-                </button>
-                <button type="button" className={runStyles.tabButton} aria-pressed={panel === 'live'}
-                  onClick={() => setSelection({ runId, evidenceLink, panel: 'live' })}>
-                  <Icon name="activity" width={15} height={15} />Live telemetry
-                </button>
-                <button type="button" className={runStyles.tabButton} aria-pressed={panel === 'provenance'}
-                  onClick={() => setSelection({ runId, evidenceLink, panel: 'provenance' })}>
-                  <Icon name="fileText" width={15} height={15} />Provenance &amp; IDs
-                </button>
-              </div>
-              <div className={runStyles.tabMeta}>
-                {monitoring?.enabled && isFinished && !monitoring.monitor.finished && monitoring.monitor.outcome !== 'UNAVAILABLE' && (
-                  <span role="status">Collecting final results and verifying cleanup…</span>
-                )}
-                {monitoring?.monitor.finished && monitoring.monitor.cleanupVerified && (
-                  <span role="status">Worker resource cleanup verified</span>
+              <div className={runStyles.contextChip}>
+                <span>{fmtNum(requestedRate)} {formatLoadUnit(metrics?.requestedLoadUnit ?? snapshot?.inputs.loadUnit)}</span>
+                {showWorkerInStrip && (
+                  <>
+                    <span className={runStyles.contextSep} aria-hidden="true">·</span>
+                    <span className={runStyles.contextMono}>{run.workerName} ({run.workerState ?? 'Not observed'})</span>
+                  </>
                 )}
               </div>
             </div>
 
-            {panel === 'results' && run.id === runId && (
+            <dl className={runStyles.kpiGrid} aria-label="Test results and target telemetry summary">
+              <div className={runStyles.kpiCard}>
+                <dt className={runStyles.kpiLabel}><Icon name="clock" width={14} height={14} />p95 Latency</dt>
+                <dd className={runStyles.kpiValue}>
+                  {headlineP95 != null ? <>{fmtNum(headlineP95)}<span className={runStyles.kpiUnit}>ms</span></> : '—'}
+                </dd>
+                <span className={runStyles.kpiSub}>
+                  {sloThreshold != null ? `Target ${sloPercentile.toLowerCase()} ≤ ${fmtNum(sloThreshold)} ms` : 'Target unavailable'}
+                </span>
+              </div>
+              <div className={runStyles.kpiCard}>
+                <dt className={runStyles.kpiLabel}><Icon name="activity" width={14} height={14} />Throughput</dt>
+                <dd className={runStyles.kpiValue}>
+                  {headlineRps != null ? <>{fmtNum(headlineRps)}<span className={runStyles.kpiUnit}>req/s</span></> : '—'}
+                </dd>
+                <span className={runStyles.kpiSub}>
+                  {savedSummary?.wholeRequests != null
+                    ? `${savedSummary.wholeRequests.toLocaleString('en')} total requests`
+                    : requestedRate != null ? `Requested ${fmtNum(requestedRate)}/s` : 'Awaiting samples'}
+                </span>
+              </div>
+              <div className={runStyles.kpiCard}>
+                <dt className={runStyles.kpiLabel}><Icon name="shield" width={14} height={14} />Error Rate</dt>
+                <dd className={runStyles.kpiValue}>{fmtPct(headlineError)}</dd>
+                <span className={runStyles.kpiSub}>
+                  {sloMaxError != null ? `Max allowed ≤ ${fmtPct(sloMaxError)}` : 'Max unavailable'}
+                </span>
+              </div>
+              <div className={runStyles.kpiCard}>
+                <dt className={runStyles.kpiLabel}><Icon name="chart" width={14} height={14} />Target CPU</dt>
+                <dd className={runStyles.kpiValue}>
+                  {cpuMillicores != null ? <>{fmtNum(cpuMillicores)}<span className={runStyles.kpiUnit}>mCPU</span></> : '—'}
+                </dd>
+                <span className={runStyles.kpiSub}>
+                  {cpuRequestSum != null ? `${fmtNum(cpuRequestSum)} mCPU requested` : metrics?.resources.container ? `Container: ${metrics.resources.container}` : 'Unavailable'}
+                </span>
+              </div>
+              <div className={runStyles.kpiCard}>
+                <dt className={runStyles.kpiLabel}><Icon name="memory" width={14} height={14} />Target Memory</dt>
+                <dd className={runStyles.kpiValue}>
+                  {memoryMiB != null ? <>{fmtNum(memoryMiB)}<span className={runStyles.kpiUnit}>MiB</span></> : '—'}
+                </dd>
+                <span className={runStyles.kpiSub}>
+                  {cpuReady && metrics?.resources.pods.length ? `${metrics.resources.pods.length} pods · ${metrics.resources.source}` : 'Unavailable'}
+                </span>
+              </div>
+            </dl>
+
+            {showLiveCharts && (
+              <section aria-label="Live telemetry">
+                <div className={runStyles.sectionHeader}>
+                  <h2>Live telemetry</h2>
+                  <StatusBadge tone={isFinished ? 'neutral' : 'info'}>
+                    {isFinished ? 'Observed during run' : 'Live · polling'}
+                  </StatusBadge>
+                </div>
+                <div className={runStyles.chartsGrid}>
+                  <section className={runStyles.card}>
+                    <div className={runStyles.cardHead}>
+                      <div className={runStyles.cardTitleRow}>
+                        <Icon name="activity" width={15} height={15} />
+                        <h3>HTTP throughput</h3>
+                      </div>
+                    </div>
+                    <TelemetryChart points={error || stale ? [] : httpPoints} unit="HTTP requests/s" requestedLabel={requestedRps ? 'Requested' : null} />
+                  </section>
+                  <section className={runStyles.card}>
+                    <div className={runStyles.cardHead}>
+                      <div className={runStyles.cardTitleRow}>
+                        <Icon name="chart" width={15} height={15} />
+                        <h3>Target CPU usage</h3>
+                      </div>
+                    </div>
+                    <TelemetryChart points={error || !cpuReady ? [] : cpuPoints} unit="millicores" requestedLabel="CPU request" actualLabel="Measured usage" />
+                  </section>
+                </div>
+              </section>
+            )}
+
+            {run.id === runId && (
               <SavedRunResult
                 key={runId}
                 runId={runId}
-                refreshKey={`${run.revision}-${monitoring?.monitor.outcome}-${retry}`}
+                refreshKey={`${run.revision}-${monitoring?.monitor.finished ? 'done' : 'open'}-${retry}`}
                 completed={run.status === 'COMPLETED'}
-                verdict={run.verdict}
-                cleanupVerified={Boolean(monitoring?.monitor.finished && monitoring.monitor.cleanupVerified)}
-                sloContext={sloContext}
+                onSnapshot={setSavedSummary}
               />
             )}
 
-            <div hidden={panel !== 'live'} className={runStyles.resultsStack}>
-              {isFinished && (
-                <Notice title="This run has ended">
-                  Live telemetry charts show only recent in-flight observations while a run is active. Open Test results to inspect the saved summary and partial HTTP window.
-                </Notice>
-              )}
-              {!isFinished && stale && <Notice title="HTTP observations are stale">A current measurement is unavailable.</Notice>}
-              <dl className={styles.summary}>
-                <div>
-                  <dt>Requested load</dt>
-                  <dd>{number(metrics?.requestedMeasurementRate)}</dd>
-                  <small>{metrics?.requestedLoadUnit ?? 'Unit unavailable'}</small>
+            <details className={runStyles.provenanceDrawer} open={evidenceLink}>
+              <summary className={runStyles.provenanceSummary}>
+                <span className={runStyles.provenanceSummaryLeft}>
+                  <Icon name="fileText" width={15} height={15} />
+                  Provenance &amp; traceability IDs
+                </span>
+                <span className={runStyles.provenanceHint}>Run {run.id.slice(0, 8)} · Snapshot {run.snapshotId.slice(0, 8)}</span>
+              </summary>
+              <div className={runStyles.provenanceBody}>
+                <dl className={runStyles.kvGrid}>
+                  <div className={runStyles.kvItem}>
+                    <dt>Run ID</dt>
+                    <dd className={runStyles.kvMono}>{run.id}</dd>
+                  </div>
+                  <div className={runStyles.kvItem}>
+                    <dt>Snapshot ID</dt>
+                    <dd className={runStyles.kvMono}>{run.snapshotId}</dd>
+                  </div>
+                  <div className={runStyles.kvItem}>
+                    <dt>Attempt / Shard</dt>
+                    <dd className={runStyles.kvMono}>{run.attemptId} / {run.shardId}</dd>
+                  </div>
+                  <div className={runStyles.kvItem}>
+                    <dt>Worker</dt>
+                    <dd>{run.workerName} · {run.workerState ?? 'Not observed'}</dd>
+                  </div>
+                  {run.workerUid && (
+                    <div className={runStyles.kvItem}>
+                      <dt>Worker UID</dt>
+                      <dd className={runStyles.kvMono}>{run.workerUid}</dd>
+                    </div>
+                  )}
+                  <div className={runStyles.kvItem}>
+                    <dt>HTTP source</dt>
+                    <dd>{metrics?.http.source ?? 'Unavailable'}</dd>
+                  </div>
+                  <div className={runStyles.kvItem}>
+                    <dt>CPU source</dt>
+                    <dd>{metrics?.resources.source ?? 'Unavailable'}</dd>
+                  </div>
+                  <div className={runStyles.kvItem}>
+                    <dt>Deadline (UTC)</dt>
+                    <dd>{new Date(run.deadlineAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC</dd>
+                  </div>
+                </dl>
+                <div className={runStyles.provenanceActions}>
+                  <Link className={controls.textLink} href={`/experiments/review/?snapshot=${encodeURIComponent(run.snapshotId)}`}>
+                    Open saved inputs <Icon name="arrow" width={14} height={14} />
+                  </Link>
                 </div>
-                <div>
-                  <dt>Achieved HTTP rate</dt>
-                  <dd>{number(httpReady ? metrics?.http.requestsPerSecond : null)}</dd>
-                  <small>HTTP requests/s</small>
-                </div>
-                <div>
-                  <dt>p95 HTTP duration</dt>
-                  <dd>{number(httpReady ? metrics?.http.p95LatencyMs : null)}</dd>
-                  <small>ms</small>
-                </div>
-                <div>
-                  <dt>CPU usage</dt>
-                  <dd>{number(cpuReady ? metrics?.resources.cpuMillicores : null)}</dd>
-                  <small>millicores · selected container</small>
-                </div>
-              </dl>
-              <div className={styles.grid}>
-                <section className={runStyles.card}>
-                  <div className={runStyles.cardHead}><h2>HTTP throughput</h2></div>
-                  <TelemetryChart points={error || stale ? [] : httpPoints} unit="HTTP requests/s" requestedLabel={requestedRps ? 'Requested' : null} />
-                </section>
-                <section className={runStyles.card}>
-                  <div className={runStyles.cardHead}><h2>Target CPU usage</h2></div>
-                  <TelemetryChart points={error || !cpuReady ? [] : cpuPoints} unit="millicores" requestedLabel="CPU request" actualLabel="Measured usage" />
-                </section>
               </div>
-            </div>
-
-            {panel === 'provenance' && (
-              <div className={runStyles.resultsGrid}>
-                <section className={runStyles.card}>
-                  <div className={runStyles.cardHead}>
-                    <h2>Run provenance &amp; state</h2>
-                    <Link className={guide.textLink} href={`/experiments/review/?snapshot=${encodeURIComponent(run.snapshotId)}`}>
-                      Open saved inputs <Icon name="arrow" width={14} height={14} />
-                    </Link>
-                  </div>
-                  <div className={runStyles.cardBody}>
-                    <dl className={runStyles.metricRows}>
-                      <div><dt>Execution status</dt><dd>{run.status}</dd></div>
-                      <div><dt>SLO verdict</dt><dd>{run.verdict}</dd></div>
-                      <div><dt>Restoration</dt><dd>Unverified</dd></div>
-                      <div><dt>Worker</dt><dd>{run.workerName} · {run.workerState ?? 'Not observed'}</dd></div>
-                      <div><dt>HTTP source</dt><dd>{metrics?.http.source ?? 'Unavailable'}</dd></div>
-                      <div><dt>HTTP window (UTC)</dt><dd>{metrics?.http.windowFrom && metrics?.http.windowUntil ? `${metrics.http.windowFrom} → ${metrics.http.windowUntil}` : 'Unavailable'}</dd></div>
-                      <div><dt>CPU source</dt><dd>{metrics?.resources.source ?? 'Unavailable'}</dd></div>
-                    </dl>
-                  </div>
-                </section>
-
-                <section className={runStyles.card}>
-                  <div className={runStyles.cardHead}><h2>Traceability identifiers</h2></div>
-                  <div className={runStyles.cardBody}>
-                    <dl className={runStyles.metricRows}>
-                      <div><dt>Run ID</dt><dd>{run.id}</dd></div>
-                      <div><dt>Snapshot ID</dt><dd>{run.snapshotId}</dd></div>
-                      <div><dt>Attempt ID</dt><dd>{run.attemptId}</dd></div>
-                      <div><dt>Shard ID</dt><dd>{run.shardId}</dd></div>
-                      {run.workerUid && <div><dt>Worker UID</dt><dd>{run.workerUid}</dd></div>}
-                      <div><dt>Deadline (UTC)</dt><dd>{run.deadlineAt}</dd></div>
-                    </dl>
-                  </div>
-                </section>
-              </div>
-            )}
+            </details>
           </>
         )}
       </div>

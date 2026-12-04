@@ -1,20 +1,22 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { ApiError, api, mutate } from '../../lib/api';
+import { formatLoadUnit, humanize, UUID_PATTERN } from '../../lib/format';
 import { requestId } from '../../lib/request-id';
 import { Button, Notice } from '../../components/form-controls';
-import { PageHeading, RecordMetadata, StatusBadge } from '../../components/console-ui';
-import guide from '../../components/task-guide.module.css';
+import { PageHeading, StatusBadge } from '../../components/console-ui';
+import { Icon } from '../../components/icon';
+import controls from '../../components/form-controls.module.css';
 import type { Target } from '../targets/types';
 import styles from './settings.module.css';
 import type { LoadProfile } from './load-profile';
 import type { SloPolicy } from './slo-policy';
 import { LoadSummary, SloSummary, SummaryRows } from './experiment-summary';
+import { resolveExperimentName, useExperimentNames } from './experiment-names';
 import summary from './experiment-summary.module.css';
-import { ExperimentNavigation } from './experiment-navigation';
 
 export type Draft = { id: string; targetId: string; settings: Record<string, number>; revision: number; updatedAt?: string; scenarioId: string | null; scenarioVersion: number | null; executionBounds: Record<string, number | null> | null; loadProfile: LoadProfile | null; sloPolicy: SloPolicy | null };
 type Inputs = {
@@ -36,7 +38,7 @@ function startRequestKey(snapshot: Snapshot) {
   const generated = requestId();
   try {
     const stored = localStorage.getItem(storageKey);
-    if (stored && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(stored)) return stored;
+    if (stored && UUID_PATTERN.test(stored)) return stored;
     localStorage.setItem(storageKey, generated);
   } catch { /* This page can still retry with its in-memory key. */ }
   return generated;
@@ -96,98 +98,219 @@ function StartExperiment({ snapshot }: { snapshot: Snapshot }) {
 
   const needsReview = checkError instanceof ApiError && [400, 409].includes(checkError.status);
   const startReady = readiness?.gate === 'READY' && !readiness.existingRunId;
-  return <section className={`${summary.section} ${summary.stack}`} aria-labelledby="start-experiment-title">
-    <div className={summary.sectionHead}><h3 id="start-experiment-title">Start experiment</h3></div>
-    {!readiness && !checkError && <p role="status">Checking whether this snapshot can start…</p>}
-    {checkError && <Notice title={needsReview ? 'Fresh input review required' : 'Cannot check execution readiness'} tone="error">{checkError.message}{needsReview && ' Save the draft again, then review and finalize its new revision.'}</Notice>}
-    {needsReview && <div><Link className={guide.secondary} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}`}>Review a new draft revision</Link></div>}
-    {readiness?.existingRunId && <div><Link className={guide.button} href={`/experiments/monitor/?run=${encodeURIComponent(readiness.existingRunId)}`}>Open run</Link></div>}
-    {readiness && !readiness.existingRunId && !startReady && <Notice title={readiness.gate === 'MONITOR_DISABLED' ? 'Execution monitoring is disabled'
-      : readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Worker connection needs attention' : 'Runtime admission is unavailable'}>{readiness.message}</Notice>}
-    {((checkError && !needsReview) || (readiness && !startReady && !readiness.existingRunId)) && <div><Button variant="secondary" onClick={recheck}>Check again</Button></div>}
-    {startReady && <>
-      <p>Starting queues these inputs for runtime admission. The worker can launch after the checks pass.</p>
-      {error && <Notice title="Start request could not be confirmed" tone="error">{error}</Notice>}
-      <label className={summary.acknowledge}><input type="checkbox" checked={acknowledged} disabled={starting} onChange={event => setAcknowledged(event.target.checked)} /> I approve running this exact target, script and effective settings.</label>
-      <div className={summary.actions}><Button busy={starting} disabled={!acknowledged} onClick={() => void start()}>{starting ? 'Queuing start…' : error ? 'Retry start' : 'Start experiment'}</Button></div>
-    </>}
-  </section>;
+
+  const badgeTone = !readiness && !checkError
+    ? 'neutral'
+    : readiness?.existingRunId
+      ? 'info'
+      : startReady
+        ? 'success'
+        : checkError
+          ? 'danger'
+          : 'warning';
+  const badgeLabel = !readiness && !checkError
+    ? 'Checking readiness'
+    : readiness?.existingRunId
+      ? 'Run recorded'
+      : startReady
+        ? 'Ready to start'
+        : needsReview
+          ? 'Fresh review required'
+          : 'Action needed';
+
+  return (
+    <section className={summary.section} aria-labelledby="start-experiment-title">
+      <div className={summary.sectionHead}>
+        <div className={summary.sectionTitleRow}>
+          <Icon name="activity" width={16} height={16} />
+          <h2 id="start-experiment-title">Execution readiness</h2>
+          <StatusBadge tone={badgeTone}>{badgeLabel}</StatusBadge>
+        </div>
+        {((checkError && !needsReview) || (readiness && !startReady && !readiness.existingRunId)) && (
+          <Button variant="secondary" onClick={recheck}>
+            <Icon name="refresh" width={14} height={14} />Check again
+          </Button>
+        )}
+      </div>
+
+      <div className={summary.sectionBody}>
+        {!readiness && !checkError && <p role="status">Checking whether this snapshot can start…</p>}
+
+        {checkError && (
+          <Notice title={needsReview ? 'Fresh input review required' : 'Cannot check execution readiness'} tone="error">
+            {checkError.message}{needsReview && ' Save the draft again, then review and finalize its new revision.'}
+          </Notice>
+        )}
+
+        {needsReview && (
+          <div className={summary.actions}>
+            <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}`}>
+              Review a new draft revision
+            </Link>
+          </div>
+        )}
+
+        {readiness?.existingRunId && (
+          <div className={summary.actions}>
+            <Link className={controls.button} href={`/experiments/monitor/?run=${encodeURIComponent(readiness.existingRunId)}`}>
+              Open run <Icon name="arrow" width={14} height={14} />
+            </Link>
+          </div>
+        )}
+
+        {readiness && !readiness.existingRunId && !startReady && (
+          <>
+            <Notice title={readiness.gate === 'MONITOR_DISABLED' ? 'Execution monitoring is disabled'
+              : readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Worker connection needs attention' : 'Runtime admission is unavailable'}>
+              {readiness.message}
+            </Notice>
+            {readiness.gate === 'WORKER_CONNECTION_NOT_READY' && (
+              <div className={summary.actions}>
+                <Link className={`${controls.button} ${controls.secondary}`} href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
+                  Open service worker settings <Icon name="arrow" width={14} height={14} />
+                </Link>
+              </div>
+            )}
+          </>
+        )}
+
+        {startReady && (
+          <>
+            {error && <Notice title="Start request could not be confirmed" tone="error">{error}</Notice>}
+            <label className={summary.acknowledge}>
+              <input type="checkbox" checked={acknowledged} disabled={starting} onChange={event => setAcknowledged(event.target.checked)} />
+              <span>I approve running this exact service, script, and effective settings.</span>
+            </label>
+            <div className={summary.actions}>
+              <Button busy={starting} disabled={!acknowledged} onClick={() => void start()}>
+                {starting ? 'Queuing start…' : error ? 'Retry start' : 'Start experiment'}
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+    </section>
+  );
 }
 
 function InputDetails({ inputs, sha256 }: Preview) {
   const { target, scenario, settings, sloPolicy, executionBounds, loadProfile } = inputs;
   const { warmupSeconds, durationSeconds } = settings;
+  const measurementSeconds = inputs.measurementSeconds ?? loadProfile?.measurementSeconds ?? settings.measurementSeconds;
   const ceiling = inputs.sloOperator === '<=' ? '≤' : inputs.sloOperator;
-  return <div className={summary.stack}>
-    <SloSummary
-      percentile={sloPolicy?.latencyPercentile ?? 'P95'}
-      latency={sloPolicy?.latencyThresholdMs ?? settings.p95LatencyMs}
-      errorRatio={sloPolicy?.maximumErrorRatio ?? settings.maximumErrorRatio}
-      ceiling={ceiling}
-      throughputKind={sloPolicy?.throughputKind}
-      throughput={sloPolicy?.minimumThroughputRps}
-      throughputOperator={sloPolicy?.throughputOperator === 'GE' ? '≥' : sloPolicy?.throughputOperator ?? '≥'}
-      throughputEmpty={sloPolicy ? 'Not configured' : 'Not recorded'}
-      resources={sloPolicy?.resourceConditions}
-      resourceEmpty={sloPolicy?.resourceConditions == null ? 'Not recorded' : 'Not configured'}
-      httpDefinition={!!sloPolicy}
-    />
-    <LoadSummary profile={loadProfile} duration={durationSeconds} warmup={warmupSeconds} rows={[
-      ['Test mode', inputs.mode === 'SINGLE_RUN' ? 'Single-run profile' : 'Adaptive load configuration'],
-      ...(loadProfile ? [
-        ['Load shape', loadProfile.shape.toLowerCase()],
-        ['Starting rate', loadProfile.startRate === null ? 'Selected per trial' : `${loadProfile.startRate} ${inputs.loadUnit}`],
-      ] as [string, string][] : []),
-      ['Load bounds', `${settings.minimumRate}–${settings.maximumRate} ${inputs.loadUnit}`],
-      ...(inputs.measurementRate !== undefined ? [['Requested plateau', `${inputs.measurementRate} ${inputs.loadUnit}`] as [string, string]] : []),
-      ['Duration / warm-up', `${durationSeconds} s total / ${warmupSeconds} s excluded`],
-      ['Measurement window', `${warmupSeconds}–${warmupSeconds + inputs.measurementSeconds} s (${inputs.measurementSeconds} s)`],
-    ]} />
-    <section className={summary.section} aria-label="System and script">
-      <div className={summary.sectionHead}><h3>System and script</h3></div>
-      <SummaryRows rows={[
-        ['System', `${target.name} · ${target.environment} · revision ${target.revision}`],
-        ['API URL', target.baseUrl],
-        ['Workload', `${target.namespace} / ${target.deployment} / ${target.container}`],
-        ['Script', `${scenario.script.name} · version ${scenario.script.version}`],
+  const unit = formatLoadUnit(inputs.loadUnit);
+
+  return (
+    <div className={summary.stack}>
+      <SloSummary
+        percentile={sloPolicy?.latencyPercentile ?? 'P95'}
+        latency={sloPolicy?.latencyThresholdMs ?? settings.p95LatencyMs}
+        errorRatio={sloPolicy?.maximumErrorRatio ?? settings.maximumErrorRatio}
+        ceiling={ceiling}
+        throughputKind={sloPolicy?.throughputKind}
+        throughput={sloPolicy?.minimumThroughputRps}
+        throughputOperator={sloPolicy?.throughputOperator === 'GE' ? '≥' : sloPolicy?.throughputOperator ?? '≥'}
+        throughputEmpty={sloPolicy ? 'Not configured' : 'Not recorded'}
+        resources={sloPolicy?.resourceConditions}
+        resourceEmpty={sloPolicy?.resourceConditions == null ? 'Not recorded' : 'Not configured'}
+        httpDefinition={!!sloPolicy}
+      />
+
+      <LoadSummary profile={loadProfile} duration={durationSeconds} warmup={warmupSeconds} rows={[
+        ['Test mode', inputs.mode === 'SINGLE_RUN' ? 'Single run' : 'Adaptive capacity'],
+        ...(loadProfile ? [
+          ['Load shape', humanize(loadProfile.shape)],
+          ['Starting rate', loadProfile.startRate === null ? 'Selected per trial' : `${loadProfile.startRate} ${unit}`],
+        ] as [string, string][] : []),
+        ['Load bounds', `${settings.minimumRate}–${settings.maximumRate} ${unit}`],
+        ...(inputs.measurementRate !== undefined ? [['Requested plateau', `${inputs.measurementRate} ${unit}`] as [string, string]] : []),
+        ['Duration / warm-up', `${durationSeconds} s total / ${warmupSeconds} s warm-up`],
+        ...(Number.isFinite(measurementSeconds) && Number.isFinite(warmupSeconds)
+          ? [['Measurement window', `${warmupSeconds}–${warmupSeconds + measurementSeconds} s (${measurementSeconds} s)`] as [string, string]]
+          : []),
       ]} />
-    </section>
-    <details className={summary.more}><summary>Execution limits and budgets</summary>
-      <SummaryRows rows={[
-        ['Executor per load', inputs.executor],
-        [`Repetitions / ${executionBounds ? 'attempt' : 'run'} budget`, `${settings.repetitions} per load / ${settings.maximumRuns} maximum ${executionBounds ? 'attempts' : 'runs'}`],
-        ['Total time budget', `${settings.totalBudgetSeconds} s`],
-      ]} />
-      {executionBounds && <SummaryRows rows={[
-        ...(inputs.mode === 'ADAPTIVE_LOAD' ? [['Search precision', `${executionBounds.precisionIterationsPerSecond} ${inputs.loadUnit}`] as [string, string]] : []),
-        ['Generator VUs', `${executionBounds.preAllocatedVUs} preallocated / ${executionBounds.maximumVUs} maximum`],
-        ['Workers', executionBounds.workerCount],
-        ['Generator resources', `${executionBounds.generatorCpuMillicores} mCPU / ${executionBounds.generatorMemoryMiB} MiB`],
-        ['Request timeout', `${executionBounds.requestTimeoutMs} ms`],
-        ['Startup / graceful stop', `${executionBounds.startupTimeoutSeconds} s / ${executionBounds.gracefulStopSeconds} s`],
-        ['Maximum attempts per run', executionBounds.maximumAttemptsPerRun],
-        ['Maximum time per attempt', `${inputs.maximumAttemptSeconds} s including startup and graceful stop`],
-        ['Attempt allowance per load', `${inputs.reservedAttemptsPerLoad} including repetitions and retries`],
-      ]} />}
-    </details>
-    <details className={summary.more}><summary>Exact saved script source</summary>
-      <SummaryRows rows={[
-        ['Source approval', `${scenario.approvedBy} · ${new Date(scenario.approvedAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC · ${scenario.policyVersion}`],
-        ['Script SHA-256', <code>{scenario.script.sha256}</code>],
-        ['Input SHA-256', <code>{sha256}</code>],
-      ]} />
-      <pre className={styles.source}>{scenario.script.source}</pre>
-    </details>
-    {(!loadProfile || !executionBounds || !sloPolicy) && <Notice title="Legacy input snapshot">Some current profile, limit or SLO choices were not recorded. Open the draft to review it with the current options.</Notice>}
-  </div>;
+
+      <section className={summary.section} aria-label="Service and script">
+        <div className={summary.sectionHead}>
+          <div className={summary.sectionTitleRow}>
+            <Icon name="server" width={16} height={16} />
+            <h3>Service &amp; script</h3>
+          </div>
+        </div>
+        <div className={summary.sectionBody}>
+          <SummaryRows rows={[
+            ['Service', `${target.name} · ${humanize(target.environment)}`],
+            ['API base URL', <code>{target.baseUrl}</code>],
+            ['Workload', <code>{`${target.namespace} / ${target.deployment} / ${target.container}`}</code>],
+            ['Approved script', scenario.script.name],
+          ]} />
+        </div>
+      </section>
+
+      <details className={summary.more}>
+        <summary>Execution limits &amp; budgets</summary>
+        <div className={summary.moreBody}>
+          <SummaryRows rows={[
+            ['Executor per load', inputs.executor],
+            [`Repetitions / ${executionBounds ? 'attempt' : 'run'} budget`, `${settings.repetitions} per load / ${settings.maximumRuns} max`],
+            ['Total time budget', `${settings.totalBudgetSeconds} s`],
+            ...(executionBounds ? [
+              ...(inputs.mode === 'ADAPTIVE_LOAD' ? [['Search precision', `${executionBounds.precisionIterationsPerSecond} ${unit}`] as [string, string]] : []),
+              ['Generator VUs', `${executionBounds.preAllocatedVUs} preallocated / ${executionBounds.maximumVUs} max`],
+              ['Workers', executionBounds.workerCount],
+              ['Generator resources', `${executionBounds.generatorCpuMillicores} mCPU / ${executionBounds.generatorMemoryMiB} MiB`],
+              ['Request timeout', `${executionBounds.requestTimeoutMs} ms`],
+              ['Startup / graceful stop', `${executionBounds.startupTimeoutSeconds} s / ${executionBounds.gracefulStopSeconds} s`],
+              ['Max attempts per run', executionBounds.maximumAttemptsPerRun],
+              ['Max time per attempt', `${inputs.maximumAttemptSeconds} s`],
+              ['Attempt allowance per load', `${inputs.reservedAttemptsPerLoad} (incl. retries)`],
+            ] as [string, ReactNode][] : []),
+          ]} />
+        </div>
+      </details>
+
+      <details className={summary.more}>
+        <summary>Exact saved script source &amp; hashes</summary>
+        <div className={summary.moreBody}>
+          <SummaryRows rows={[
+            ['Approved by', `${scenario.approvedBy} · ${new Date(scenario.approvedAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC`],
+            ['Policy version', scenario.policyVersion],
+            ['Script SHA-256', <code>{scenario.script.sha256}</code>],
+            ['Input SHA-256', <code>{sha256}</code>],
+          ]} />
+          <pre className={styles.source}>{scenario.script.source}</pre>
+        </div>
+      </details>
+
+      {(!loadProfile || !executionBounds || !sloPolicy) && (
+        <Notice title="Legacy input snapshot">
+          Some current profile, limit, or SLO choices were not recorded. Open the draft to review with current options.
+        </Notice>
+      )}
+    </div>
+  );
 }
 
-export function ExperimentReview({ draft, dirty, onFinalized, onBusyChange }: { draft: Draft; dirty: boolean; onFinalized: (id: string) => void; onBusyChange: (busy: boolean) => void }) {
+export function ExperimentReview({
+  draft,
+  dirty,
+  onFinalized,
+  onBusyChange,
+  onPreviewChange,
+}: {
+  draft: Draft;
+  dirty: boolean;
+  onFinalized: (id: string) => void;
+  onBusyChange: (busy: boolean) => void;
+  onPreviewChange?: (open: boolean) => void;
+}) {
   const [preview, setPreview] = useState<Preview>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [acknowledged, setAcknowledged] = useState(false);
   useEffect(() => { setPreview(undefined); setAcknowledged(false); setError(''); }, [draft.id, draft.revision, dirty]);
+  useEffect(() => { onPreviewChange?.(Boolean(preview)); }, [preview, onPreviewChange]);
+
   async function review() {
     setBusy(true); onBusyChange(true); setError(''); setPreview(undefined); setAcknowledged(false);
     try {
@@ -197,6 +320,7 @@ export function ExperimentReview({ draft, dirty, onFinalized, onBusyChange }: { 
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Cannot review inputs.'); }
     finally { setBusy(false); onBusyChange(false); }
   }
+
   async function finalize() {
     if (!preview || !acknowledged || dirty) return;
     setBusy(true); onBusyChange(true); setError('');
@@ -209,58 +333,104 @@ export function ExperimentReview({ draft, dirty, onFinalized, onBusyChange }: { 
       if (reason instanceof ApiError && reason.status === 409) setPreview(undefined);
     } finally { setBusy(false); onBusyChange(false); }
   }
-  return <section className={`${styles.form} ${summary.stack}`} aria-labelledby="review-inputs-title">
-    <div className={summary.sectionHead}>
-      <div><h2 id="review-inputs-title">Review experiment inputs</h2>
-        {dirty ? <p role="status">Save your changes before reviewing or finalizing.</p> : <p>Review the saved draft and approved script before finalizing.</p>}
+
+  return (
+    <section className={summary.section} aria-labelledby="review-inputs-title">
+      <div className={summary.sectionHead}>
+        <div className={summary.sectionTitleRow}>
+          <Icon name="lock" width={16} height={16} />
+          <h2 id="review-inputs-title">Finalize input snapshot</h2>
+        </div>
+        <Button variant="secondary" busy={busy && !preview} disabled={busy || dirty || !draft.scenarioId} onClick={() => void review()}>
+          Review saved inputs
+        </Button>
       </div>
-      <Button variant="secondary" busy={busy && !preview} disabled={busy || dirty || !draft.scenarioId} onClick={() => void review()}>Review saved inputs</Button>
-    </div>
-    {error && <Notice title="Input review unavailable" tone="error">{error}</Notice>}
-    {preview && <><InputDetails {...preview} />
-      <label className={summary.acknowledge}><input type="checkbox" disabled={busy || dirty} checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} /> I reviewed this exact target, script and effective settings.</label>
-      <div className={summary.actions}><Button busy={busy} disabled={dirty || !acknowledged} onClick={() => void finalize()}>Finalize input snapshot</Button></div>
-    </>}
-  </section>;
+      <div className={summary.sectionBody}>
+        {dirty && (
+          <p className={summary.inlineNote} role="status">
+            Save your draft edits above before reviewing or finalizing.
+          </p>
+        )}
+        {error && <Notice title="Input review unavailable" tone="error">{error}</Notice>}
+        {preview && (
+          <>
+            <InputDetails {...preview} />
+            <label className={summary.acknowledge}>
+              <input type="checkbox" disabled={busy || dirty} checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} />
+              <span>I reviewed this exact service, script, and effective settings.</span>
+            </label>
+            <div className={summary.actions}>
+              <Button busy={busy} disabled={dirty || !acknowledged} onClick={() => void finalize()}>
+                Finalize input snapshot
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+    </section>
+  );
 }
 
 export function SavedExperimentInputs({ id }: { id: string }) {
+  const names = useExperimentNames();
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
   useEffect(() => {
-    let active = true; setSnapshot(undefined); setError('');
-    void api<Snapshot>(`/api/experiments/snapshots/${encodeURIComponent(id)}`).then(value => { if (active) setSnapshot(value); })
-      .catch(reason => { if (active) setError(reason.message); });
-    return () => { active = false; };
+    let active = true;
+    const controller = new AbortController();
+    setSnapshot(undefined); setError('');
+    void api<Snapshot>(`/api/experiments/snapshots/${encodeURIComponent(id)}`, { signal: controller.signal })
+      .then(value => { if (active) setSnapshot(value); })
+      .catch(reason => { if (active && !controller.signal.aborted) setError(reason.message); });
+    return () => { active = false; controller.abort(); };
   }, [id, retry]);
+
+  const title = snapshot
+    ? resolveExperimentName(
+        {
+          id: snapshot.id,
+          draftId: snapshot.inputs.draftId,
+          targetName: snapshot.inputs.target.name,
+          scriptName: snapshot.inputs.scenario.script.name,
+          scriptVersion: snapshot.inputs.scenario.script.version,
+        },
+        names,
+      )
+    : 'Saved inputs';
+
   return <>
     <PageHeading
-      title={snapshot ? snapshot.inputs.target.name : 'Input review'}
-      description={snapshot ? `${snapshot.inputs.scenario.script.name} · v${snapshot.inputs.scenario.script.version} · Finalized immutable experiment inputs` : 'Inspect finalized experiment inputs and execution readiness.'}
-      back={{ href: '/experiments/review/', label: 'Choose saved inputs' }}
+      title={title}
+      description={snapshot ? `${snapshot.inputs.target.name} · ${humanize(snapshot.inputs.target.environment)}` : undefined}
       breadcrumbs={[
         { label: 'Experiments', href: '/experiments/' },
         { label: 'Saved inputs', href: '/experiments/review/' },
-        { label: snapshot ? snapshot.inputs.target.name : 'Snapshot' },
+        { label: snapshot ? title : 'Snapshot' },
       ]}
-      actions={snapshot && <>
-        <RecordMetadata name={`Draft rev ${snapshot.inputs.draftRevision}`}>
-          Finalized by {snapshot.createdBy} · <time dateTime={snapshot.createdAt}>{new Date(snapshot.createdAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC</time>
-        </RecordMetadata>
-        <StatusBadge tone="success">Finalized</StatusBadge>
-        <Link className={guide.secondary} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}`}>Edit draft</Link>
-      </>}
+      actions={snapshot && (
+        <>
+          <StatusBadge tone="success">Finalized</StatusBadge>
+          <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}`}>
+            Edit draft
+          </Link>
+        </>
+      )}
     />
-    <ExperimentNavigation screen="review" />
-    <section className={summary.stack} aria-labelledby="finalized-inputs-title">
+    <section className={summary.stack} aria-label="Finalized experiment snapshot">
       {!snapshot && !error && <p role="status">Loading input snapshot…</p>}
-      {error && <><Notice title="Cannot load snapshot" tone="error">{error}</Notice><div><Button onClick={() => setRetry(value => value + 1)}>Try again</Button></div></>}
-      {snapshot?.id === id && <>
-        <StartExperiment key={`${snapshot.id}:${snapshot.sha256}`} snapshot={snapshot} />
-        <div className={summary.sectionHead}><h2 id="finalized-inputs-title">Finalized experiment inputs</h2></div>
-        <InputDetails {...snapshot} />
-      </>}
+      {error && (
+        <>
+          <Notice title="Cannot load snapshot" tone="error">{error}</Notice>
+          <div><Button onClick={() => setRetry(value => value + 1)}>Try again</Button></div>
+        </>
+      )}
+      {snapshot?.id === id && (
+        <>
+          <StartExperiment key={`${snapshot.id}:${snapshot.sha256}`} snapshot={snapshot} />
+          <InputDetails {...snapshot} />
+        </>
+      )}
     </section>
   </>;
 }
