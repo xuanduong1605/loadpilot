@@ -7,7 +7,6 @@ import { WorkspaceShell } from '../../components/workspace-shell';
 import { AccountMenu } from './account-menu';
 import { ConnectionChecks } from '../targets/connection-checks';
 import styles from './session.module.css';
-import guide from '../../components/task-guide.module.css';
 
 export function SessionGate({ children }: { children: React.ReactNode }) {
   const [username, setUsername] = useState<string>();
@@ -52,7 +51,7 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Sign out failed. Try again.'); setLeaving(false); }
   }
 
-  if (!username) return <main className={`${guide.theme} ${styles.loading}`}>
+  if (!username) return <main className={styles.loading}>
     {error ? <><Notice title="Cannot check your session" tone="error">{error}</Notice><Button onClick={() => void check()}>Try again</Button></> : <p role="status">Checking your session…</p>}
     <noscript>Enable JavaScript to sign in to Loadpilot.</noscript></main>;
   return <WorkspaceShell account={<AccountMenu username={username} leaving={leaving} onLogout={() => void logout()} />}>

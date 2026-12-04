@@ -1,14 +1,252 @@
-.dashboard { display: grid; gap: 24px; min-width: 0; }
-.dashboard > * { min-width: 0; }
-.quickBar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.quickAction { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border: 1px solid var(--line-control); border-radius: var(--radius-lg); background: var(--surface); color: var(--ink); text-decoration: none; min-width: 0; }
-.quickAction:hover { background: var(--surface-hover); border-color: var(--ink); }
-.quickIcon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--radius-md); background: var(--primary-soft); color: var(--guide-ink); flex-shrink: 0; }
-.quickText { display: grid; gap: 2px; min-width: 0; flex: 1; }
-.quickText strong { font-size: var(--text-body); font-weight: 600; }
-.quickText span { font-size: var(--text-metadata); color: var(--muted); line-height: 1.4; }
-.quickArrow { color: var(--muted); flex-shrink: 0; transition: transform 160ms ease-out; }
-.quickAction:hover .quickArrow { transform: translateX(3px); color: var(--ink); }
-.systemsSection { min-width: 0; }
-@media (max-width: 1120px) { .quickBar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 560px) { .quickBar { grid-template-columns: minmax(0, 1fr); } }
+.dashboard {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+}
+
+.dashboard > * {
+  min-width: 0;
+}
+
+.healthStrip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.healthCellLink {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  text-decoration: none;
+  color: inherit;
+  min-width: 0;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.healthCellLink:hover {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+}
+
+.healthLabel {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-metadata);
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.healthValue {
+  margin: 2px 0 0;
+  font: 600 var(--text-metric)/1.25 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+/* Important Notifications Panel */
+.noticePanel {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.panelHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.panelHead h2 {
+  margin: 0;
+  font-size: var(--text-control);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.noticeList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.activityRow {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 12px 18px;
+}
+
+.activityRow + .activityRow {
+  border-top: 1px solid var(--line-subtle);
+}
+
+.activityMeta {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.activityTime {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.activityBody {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.activityHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.activityHead strong {
+  font-size: var(--text-control);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.sourceTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: var(--text-metadata);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.activityDetail {
+  font-size: var(--text-metadata);
+  color: var(--muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.noticeLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-metadata);
+  font-weight: 600;
+  color: var(--primary);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.noticeLink:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.emptyActivity {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: var(--text-metadata);
+  color: var(--muted);
+}
+
+/* Workspace Navigation Grid */
+.navSection {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.navTitle {
+  margin: 0;
+  font-size: var(--text-control);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.navGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.quickAction {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-control);
+  font-weight: 500;
+  text-decoration: none;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.quickAction svg:first-child {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.quickAction span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quickAction:hover {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+}
+
+.quickArrow {
+  color: var(--muted);
+  flex-shrink: 0;
+  transition: transform 140ms ease-out;
+}
+
+.quickAction:hover .quickArrow {
+  transform: translateX(3px);
+  color: var(--primary);
+}
+
+@media (max-width: 1120px) {
+  .healthStrip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .navGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 600px) {
+  .healthStrip { grid-template-columns: minmax(0, 1fr); }
+  .navGrid { grid-template-columns: minmax(0, 1fr); }
+  .activityRow { grid-template-columns: 1fr; align-items: start; padding: 12px 14px; }
+}

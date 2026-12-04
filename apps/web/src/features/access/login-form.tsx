@@ -18,9 +18,11 @@ export function LoginForm() {
 
   useEffect(() => {
     setReady(true);
-    void api('/api/access/session').then(() => {
+    const controller = new AbortController();
+    void api('/api/access/session', { signal: controller.signal }).then(() => {
       window.location.replace(returnPath(new URLSearchParams(window.location.search).get('next')));
     }).catch(() => {});
+    return () => controller.abort();
   }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -65,12 +67,10 @@ export function LoginForm() {
     <>
       <div className={styles.formHeading}>
         <h1>Sign in</h1>
-        <p id="login-note">Use your operator account.</p>
       </div>
       {/* Unnamed inputs prevent accidental native GET submission when JavaScript is unavailable. */}
-      <form className={styles.form} onSubmit={submit} noValidate aria-describedby="login-note" aria-busy={pending}>
+      <form className={styles.form} onSubmit={submit} noValidate aria-busy={pending}>
         <BrowserTransportNotice className={styles.accessHelp} />
-        {(errors.username || errors.password) && <Notice title="Check the highlighted fields" tone="error">Enter both fields to sign in.</Notice>}
         {feedback && <Notice id="login-error" title="Unable to sign in" tone="error">{feedback.message}</Notice>}
         <TextField id="login-username" label="Username" required maxLength={128} disabled={pending}
           autoCapitalize="none" spellCheck={false} autoComplete="username" error={errors.username}
@@ -83,13 +83,12 @@ export function LoginForm() {
             error={errors.password} onChange={() => clearFeedback('password')} />
           <button className={styles.passwordToggle} type="button" aria-label={showPassword ? 'Hide password' : 'Show password'}
             aria-pressed={showPassword} aria-controls="login-password" onClick={() => setShowPassword(!showPassword)}>
-            <Icon name="eye" width={18} height={18} />
+            <Icon name={showPassword ? 'eyeOff' : 'eye'} width={18} height={18} />
           </button>
         </div>
         <Button type="submit" disabled={!ready || pending} className={styles.submit}>{pending ? 'Signing in…' : 'Sign in'}</Button>
         <noscript><p>Enable JavaScript to sign in.</p></noscript>
       </form>
-      <p className={styles.accessHelp}>Need access? Ask the person managing your workspace.</p>
     </>
   );
 }

@@ -3,12 +3,11 @@ import Link from 'next/link';
 import { Icon } from './icon';
 import styles from './console-ui.module.css';
 
-export type BreadcrumbItem = { label: string; href?: string };
+type BreadcrumbItem = { label: string; href?: string };
 
-export function PageHeading({ title, description, back, breadcrumbs, actions }: {
+export function PageHeading({ title, description, breadcrumbs, actions }: {
   title: string;
   description?: string;
-  back?: { href: string; label: string };
   breadcrumbs?: BreadcrumbItem[];
   actions?: ReactNode;
 }) {
@@ -20,7 +19,7 @@ export function PageHeading({ title, description, back, breadcrumbs, actions }: 
             <ol>
               {breadcrumbs.map((crumb, index) => (
                 <li key={`${crumb.label}-${index}`}>
-                  {index > 0 && <Icon name="chevron" width={13} height={13} />}
+                  {index > 0 && <Icon name="chevron" width={12} height={12} />}
                   {crumb.href ? <Link href={crumb.href}>{crumb.label}</Link> : <span aria-current="page">{crumb.label}</span>}
                 </li>
               ))}
@@ -28,11 +27,6 @@ export function PageHeading({ title, description, back, breadcrumbs, actions }: 
           </nav>
         )}
         <div className={styles.headingTitle}>
-          {back && (
-            <Link className={styles.backLink} href={back.href} aria-label={back.label} title={back.label}>
-              <Icon name="arrowLeft" width={19} height={19} />
-            </Link>
-          )}
           <div className={styles.headingText}>
             <h1>{title}</h1>
             {description && <p>{description}</p>}
@@ -42,10 +36,6 @@ export function PageHeading({ title, description, back, breadcrumbs, actions }: 
       {actions && <div className={styles.headingActions}>{actions}</div>}
     </header>
   );
-}
-
-export function RecordMetadata({ name, children }: { name?: string; children?: ReactNode }) {
-  return <div className={styles.recordMetadata}>{name && <strong>{name}</strong>}{children && <p>{children}</p>}</div>;
 }
 
 export function StatusBadge({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'info' | 'success' | 'warning' | 'danger' }) {

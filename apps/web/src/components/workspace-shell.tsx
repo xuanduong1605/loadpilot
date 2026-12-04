@@ -1,24 +1,47 @@
 'use client';
+
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
-import { useRef, useState, useSyncExternalStore } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { AssistantDockProvider, useAssistantDock } from './assistant-dock';
+import { AssistantDockPanel } from './assistant-dock-panel';
 import { BrandLink } from './brand-link';
+import { CommandPalette } from './command-palette';
 import { Icon, type IconName } from './icon';
+import { SystemScopeProvider, useSystemScope } from './system-scope';
+import { ThemeToggle } from './theme-toggle';
 import styles from './workspace.module.css';
-import guide from './task-guide.module.css';
 
 type Destination = { href: string; label: string; icon: IconName };
+type NavGroup = { heading: string; items: Destination[] };
 
-const primaryDestinations: Destination[] = [
-  { href: '/', label: 'Dashboard', icon: 'grid' },
-  { href: '/targets/', label: 'Systems', icon: 'server' },
-  { href: '/scenarios/', label: 'Scripts', icon: 'scenarios' },
-  { href: '/experiments/', label: 'Experiments', icon: 'experiments' },
-];
-
-const utilityDestinations: Destination[] = [
-  { href: '/assistant/', label: 'Assistant', icon: 'message' },
-  { href: '/settings/', label: 'Settings', icon: 'settings' },
+const navGroups: NavGroup[] = [
+  {
+    heading: 'Overview',
+    items: [{ href: '/', label: 'Dashboard', icon: 'grid' }],
+  },
+  {
+    heading: 'Infrastructure',
+    items: [
+      { href: '/projects/', label: 'Projects', icon: 'layers' },
+      { href: '/targets/', label: 'Services', icon: 'server' },
+    ],
+  },
+  {
+    heading: 'Testing',
+    items: [
+      { href: '/scenarios/', label: 'Scripts', icon: 'scenarios' },
+      { href: '/experiments/', label: 'Experiments', icon: 'experiments' },
+      { href: '/comparisons/', label: 'Compare & Export', icon: 'compare' },
+    ],
+  },
+  {
+    heading: 'Tools',
+    items: [
+      { href: '/assistant/', label: 'Assistant', icon: 'message' },
+      { href: '/settings/', label: 'Settings', icon: 'settings' },
+    ],
+  },
 ];
 
 const wideScreen = '(min-width: 1000px)';
@@ -28,60 +51,281 @@ function subscribeToScreen(callback: () => void) {
   return () => media.removeEventListener('change', callback);
 }
 
-export function WorkspaceShell({ children, account }: { children: React.ReactNode; account?: React.ReactNode }) {
+function WorkspaceShellInner({ children, account }: { children: React.ReactNode; account?: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const wide = useSyncExternalStore(subscribeToScreen, () => window.matchMedia(wideScreen).matches, () => true);
+  const {
+    systems,
+    projects,
+    selectedProjectNamespace,
+    selectedProject,
+    setSelectedProjectNamespace,
+  } = useSystemScope();
   const [preference, setPreference] = useState<boolean>();
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const dock = useAssistantDock();
   const expanded = preference ?? wide;
+  const onAssistantPage = pathname === '/assistant' || pathname.startsWith('/assistant/');
   const toggle = useRef<HTMLButtonElement>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const pickerTriggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen(value => !value);
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'i') {
+        event.preventDefault();
+        dock.toggle();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [dock]);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(event.target as Node)) {
+        setPickerOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setPickerOpen(false);
+        pickerTriggerRef.current?.focus();
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [pickerOpen]);
 
   function handleNavigate() {
-    // Keep desktop sidebar state intact; only collapse overlay drawer on narrower viewports.
     if (!wide) setPreference(false);
   }
 
   function renderLink({ href, label, icon }: Destination) {
-    const active = href === '/'
-      ? pathname === '/'
-      : pathname.startsWith(href) || (href === '/experiments/' && pathname.startsWith('/comparisons/'));
+    const active = href === '/' ? pathname === '/' : pathname.startsWith(href);
     return (
-      <Link key={href} href={href} aria-label={label} title={expanded ? undefined : label}
-        aria-current={active ? 'page' : undefined} onNavigate={handleNavigate}>
-        <Icon name={icon} width={19} height={19} />
+      <Link
+        key={href}
+        href={href}
+        aria-label={label}
+        title={expanded ? undefined : label}
+        aria-current={active ? 'page' : undefined}
+        onNavigate={handleNavigate}
+      >
+        <Icon name={icon} width={17} height={17} />
         <span>{label}</span>
       </Link>
     );
   }
 
+  const activeLabel = selectedProject
+    ? selectedProject.name
+    : projects.length > 0
+      ? 'All projects'
+      : 'No projects';
+
   return (
-    <div className={`${styles.workspace} ${guide.theme}`} data-navigation={preference === undefined ? 'auto' : expanded ? 'expanded' : 'collapsed'}>
+    <div
+      className={styles.workspace}
+      data-navigation={preference === undefined ? 'auto' : expanded ? 'expanded' : 'collapsed'}
+    >
       <a className="skip-link" href="#main-content">Skip to content</a>
+
       <header className={styles.topbar}>
-        <BrandLink />
-        <div className={styles.accountArea}>{account}</div>
-      </header>
-      <div className={styles.body}>
-        {!wide && expanded && <div className={styles.scrim} aria-hidden="true" onClick={() => setPreference(false)} />}
-        <aside className={styles.sidebar} onKeyDown={event => {
-          if (event.key === 'Escape' && expanded) { setPreference(false); toggle.current?.focus(); }
-        }}>
-          <div className={styles.sidebarControls}>
-            <button ref={toggle} type="button" className={styles.toggle}
-              aria-label={expanded ? 'Collapse sidebar' : 'Expand sidebar'}
-              title={expanded ? 'Collapse sidebar' : 'Expand sidebar'}
-              aria-expanded={expanded} aria-controls="workspace-navigation"
-              onClick={() => setPreference(!expanded)}>
-              <Icon name="panel" width={19} height={19} />
+        <div className={styles.topLeft}>
+          <button
+            ref={toggle}
+            type="button"
+            className={styles.toggle}
+            aria-label={expanded ? 'Collapse sidebar' : 'Expand sidebar'}
+            title={expanded ? 'Collapse sidebar' : 'Expand sidebar'}
+            aria-expanded={expanded}
+            aria-controls="workspace-navigation"
+            onClick={() => setPreference(!expanded)}
+          >
+            <Icon name="menu" width={18} height={18} />
+          </button>
+          <BrandLink />
+          <span className={styles.topDivider} aria-hidden="true" />
+          <div className={styles.systemPicker} ref={pickerRef}>
+            <button
+              ref={pickerTriggerRef}
+              type="button"
+              className={styles.systemTrigger}
+              aria-haspopup="listbox"
+              aria-expanded={pickerOpen}
+              aria-label="Select active project"
+              title="Select active project"
+              onClick={() => setPickerOpen(open => !open)}
+            >
+              <Icon name="layers" width={14} height={14} />
+              <span className={styles.systemTriggerLabel}>{activeLabel}</span>
+              <Icon
+                name="chevron"
+                width={13}
+                height={13}
+                className={pickerOpen ? `${styles.pickerChevron} ${styles.pickerChevronOpen}` : styles.pickerChevron}
+              />
             </button>
+
+            {pickerOpen && (
+              <div className={styles.systemMenu} role="listbox" aria-label="Projects">
+                <div className={styles.systemMenuList}>
+                  {projects.map(project => {
+                    const selected = selectedProjectNamespace === project.namespace;
+                    const count = project.services.length;
+                    return (
+                      <button
+                        key={project.namespace}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        className={styles.systemOption}
+                        data-selected={selected ? 'true' : undefined}
+                        onClick={() => {
+                          setSelectedProjectNamespace(project.namespace);
+                          setPickerOpen(false);
+                          if (pathname.startsWith('/targets/detail')) {
+                            const firstService = project.services[0];
+                            router.push(firstService ? `/targets/detail/?id=${encodeURIComponent(firstService.id)}` : '/targets/');
+                          }
+                        }}
+                      >
+                        <span className={styles.systemOptionText}>
+                          <strong>{project.name}</strong>
+                          <small>
+                            {count} {count === 1 ? 'service' : 'services'}
+                            {project.name !== project.namespace ? ` · ${project.namespace}` : ''}
+                            {project.productionLocked ? ' · Production lock' : ''}
+                          </small>
+                        </span>
+                        {selected && <Icon name="check" width={14} height={14} className={styles.systemCheck} />}
+                      </button>
+                    );
+                  })}
+                  {projects.length > 1 && (
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={selectedProjectNamespace === 'all'}
+                      className={styles.systemOption}
+                      data-selected={selectedProjectNamespace === 'all' ? 'true' : undefined}
+                      onClick={() => {
+                        setSelectedProjectNamespace('all');
+                        setPickerOpen(false);
+                        if (pathname.startsWith('/targets/detail')) {
+                          router.push('/targets/');
+                        }
+                      }}
+                    >
+                      <span className={styles.systemOptionText}>
+                        <strong>All projects</strong>
+                        <small>{systems.length} {systems.length === 1 ? 'service' : 'services'} total</small>
+                      </span>
+                      {selectedProjectNamespace === 'all' && <Icon name="check" width={14} height={14} className={styles.systemCheck} />}
+                    </button>
+                  )}
+                  {projects.length === 0 && (
+                    <div className={styles.systemEmpty}>No projects yet</div>
+                  )}
+                </div>
+                <div className={styles.systemMenuFooter}>
+                  <Link href="/projects/?new=1" onClick={() => setPickerOpen(false)}>
+                    <Icon name="plus" width={13} height={13} />
+                    <span>New project</span>
+                  </Link>
+                  <Link href="/projects/" onClick={() => setPickerOpen(false)}>
+                    <span>All projects</span>
+                  </Link>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          className={styles.searchTrigger}
+          aria-label="Open command search (Ctrl+K)"
+          onClick={() => setPaletteOpen(true)}
+        >
+          <Icon name="search" width={15} height={15} />
+          <span className={styles.searchLabel}>Search resources, runs, pages…</span>
+        </button>
+
+        <div className={styles.accountArea}>
+          {!onAssistantPage && (
+            <button
+              type="button"
+              className={styles.assistantToggle}
+              aria-label={dock.visible ? 'Close AI Assistant side panel' : 'Open AI Assistant side panel'}
+              aria-pressed={dock.visible}
+              title="Toggle AI Assistant (Ctrl+I)"
+              onClick={dock.toggle}
+            >
+              <Icon name="panelRight" width={15} height={15} />
+              <span className={styles.assistantToggleLabel}>Assistant</span>
+            </button>
+          )}
+          <ThemeToggle className={styles.themeToggle} />
+          {account}
+        </div>
+      </header>
+
+      <div
+        className={styles.body}
+        data-dock={dock.visible ? 'open' : 'closed'}
+        style={dock.visible ? ({ '--dock-width': `${dock.width}px` } as React.CSSProperties) : undefined}
+      >
+        {!wide && expanded && (
+          <div className={styles.scrim} aria-hidden="true" onClick={() => setPreference(false)} />
+        )}
+        <aside
+          className={styles.sidebar}
+          onKeyDown={event => {
+            if (event.key === 'Escape' && expanded) {
+              setPreference(false);
+              toggle.current?.focus();
+            }
+          }}
+        >
+          <div className={styles.sidebarControls}>
             <nav id="workspace-navigation" aria-label="Workspace">
-              <div className={styles.navGroup}>{primaryDestinations.map(renderLink)}</div>
-              <div className={styles.navDivider} role="separator" />
-              <div className={styles.navGroup}>{utilityDestinations.map(renderLink)}</div>
+              {navGroups.map((group, index) => (
+                <div key={group.heading} className={styles.navSection}>
+                  {index > 0 && <div className={styles.navDivider} role="separator" />}
+                  <div className={styles.navHeading}>{group.heading}</div>
+                  <div className={styles.navGroup}>{group.items.map(renderLink)}</div>
+                </div>
+              ))}
             </nav>
           </div>
         </aside>
         <main id="main-content" className={styles.content} tabIndex={-1}>{children}</main>
+        <AssistantDockPanel />
       </div>
+
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </div>
+  );
+}
+
+export function WorkspaceShell({ children, account }: { children: React.ReactNode; account?: React.ReactNode }) {
+  return (
+    <SystemScopeProvider>
+      <AssistantDockProvider>
+        <WorkspaceShellInner account={account}>{children}</WorkspaceShellInner>
+      </AssistantDockProvider>
+    </SystemScopeProvider>
   );
 }
