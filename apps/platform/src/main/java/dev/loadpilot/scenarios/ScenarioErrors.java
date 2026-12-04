@@ -11,7 +11,14 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 @RestControllerAdvice(basePackageClasses=ScenarioApi.class)
 public class ScenarioErrors {
     @ExceptionHandler(ScenarioStore.Problem.class) ResponseEntity<?> problem(ScenarioStore.Problem error) {
-        return ResponseEntity.status(error.status).body(Map.of("code", "SCENARIO_INVALID", "message", error.getMessage()));
+        String code = switch (error.status) {
+            case 404 -> "SCENARIO_NOT_FOUND";
+            case 409 -> "SCENARIO_CONFLICT";
+            case 429 -> "SCENARIO_BUSY";
+            case 503 -> "SCENARIOS_UNAVAILABLE";
+            default -> "SCENARIO_INVALID";
+        };
+        return ResponseEntity.status(error.status).body(Map.of("code", code, "message", error.getMessage()));
     }
     @ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class})
     ResponseEntity<?> invalid(Exception error) {

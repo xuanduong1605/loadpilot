@@ -14,7 +14,11 @@ import org.springframework.web.bind.annotation.*;
 public class ScenarioApi {
     public record Input(@NotBlank @Size(max=120) String name, @NotBlank @Size(max=65536) String source,
                         @Positive Integer expectedVersion) {}
-    public record Summary(UUID id, String name, int latestVersion, OffsetDateTime createdAt) {}
+    public record Summary(UUID id, String name, int latestVersion, OffsetDateTime createdAt, OffsetDateTime updatedAt) {
+        public Summary(UUID id, String name, int latestVersion, OffsetDateTime createdAt) {
+            this(id, name, latestVersion, createdAt, createdAt);
+        }
+    }
     public record Page(List<Summary> items, long total, int offset, int limit) {}
     public record Version(UUID scenarioId, String name, int version, String source, String sha256,
                           String createdBy, OffsetDateTime createdAt, boolean approved) {}

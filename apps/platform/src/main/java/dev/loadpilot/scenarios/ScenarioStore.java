@@ -22,8 +22,15 @@ public class ScenarioStore {
     @Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public ScenarioApi.Page list(int offset, int limit) {
         if (offset < 0 || limit < 1 || limit > 100) throw new Problem(400, "Check scenario pagination.");
-        return new ScenarioApi.Page(db.query("SELECT * FROM scenario ORDER BY created_at DESC,id LIMIT ? OFFSET ?",
-                (row, index) -> new ScenarioApi.Summary(row.getObject("id", UUID.class), row.getString("name"), row.getInt("latest_version"), row.getObject("created_at", OffsetDateTime.class)), limit, offset),
+        return new ScenarioApi.Page(db.query(
+                "SELECT s.id, s.name, s.latest_version, s.created_at, COALESCE((SELECT v.created_at FROM scenario_version v WHERE v.scenario_id=s.id AND v.version=s.latest_version), s.created_at) AS updated_at FROM scenario s ORDER BY updated_at DESC, s.id LIMIT ? OFFSET ?",
+                (row, index) -> new ScenarioApi.Summary(
+                        row.getObject("id", UUID.class),
+                        row.getString("name"),
+                        row.getInt("latest_version"),
+                        row.getObject("created_at", OffsetDateTime.class),
+                        row.getObject("updated_at", OffsetDateTime.class)),
+                limit, offset),
                 db.queryForObject("SELECT count(*) FROM scenario", Long.class), offset, limit);
     }
     public ScenarioApi.Version latest(UUID id) {
