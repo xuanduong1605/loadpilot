@@ -7,6 +7,7 @@ import java.net.*;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -88,6 +89,32 @@ class ExecutionDestinationPolicyTest {
             assertThatThrownBy(()->policy.pin(origin)).isInstanceOfSatisfying(ExecutionDestinationPolicy.Problem.class,error->assertThat(error.code()).isEqualTo("EXECUTION_DNS_BUSY"));
             assertThat(calls).hasValue(2);
         } finally {release.countDown();}
+    }
+    @Test void rapidSequentialLookupsReuseSlotsWithoutSpuriousBusy() throws Exception {
+        var resolved=ips("192.0.2.10");
+        var slowStarted=new CountDownLatch(1);
+        var releaseSlow=new CountDownLatch(1);
+        var slowError=new AtomicReference<Throwable>();
+        try(var policy=policy(Map.of(origin,List.of("192.0.2.10","192.0.2.11"),"https://slow.invalid",List.of("192.0.2.10")),host->{
+            if("slow.invalid".equals(host)) { slowStarted.countDown();releaseSlow.await(); }
+            return resolved;
+        })) {
+            var slow=new Thread(()->{
+                try { policy.pin("https://slow.invalid"); }
+                catch(Throwable error) { slowError.set(error); }
+            });
+            slow.start();
+            assertThat(slowStarted.await(2,TimeUnit.SECONDS)).isTrue();
+            try {
+                var pinned=policy.pin(origin);
+                for(int i=0;i<200;i++) policy.verifyPin(origin,pinned);
+            } finally {
+                releaseSlow.countDown();
+                slow.join(2000);
+            }
+            assertThat(slow.isAlive()).isFalse();
+            assertThat(slowError.get()).isNull();
+        }
     }
     @Test void resolutionFailureAndEmptyOrOversizedAnswersNeverFallBack() {
         try(var failed=policy(Map.of(origin,List.of("192.0.2.10")),host->{throw new UnknownHostException();});

@@ -25,6 +25,7 @@ public class ExecutionDestinationPolicy implements AutoCloseable {
     private final Map<String,Set<String>> allowed;
     private final Resolver resolver;
     private final long timeoutMillis;
+    private final Semaphore slots;
     private final ThreadPoolExecutor workers;
     @Autowired public ExecutionDestinationPolicy(@Value("${platform.execution.destinations-json:}") String config,ObjectMapper json) {
         this(parse(config,json),host->Arrays.asList(InetAddress.getAllByName(host)),Duration.ofSeconds(2));
@@ -50,7 +51,9 @@ public class ExecutionDestinationPolicy implements AutoCloseable {
             if(checked.put(origin.key(),Set.copyOf(normalized))!=null) throw invalidConfig();
         }
         this.allowed=Map.copyOf(checked);this.resolver=resolver;this.timeoutMillis=timeout.toMillis();
-        this.workers=new ThreadPoolExecutor(0,2,30,TimeUnit.SECONDS,new SynchronousQueue<>(),task->{var thread=new Thread(task,"execution-dns");thread.setDaemon(true);return thread;},new ThreadPoolExecutor.AbortPolicy());
+        this.slots=new Semaphore(2);
+        this.workers=new ThreadPoolExecutor(2,2,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(2),task->{var thread=new Thread(task,"execution-dns");thread.setDaemon(true);return thread;},new ThreadPoolExecutor.AbortPolicy());
+        this.workers.allowCoreThreadTimeOut(true);
     }
     private static Map<String,List<String>> parse(String config,ObjectMapper json) {
         if(config==null || config.isBlank()) return Map.of();
@@ -90,12 +93,39 @@ public class ExecutionDestinationPolicy implements AutoCloseable {
         if(!pin(url).equals(expected)) throw new Problem(409,"EXECUTION_DESTINATION_CHANGED","The resolved execution destination changed. Prepare a new plan.");
     }
     private List<InetAddress> resolve(String host) {
-        Future<List<InetAddress>> task;
-        try { task=workers.submit(()->resolver.resolve(host)); }
-        catch(RejectedExecutionException busy) { throw new Problem(503,"EXECUTION_DNS_BUSY","Execution destination resolution is busy. Try again later."); }
-        try { return task.get(timeoutMillis,TimeUnit.MILLISECONDS); }
-        catch(InterruptedException interrupted) { task.cancel(true);Thread.currentThread().interrupt();throw unavailable(); }
-        catch(TimeoutException | ExecutionException failed) { task.cancel(true);throw unavailable(); }
+        if(!slots.tryAcquire()) throw busy();
+        var done=new CompletableFuture<List<InetAddress>>();
+        var cancelLock=new Object();
+        var runner=new Thread[1];
+        var cancelled=new boolean[1];
+        try {
+            workers.execute(()->{
+                List<InetAddress> result=null;Throwable failure=null;
+                try {
+                    boolean run;
+                    synchronized(cancelLock) { run=!cancelled[0];if(run) runner[0]=Thread.currentThread(); }
+                    if(run) result=resolver.resolve(host);
+                } catch(Throwable error) { failure=error; }
+                finally {
+                    synchronized(cancelLock) { runner[0]=null;Thread.interrupted(); }
+                    slots.release();
+                }
+                if(failure!=null) done.completeExceptionally(failure);
+                else done.complete(result);
+            });
+        } catch(RejectedExecutionException rejected) {
+            slots.release();
+            throw busy();
+        }
+        try { return done.get(timeoutMillis,TimeUnit.MILLISECONDS); }
+        catch(InterruptedException interrupted) {
+            synchronized(cancelLock) { cancelled[0]=true;if(runner[0]!=null) runner[0].interrupt(); }
+            Thread.currentThread().interrupt();
+            throw unavailable();
+        } catch(TimeoutException | ExecutionException failed) {
+            synchronized(cancelLock) { cancelled[0]=true;if(runner[0]!=null) runner[0].interrupt(); }
+            throw unavailable();
+        }
     }
     private static Origin origin(String value) {
         try {
@@ -123,6 +153,7 @@ public class ExecutionDestinationPolicy implements AutoCloseable {
     }
     private static IllegalArgumentException invalidConfig() { return new IllegalArgumentException("Execution destinations require at most 16 explicit HTTP origins with 1–16 safe literal addresses each."); }
     private static Problem denied() { return new Problem(403,"EXECUTION_DESTINATION_DENIED","This execution origin or resolved address is not allowed."); }
+    private static Problem busy() { return new Problem(503,"EXECUTION_DNS_BUSY","Execution destination resolution is busy. Try again later."); }
     private static Problem unavailable() { return new Problem(503,"EXECUTION_DNS_UNAVAILABLE","Execution destination resolution did not complete. Try again later."); }
     @Override @PreDestroy public void close() { workers.shutdownNow(); }
 }

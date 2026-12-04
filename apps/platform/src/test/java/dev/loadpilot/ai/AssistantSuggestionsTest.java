@@ -58,4 +58,40 @@ class AssistantSuggestionsTest {
             meters.close();
         }
     }
+
+    @Test @Timeout(10) void rapidSequentialCallsReuseSlotsWithoutSpuriousBusy() throws Exception {
+        var slowStarted = new CountDownLatch(1);
+        var releaseSlow = new CountDownLatch(1);
+        AssistantProvider provider = new AssistantProvider() {
+            @Override public String advise(Request request) { return "ok"; }
+            @Override public String proposeSettings(String goal, com.fasterxml.jackson.databind.JsonNode schema) throws Exception {
+                if ("slow".equals(goal)) {
+                    slowStarted.countDown();
+                    if (!releaseSlow.await(5, TimeUnit.SECONDS)) throw new TimeoutException();
+                }
+                return "{\"changes\":[]}";
+            }
+        };
+        var beans = new StaticListableBeanFactory();
+        beans.addBean("gemini", provider);
+        var meters = new SimpleMeterRegistry();
+        var suggestions = new AssistantSuggestions(beans.getBeanProvider(AssistantProvider.class), "", meters);
+        var schema = new ObjectMapper().createObjectNode();
+        try (var clients = Executors.newVirtualThreadPerTaskExecutor()) {
+            try {
+                var slow = clients.submit(() -> suggestions.proposeSettings("alice", "slow", schema));
+                assertThat(slowStarted.await(2, TimeUnit.SECONDS)).isTrue();
+                for (int i = 0; i < 200; i++) {
+                    var result = suggestions.proposeSettings("alice", "fast-" + i, schema);
+                    assertThat(result.issue()).isNull();
+                    assertThat(result.text()).isEqualTo("{\"changes\":[]}");
+                }
+                releaseSlow.countDown();
+                assertThat(slow.get(2, TimeUnit.SECONDS).issue()).isNull();
+            } finally { releaseSlow.countDown(); }
+        } finally {
+            suggestions.close();
+            meters.close();
+        }
+    }
 }

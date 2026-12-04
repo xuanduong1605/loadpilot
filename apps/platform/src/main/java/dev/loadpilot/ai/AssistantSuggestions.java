@@ -8,6 +8,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
 import java.util.List;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
@@ -26,8 +27,16 @@ class AssistantSuggestions {
     private final String geminiKey;
     private final MeterRegistry metrics;
     private final ConcurrentMap<Job, Flight> inFlight = new ConcurrentHashMap<>();
-    private final ExecutorService calls = new ThreadPoolExecutor(0, 2, 30, TimeUnit.SECONDS,
-            new SynchronousQueue<>(), Thread.ofVirtual().name("assistant-provider-", 0).factory());
+    private final Semaphore slots = new Semaphore(2);
+    private final ThreadPoolExecutor calls = createExecutor();
+
+    private static ThreadPoolExecutor createExecutor() {
+        var executor = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(2), Thread.ofVirtual().name("assistant-provider-", 0).factory(),
+                new ThreadPoolExecutor.AbortPolicy());
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
 
     AssistantSuggestions(ObjectProvider<AssistantProvider> providers, @Value("${GEMINI_API_KEY:}") String geminiKey,
                          MeterRegistry metrics) {
@@ -40,11 +49,23 @@ class AssistantSuggestions {
 
     private final class Flight extends FutureTask<Result> {
         private final Job job;
+        private final AtomicBoolean permitReleased;
         private volatile Issue cancellation = Issue.BUSY;
 
-        Flight(Job job, Callable<String> task) {
-            super(() -> perform(job.operation(), task));
+        Flight(Job job, Callable<String> task, AtomicBoolean permitReleased) {
+            super(() -> {
+                try {
+                    return perform(job.operation(), task);
+                } finally {
+                    if (permitReleased.compareAndSet(false, true)) slots.release();
+                }
+            });
             this.job = job;
+            this.permitReleased = permitReleased;
+        }
+
+        void releasePermit() {
+            if (permitReleased.compareAndSet(false, true)) slots.release();
         }
 
         @Override protected void done() { inFlight.remove(job, this); }
@@ -112,15 +133,28 @@ class AssistantSuggestions {
 
     private Result call(Job job, Callable<String> task) {
         if (provider == null) return Result.failed(Issue.UNAVAILABLE);
-        var candidate = new Flight(job, task);
+        var candidate = new Flight(job, task, new AtomicBoolean());
         var existing = inFlight.putIfAbsent(job, candidate);
         var active = existing == null ? candidate : existing;
         if (existing == null) {
-            try {
-                calls.execute(candidate);
-            } catch (RejectedExecutionException busy) {
+            if (!slots.tryAcquire()) {
                 candidate.cancel(false);
                 metrics.counter("loadpilot.assistant.provider.saturated", "operation", job.operation()).increment();
+            } else {
+                try {
+                    calls.execute(() -> {
+                        try {
+                            candidate.run();
+                        } finally {
+                            Thread.interrupted();
+                            candidate.releasePermit();
+                        }
+                    });
+                } catch (RejectedExecutionException busy) {
+                    candidate.releasePermit();
+                    candidate.cancel(false);
+                    metrics.counter("loadpilot.assistant.provider.saturated", "operation", job.operation()).increment();
+                }
             }
         }
         try {
