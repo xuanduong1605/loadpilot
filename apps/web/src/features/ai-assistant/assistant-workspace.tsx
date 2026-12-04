@@ -6,7 +6,14 @@ import { useEffect, useState } from 'react';
 import { Icon } from '../../components/icon';
 import { api } from '../../lib/api';
 import { AssistantChat } from './assistant-chat';
-import { promptFromQuery, type Conversation, type History, type Summary } from './assistant-data';
+import {
+  formatRelativeAge,
+  promptFromQuery,
+  type Capabilities,
+  type Conversation,
+  type History,
+  type Summary,
+} from './assistant-data';
 import styles from './assistant.module.css';
 
 export function AssistantWorkspace() {
@@ -19,6 +26,17 @@ export function AssistantWorkspace() {
   const [newVersion, setNewVersion] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [focusTarget, setFocusTarget] = useState<string>();
+  const [capabilities, setCapabilities] = useState<Capabilities>();
+  const [threadCount, setThreadCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    void api<Capabilities>('/api/assistant/capabilities', { signal: controller.signal })
+      .then(info => { if (active) setCapabilities(info); })
+      .catch(() => {});
+    return () => { active = false; controller.abort(); };
+  }, []);
 
   function newChat() {
     setRecent(undefined);
@@ -36,38 +54,92 @@ export function AssistantWorkspace() {
     }
   }
 
-  return <div className={styles.workspace} data-assistant data-transcript={Boolean(id)}>
-    <header className={styles.bar}>
-      <span className={styles.brand}><Icon name="message" />Assistant</span>
-      <button className={styles.historyToggle} type="button" aria-expanded={historyOpen} aria-controls="assistant-history"
-        onClick={() => setHistoryOpen(open => !open)}><Icon name="clock" width={16} height={16} />History</button>
-    </header>
-    <div className={styles.body}>
-      <aside className={styles.history} id="assistant-history" data-open={historyOpen} aria-label="Conversation history">
-        <button className={styles.newChat} type="button" onClick={newChat}><Icon name="plus" width={17} height={17} />New chat</button>
-        <HistoryList key={historyVersion} selected={id} onSelect={next => {
-          if (next === id) return;
-          setRecent(undefined);
-          setHistoryOpen(false);
-          setFocusTarget(next);
-        }} />
-      </aside>
-      <AssistantChat key={id ?? `${prompt}-${newVersion}`} id={id} initial={recent?.summary.id === id ? recent : undefined}
-        prompt={prompt} focusOnOpen={focusTarget === (id ?? '')} onSaved={saved} />
+  const aiLive = capabilities?.enabled !== false;
+
+  return (
+    <div className={styles.workspace} data-assistant data-transcript={Boolean(id)}>
+      <header className={styles.mobileBar}>
+        <span className={styles.mobileTitle}>Assistant</span>
+        <div className={styles.mobileBarActions}>
+          <button className={styles.mobileBtn} type="button" onClick={newChat}>
+            <Icon name="plus" width={14} height={14} />New
+          </button>
+          <button
+            className={styles.mobileBtn}
+            type="button"
+            aria-expanded={historyOpen}
+            aria-controls="assistant-history"
+            onClick={() => setHistoryOpen(open => !open)}
+          >
+            Threads{threadCount ? ` (${threadCount})` : ''}
+          </button>
+        </div>
+      </header>
+
+      <div className={styles.body}>
+        <aside className={styles.history} id="assistant-history" data-open={historyOpen} aria-label="Conversation history">
+          <div className={styles.railTop}>
+            <button className={styles.newChat} type="button" onClick={newChat}>
+              <Icon name="plus" width={14} height={14} />
+              <span>New thread</span>
+            </button>
+          </div>
+
+          <HistoryList
+            key={historyVersion}
+            selected={id}
+            onCount={setThreadCount}
+            onSelect={next => {
+              if (next === id) return;
+              setRecent(undefined);
+              setHistoryOpen(false);
+              setFocusTarget(next);
+            }}
+          />
+
+          <div className={styles.railFooter}>
+            <span className={styles.modelMeta} data-live={aiLive}>
+              {capabilities?.model ?? (aiLive ? 'Assistant' : 'Provider offline')}
+              {!aiLive ? ' · Offline' : ''}
+            </span>
+          </div>
+        </aside>
+
+        <AssistantChat
+          key={id ?? `${prompt}-${newVersion}`}
+          id={id}
+          initial={recent?.summary.id === id ? recent : undefined}
+          prompt={prompt}
+          focusOnOpen={focusTarget === (id ?? '')}
+          capabilities={capabilities}
+          onSaved={saved}
+        />
+      </div>
     </div>
-  </div>;
+  );
 }
 
-const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const HISTORY_SIZE = 20;
 
-function HistoryList({ selected, onSelect }: { selected: string | null; onSelect: (id: string) => void }) {
+function HistoryList({
+  selected,
+  onSelect,
+  onCount,
+}: {
+  selected: string | null;
+  onSelect: (id: string) => void;
+  onCount: (count: number) => void;
+}) {
   const [items, setItems] = useState<Summary[]>([]);
   const [offset, setOffset] = useState(0);
   const [retry, setRetry] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    onCount(items.length);
+  }, [items.length, onCount]);
 
   useEffect(() => {
     let active = true;
@@ -85,16 +157,46 @@ function HistoryList({ selected, onSelect }: { selected: string | null; onSelect
     return () => { active = false; controller.abort(); };
   }, [offset, retry]);
 
-  return <nav aria-label="Conversations" className={styles.historyList}>
-    <h2>Conversations</h2>
-    {items.length > 0 && <ul>{items.map(item => <li key={item.id}>
-      <Link href={`/assistant/?chat=${item.id}`} scroll={false} onNavigate={() => onSelect(item.id)} aria-current={item.id === selected ? 'page' : undefined}>
-        <span>{item.title}</span><time dateTime={item.updatedAt}>{date.format(new Date(item.updatedAt))}</time>
-      </Link>
-    </li>)}</ul>}
-    {loading && <p role="status">Loading conversations…</p>}
-    {error && <><p role="alert" className={styles.error}>{error}</p><button type="button" onClick={() => setRetry(value => value + 1)}>Retry history</button></>}
-    {hasMore && !loading && !error && <button type="button" onClick={() => setOffset(value => value + HISTORY_SIZE)}>Load older chats</button>}
-    {!items.length && !loading && !error && <p>Your chats will appear here.</p>}
-  </nav>;
+  return (
+    <nav aria-label="Conversations" className={styles.historyList}>
+      {items.length > 0 && (
+        <ul>
+          {items.map(item => (
+            <li key={item.id}>
+              <Link
+                href={`/assistant/?chat=${item.id}`}
+                scroll={false}
+                onNavigate={() => onSelect(item.id)}
+                aria-current={item.id === selected ? 'page' : undefined}
+              >
+                <span className={styles.threadTitle}>{item.title}</span>
+                <time
+                  className={styles.threadAge}
+                  dateTime={item.updatedAt}
+                  title={new Date(item.updatedAt).toLocaleString()}
+                >
+                  {formatRelativeAge(item.updatedAt)}
+                </time>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+      {loading && <p className={styles.historyEmpty} role="status">Loading…</p>}
+      {error && (
+        <div className={styles.historyError}>
+          <p role="alert" className={styles.error}>{error}</p>
+          <button type="button" onClick={() => setRetry(value => value + 1)}>Retry</button>
+        </div>
+      )}
+      {hasMore && !loading && !error && (
+        <button className={styles.loadMoreBtn} type="button" onClick={() => setOffset(value => value + HISTORY_SIZE)}>
+          Show more
+        </button>
+      )}
+      {!items.length && !loading && !error && (
+        <p className={styles.historyEmpty}>No saved threads yet.</p>
+      )}
+    </nav>
+  );
 }

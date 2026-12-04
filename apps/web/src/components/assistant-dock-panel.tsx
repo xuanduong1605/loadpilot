@@ -1,0 +1,278 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { AssistantChat } from '../features/ai-assistant/assistant-chat';
+import {
+  formatRelativeAge,
+  type Capabilities,
+  type Conversation,
+  type History,
+  type Summary,
+} from '../features/ai-assistant/assistant-data';
+import { SettingsAssistant } from '../features/experiments/settings-assistant';
+import { ScriptDraftAssistant } from '../features/scenarios/script-draft-assistant';
+import { api } from '../lib/api';
+import { MAX_DOCK_WIDTH, MIN_DOCK_WIDTH, useAssistantDock } from './assistant-dock';
+import { Icon } from './icon';
+import styles from './assistant-dock.module.css';
+
+export function AssistantDockPanel() {
+  const {
+    visible,
+    width,
+    chatId,
+    mode,
+    prompt,
+    promptVersion,
+    pageBridge,
+    setWidth,
+    setChatId,
+    setMode,
+    startNewThread,
+    openFullPage,
+    close,
+  } = useAssistantDock();
+
+  const [capabilities, setCapabilities] = useState<Capabilities>();
+  const [recent, setRecent] = useState<Conversation>();
+  const [threadsOpen, setThreadsOpen] = useState(false);
+  const [threads, setThreads] = useState<Summary[]>([]);
+  const [threadsLoading, setThreadsLoading] = useState(false);
+  const [historyVersion, setHistoryVersion] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const threadsMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!visible || capabilities) return;
+    let active = true;
+    const controller = new AbortController();
+    void api<Capabilities>('/api/assistant/capabilities', { signal: controller.signal })
+      .then(info => { if (active) setCapabilities(info); })
+      .catch(() => {});
+    return () => { active = false; controller.abort(); };
+  }, [visible, capabilities]);
+
+  useEffect(() => {
+    if (!visible || !threadsOpen) return;
+    let active = true;
+    const controller = new AbortController();
+    setThreadsLoading(true);
+    void api<History>('/api/assistant/conversations?offset=0', { signal: controller.signal })
+      .then(page => { if (active) setThreads(page.items); })
+      .catch(() => {})
+      .finally(() => { if (active) setThreadsLoading(false); });
+    return () => { active = false; controller.abort(); };
+  }, [visible, threadsOpen, historyVersion]);
+
+  useEffect(() => {
+    if (!threadsOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (threadsMenuRef.current && !threadsMenuRef.current.contains(event.target as Node)) {
+        setThreadsOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setThreadsOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [threadsOpen]);
+
+  if (!visible) return null;
+
+  function beginResize(event: React.PointerEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = width;
+    setDragging(true);
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const delta = startX - moveEvent.clientX;
+      setWidth(Math.max(MIN_DOCK_WIDTH, Math.min(MAX_DOCK_WIDTH, startWidth + delta)));
+    };
+    const onUp = () => {
+      setDragging(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+
+  function handleSaved(conversation: Conversation, first: boolean) {
+    setHistoryVersion(v => v + 1);
+    if (first) {
+      setRecent(conversation);
+      setChatId(conversation.summary.id);
+    }
+  }
+
+  const activeMode = pageBridge && mode === 'page' ? 'page' : 'chat';
+
+  return (
+    <>
+      <div className={styles.mobileScrim} aria-hidden="true" onClick={close} />
+      <aside
+        className={styles.dock}
+        data-dragging={dragging || undefined}
+        aria-label="AI Assistant side panel"
+      >
+        <div
+          className={styles.resizeHandle}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize AI Assistant panel"
+          onPointerDown={beginResize}
+        />
+
+        <header className={styles.header}>
+          <div className={styles.headerLeft}>
+            {pageBridge ? (
+              <div className={styles.modeTabs} role="tablist" aria-label="Assistant mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeMode === 'chat'}
+                  className={styles.modeTab}
+                  onClick={() => setMode('chat')}
+                >
+                  Chat
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeMode === 'page'}
+                  className={styles.modeTab}
+                  onClick={() => setMode('page')}
+                >
+                  {pageBridge.title}
+                </button>
+              </div>
+            ) : (
+              <span className={styles.title}>Assistant</span>
+            )}
+          </div>
+
+          <div className={styles.headerActions}>
+            {activeMode === 'chat' && (
+              <>
+                <div className={styles.threadPicker} ref={threadsMenuRef}>
+                  <button
+                    type="button"
+                    className={styles.iconBtn}
+                    aria-label="Saved threads"
+                    aria-expanded={threadsOpen}
+                    title="Saved threads"
+                    onClick={() => setThreadsOpen(o => !o)}
+                  >
+                    <Icon name="clock" width={15} height={15} />
+                  </button>
+                  {threadsOpen && (
+                    <div className={styles.threadMenu} role="menu" aria-label="Saved threads">
+                      {threadsLoading && threads.length === 0 ? (
+                        <p className={styles.threadEmpty}>Loading…</p>
+                      ) : threads.length === 0 ? (
+                        <p className={styles.threadEmpty}>No saved threads yet.</p>
+                      ) : (
+                        <ul>
+                          {threads.map(item => (
+                            <li key={item.id}>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                data-active={item.id === chatId || undefined}
+                                onClick={() => {
+                                  setRecent(undefined);
+                                  setChatId(item.id);
+                                  setThreadsOpen(false);
+                                }}
+                              >
+                                <span className={styles.threadName}>{item.title}</span>
+                                <time dateTime={item.updatedAt}>{formatRelativeAge(item.updatedAt)}</time>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  className={styles.iconBtn}
+                  aria-label="New thread"
+                  title="New thread"
+                  onClick={() => {
+                    setRecent(undefined);
+                    startNewThread();
+                  }}
+                >
+                  <Icon name="plus" width={15} height={15} />
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              className={styles.iconBtn}
+              aria-label="Open full-screen Assistant"
+              title="Open full-screen Assistant"
+              onClick={openFullPage}
+            >
+              <Icon name="expand" width={14} height={14} />
+            </button>
+
+            <button
+              type="button"
+              className={styles.iconBtn}
+              aria-label="Close Assistant panel"
+              title="Close (Ctrl+I)"
+              onClick={close}
+            >
+              <Icon name="close" width={15} height={15} />
+            </button>
+          </div>
+        </header>
+
+        <div className={styles.paneBody}>
+          {pageBridge && (
+            <div className={styles.pageToolScroll} hidden={activeMode !== 'page'}>
+              {pageBridge.kind === 'script' ? (
+                <ScriptDraftAssistant
+                  readSource={pageBridge.readSource}
+                  version={pageBridge.version}
+                  disabled={pageBridge.disabled}
+                  apply={pageBridge.apply}
+                />
+              ) : (
+                <SettingsAssistant
+                  read={pageBridge.read}
+                  apply={pageBridge.apply}
+                  labels={pageBridge.labels}
+                  disabled={pageBridge.disabled}
+                />
+              )}
+            </div>
+          )}
+          <div className={styles.chatSlot} hidden={activeMode !== 'chat'}>
+            <AssistantChat
+              key={chatId ?? `dock-${prompt}-${promptVersion}`}
+              id={chatId}
+              initial={recent?.summary.id === chatId ? recent : undefined}
+              prompt={prompt}
+              focusOnOpen={false}
+              capabilities={capabilities}
+              compact
+              onSaved={handleSaved}
+            />
+          </div>
+        </div>
+      </aside>
+    </>
+  );
+}

@@ -7,16 +7,39 @@ import { BrowserTransportNotice } from '../../components/browser-transport-notic
 import { api, ApiError, mutate } from '../../lib/api';
 import { requestId } from '../../lib/request-id';
 import { AssistantRunReport } from './assistant-run-report';
-import { answerHref, providerIssueMessage, starterPrompts, uuid, type Conversation, type Message, type Sent, type Turn } from './assistant-data';
+import {
+  answerHref,
+  providerIssueMessage,
+  starterPrompts,
+  uuid,
+  type Capabilities,
+  type Conversation,
+  type Message,
+  type Sent,
+  type Turn,
+} from './assistant-data';
 import styles from './assistant.module.css';
 
 type Pending = { id: string; message: Message };
 const MAX_TURNS = 50;
 const MAX_LENGTH = 2000;
 
-export function AssistantChat({ id, initial, prompt, focusOnOpen, onSaved }: {
-  id: string | null; initial?: Conversation; prompt: string;
-  focusOnOpen: boolean; onSaved: (value: Conversation, first: boolean) => void;
+export function AssistantChat({
+  id,
+  initial,
+  prompt,
+  focusOnOpen,
+  capabilities,
+  compact = false,
+  onSaved,
+}: {
+  id: string | null;
+  initial?: Conversation;
+  prompt: string;
+  focusOnOpen: boolean;
+  capabilities?: Capabilities;
+  compact?: boolean;
+  onSaved: (value: Conversation, first: boolean) => void;
 }) {
   const [conversation, setConversation] = useState(initial);
   const [loading, setLoading] = useState(Boolean(id && !initial));
@@ -68,6 +91,7 @@ export function AssistantChat({ id, initial, prompt, focusOnOpen, onSaved }: {
   const full = turns.length >= MAX_TURNS;
   const welcome = !loading && !loadError && turns.length === 0 && !busy;
   const blocked = loading || Boolean(loadError) || full;
+
   useEffect(() => {
     const viewport = log.current;
     const latest = exchanges.current?.lastElementChild;
@@ -80,8 +104,10 @@ export function AssistantChat({ id, initial, prompt, focusOnOpen, onSaved }: {
     if (sending.current || blocked || sendError?.conflict || !text.trim()) return;
     const messageText = text.trim();
     const reportId = report?.requestId ?? null;
-    const request = pending?.message.text === messageText && pending.message.recordId === reportId ? pending : { id: id ?? pending?.id ?? requestId(),
-      message: { requestId: requestId(), expectedTurns: turns.length, text: messageText, task: reportId ? 'REPORT' : 'ASK', recordId: reportId } } satisfies Pending;
+    const request = pending?.message.text === messageText && pending.message.recordId === reportId ? pending : {
+      id: id ?? pending?.id ?? requestId(),
+      message: { requestId: requestId(), expectedTurns: turns.length, text: messageText, task: reportId ? 'REPORT' : 'ASK', recordId: reportId },
+    } satisfies Pending;
     sending.current = true;
     scrollToLatest.current = true;
     setPending(request);
@@ -98,8 +124,12 @@ export function AssistantChat({ id, initial, prompt, focusOnOpen, onSaved }: {
       onSaved(next, id === null);
       if (id && saved.summary.turnCount !== next.turns.length) setReload(value => value + 1);
     } catch (reason) {
-      if (active.current) setSendError({ message: reason instanceof Error ? reason.message : 'Could not send the message.',
-        conflict: Boolean(id && reason instanceof ApiError && reason.status === 409) });
+      if (active.current) {
+        setSendError({
+          message: reason instanceof Error ? reason.message : 'Could not send the message.',
+          conflict: Boolean(id && reason instanceof ApiError && reason.status === 409),
+        });
+      }
     } finally {
       sending.current = false;
       if (active.current) setBusy(false);
@@ -112,113 +142,235 @@ export function AssistantChat({ id, initial, prompt, focusOnOpen, onSaved }: {
     setReload(value => value + 1);
   }
 
-  return <section ref={chat} tabIndex={-1} className={styles.chat} data-welcome={welcome} aria-label="Assistant chat">
-    {loading || loadError ? <div className={styles.chatState}>
-      {loading ? <p role="status">Loading conversation…</p> : <>
-        <h1>Cannot open conversation</h1><p role="alert" className={styles.error}>{loadError}</p>
-        {id && uuid.test(id) && <button type="button" onClick={reloadChat}>Retry conversation</button>}
-        <Link href="/assistant/">Start a new chat</Link>
-      </>}
-    </div> : <>
-      {welcome ? <div className={styles.welcome}>
-        <h1>Ask Loadpilot</h1>
-        <p>Ask about k6 scripts, experiment settings, or saved runs.</p>
-      </div> : <div ref={log} className={styles.scroll}>
-        <div className={styles.transcript}>
-          <h1 title={conversation?.summary.title}>{conversation?.summary.title ?? 'New chat'}</h1>
-          <div ref={exchanges} className={styles.turns} role="log" aria-label="Conversation messages">
-            {turns.map(turn => <Exchange key={turn.requestId} turn={turn} disabled={busy || full}
-              onAsk={() => { setReportSelection(turn.requestId); textarea.current?.focus({ preventScroll: true }); }}
-              onRetry={() => {
-                setText(turn.text);
-                setReportSelection(turn.task === 'REPORT' ? turn.recordId : null);
-                textarea.current?.focus({ preventScroll: true });
-              }} />)}
-            {busy && pending && <div className={styles.exchange}>
-              <Question text={pending.message.text} />
-              <p className={styles.thinking} role="status"><Icon name="message" width={18} height={18} />
-                Assistant is thinking<span aria-hidden="true" className={styles.thinkingDots}><i /><i /><i /></span>
-              </p>
-            </div>}
+  const composerId = compact ? 'assistant-dock-message' : 'assistant-message';
+  const hintId = compact ? 'assistant-dock-message-hint' : 'assistant-message-hint';
+
+  const composerBlock = full ? (
+    <p className={styles.limitNotice} role="status">
+      This thread reached 50 turns. Start a new thread to continue.
+    </p>
+  ) : (
+    <form onSubmit={event => { event.preventDefault(); void send(); }} aria-label="Write a message">
+      {sendError && (
+        <div className={styles.sendError}>
+          <p className={styles.error} role="alert">{sendError.message}</p>
+          {sendError.conflict && <button type="button" onClick={reloadChat}>Reload</button>}
+        </div>
+      )}
+      <div className={styles.composer}>
+        <label className={styles.screenReader} htmlFor={composerId}>Message</label>
+        <textarea
+          id={composerId}
+          ref={textarea}
+          value={busy ? '' : text}
+          onChange={event => setText(event.target.value)}
+          maxLength={MAX_LENGTH}
+          rows={2}
+          readOnly={busy}
+          placeholder="Ask about k6 scripts, SLO bounds, or run results…"
+          aria-describedby={hintId}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              void send();
+            }
+          }}
+        />
+        <div className={styles.composerBar}>
+          {report ? (
+            <div className={styles.reportContext}>
+              <a href={`#analysis-${report.requestId}`} aria-label="View attached report">
+                {report.reply.analysis?.comparison ? 'Comparison attached' : 'Run report attached'}
+              </a>
+              <button
+                type="button"
+                aria-label="Remove report context"
+                disabled={busy}
+                onClick={() => {
+                  setReportSelection(null);
+                  textarea.current?.focus({ preventScroll: true });
+                }}
+              >
+                ×
+              </button>
+            </div>
+          ) : (
+            <span />
+          )}
+          <div className={styles.composerActions}>
+            {text.length >= MAX_LENGTH * 0.9 && (
+              <span className={styles.charCount}>{text.length}/{MAX_LENGTH}</span>
+            )}
+            <button
+              type="submit"
+              className={styles.send}
+              aria-label="Send message"
+              disabled={busy || !text.trim() || sendError?.conflict}
+            >
+              <Icon name="send" width={14} height={14} />
+              <span>Send</span>
+            </button>
           </div>
         </div>
-      </div>}
-      <div className={styles.composerArea}>
-        {full ? <p role="status">This conversation has reached 50 turns. Start a new chat to continue.</p> :
-          <form onSubmit={event => { event.preventDefault(); void send(); }} aria-label="Write a message">
-            {sendError && <div className={styles.sendError}>
-              <p className={styles.error} role="alert">{sendError.message}</p>
-              {sendError.conflict && <button type="button" onClick={reloadChat}>Reload chat</button>}
-            </div>}
-            <div className={styles.composer}>
-              <label className={styles.screenReader} htmlFor="assistant-message">Message</label>
-              <textarea id="assistant-message" ref={textarea} value={busy ? '' : text} onChange={event => setText(event.target.value)} maxLength={MAX_LENGTH}
-                rows={2} readOnly={busy} placeholder="Message Loadpilot…" aria-describedby="assistant-message-hint"
-                onKeyDown={event => {
-                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                    event.preventDefault(); void send();
-                  }
-                }} />
-              <div className={styles.composerFooter}>
-                {report && <div className={styles.reportContext}>
-                  <a href={`#analysis-${report.requestId}`} aria-label="View attached report">{report.reply.analysis?.comparison ? 'Run comparison' : 'Saved run report'}</a>
-                  <button type="button" aria-label="Remove report context" disabled={busy} onClick={() => {
-                    setReportSelection(null); textarea.current?.focus({ preventScroll: true });
-                  }}>Remove</button>
-                </div>}
-                {text.length >= MAX_LENGTH * 0.9 && <span>{text.length}/{MAX_LENGTH}</span>}
-                <button type="submit" className={styles.send} aria-label="Send message" disabled={busy || !text.trim() || sendError?.conflict}>
-                  Send<Icon name="send" width={17} height={17} />
-                </button>
+      </div>
+      <p id={hintId} className={styles.hint}>
+        Advisory only · Keep secrets out of chat.
+      </p>
+      <BrowserTransportNotice className={styles.transport} />
+    </form>
+  );
+
+  return (
+    <section
+      ref={chat}
+      tabIndex={-1}
+      className={compact ? `${styles.chat} ${styles.chatCompact}` : styles.chat}
+      data-welcome={welcome}
+      aria-label="Assistant chat"
+    >
+      {loading || loadError ? (
+        <div className={styles.chatState}>
+          {loading ? (
+            <p className={styles.loadingText} role="status">Loading conversation…</p>
+          ) : (
+            <div className={styles.errorState}>
+              <h1>Cannot open conversation</h1>
+              <p role="alert" className={styles.error}>{loadError}</p>
+              <div className={styles.errorActions}>
+                {id && uuid.test(id) && <button type="button" onClick={reloadChat}>Retry</button>}
+                <Link href="/assistant/">New thread</Link>
               </div>
             </div>
-            <p id="assistant-message-hint" className={styles.hint}>
-              Chats are saved. Gemini may receive your message and recent AI exchanges.{report && ' The attached report shares saved HTTP observations and findings.'} Keep sensitive data out of chat.
-            </p>
-            <BrowserTransportNotice className={styles.transport} />
-          </form>}
-      </div>
-      {welcome && <div className={styles.starters} role="group" aria-label="Example questions">
-        {starterPrompts.map(example => <button type="button" key={example} onClick={() => {
-          if (!text || text === prompt || starterPrompts.includes(text)) setText(example);
-          textarea.current?.focus();
-        }}>
-          <span>{example}</span><Icon name="arrow" width={16} height={16} />
-        </button>)}
-      </div>}
-    </>}
-  </section>;
+          )}
+        </div>
+      ) : welcome ? (
+        <div className={styles.welcomeWrap}>
+          <div className={styles.welcome}>
+            <div className={styles.welcomeHead}>
+              {compact ? <h2>Assistant</h2> : <h1>Assistant</h1>}
+              {capabilities?.enabled === false && (
+                <p className={styles.offlineNotice}>Provider offline — check AI settings or retry later.</p>
+              )}
+            </div>
+
+            <div className={styles.welcomeComposer}>
+              {composerBlock}
+            </div>
+
+            <div className={styles.promptRow} role="group" aria-label="Example questions">
+              {starterPrompts.map(item => (
+                <button
+                  type="button"
+                  key={item}
+                  className={styles.promptChip}
+                  onClick={() => {
+                    if (!text || text === prompt || starterPrompts.includes(text)) setText(item);
+                    textarea.current?.focus();
+                  }}
+                >
+                  {item}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div ref={log} className={styles.scroll}>
+            <div className={styles.transcript}>
+              <header className={styles.transcriptHeader}>
+                {compact
+                  ? <h2 title={conversation?.summary.title}>{conversation?.summary.title ?? 'New thread'}</h2>
+                  : <h1 title={conversation?.summary.title}>{conversation?.summary.title ?? 'New thread'}</h1>}
+                <span className={styles.transcriptMeta}>
+                  {`${turns.length} ${turns.length === 1 ? 'turn' : 'turns'}`}
+                </span>
+              </header>
+
+              <div ref={exchanges} className={styles.turns} role="log" aria-label="Conversation messages">
+                {turns.map(turn => (
+                  <Exchange
+                    key={turn.requestId}
+                    turn={turn}
+                    disabled={busy || full}
+                    onAsk={() => { setReportSelection(turn.requestId); textarea.current?.focus({ preventScroll: true }); }}
+                    onRetry={() => {
+                      setText(turn.text);
+                      setReportSelection(turn.task === 'REPORT' ? turn.recordId : null);
+                      textarea.current?.focus({ preventScroll: true });
+                    }}
+                  />
+                ))}
+                {busy && pending && (
+                  <div className={styles.exchange}>
+                    <Question text={pending.message.text} />
+                    <p className={styles.thinking} role="status">Thinking…</p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className={styles.composerDock}>
+            <div className={styles.composerInner}>
+              {composerBlock}
+            </div>
+          </div>
+        </>
+      )}
+    </section>
+  );
 }
 
 function Question({ text }: { text: string }) {
-  return <div className={styles.question}><span className={styles.screenReader}>You</span><p>{text}</p></div>;
+  return (
+    <div className={styles.question}>
+      <span className={styles.screenReader}>You</span>
+      <p>{text}</p>
+    </div>
+  );
 }
 
 function Exchange({ turn, onAsk, onRetry, disabled }: { turn: Turn; onAsk: () => void; onRetry: () => void; disabled: boolean }) {
-  return <div className={styles.exchange}>
-    <Question text={turn.text} />
-    <article className={styles.answer} aria-label="Assistant reply">
-      <span className={styles.answerTitle}><Icon name="message" width={18} height={18} />Loadpilot</span>
-      {turn.reply.suggestion ? <>
-        <p className={styles.copy}>{turn.reply.suggestion}</p>
-        <details className={styles.guidance}>
-          <summary>Loadpilot guidance</summary><p className={styles.copy}>{turn.reply.text}</p>
-        </details>
-      </> : <p className={styles.copy}>{turn.reply.text}</p>}
-      {turn.reply.analysis && <AssistantRunReport id={turn.requestId} report={turn.reply.analysis}
-        onAsk={onAsk} disabled={disabled} />}
-      {turn.reply.providerUnavailable && !turn.reply.analysis && <div className={styles.replyActions}>
-        <p className={styles.waiting}>{providerIssueMessage(turn.reply.providerIssue)}</p>
-        <button type="button" disabled={disabled} onClick={onRetry}>Edit and retry</button>
-      </div>}
-      {turn.reply.links.length > 0 && <ul className={styles.links} aria-label="Related pages">
-        {turn.reply.links.map(link => {
-          const href = answerHref(link);
-          const label = turn.reply.analysis?.status === 'PROVIDER_UNAVAILABLE' && link.destination === 'RUN_EVIDENCE' && link.recordId === turn.recordId
-            ? 'Return to run evidence to retry' : link.label;
-          return href && <li key={href}><Link href={href}>{label}<Icon name="arrow" width={15} height={15} /></Link></li>;
-        })}
-      </ul>}
-    </article>
-  </div>;
+  return (
+    <div className={styles.exchange}>
+      <Question text={turn.text} />
+      <article className={styles.answer} aria-label="Assistant reply">
+        {turn.reply.suggestion ? (
+          <>
+            <p className={styles.copy}>{turn.reply.suggestion}</p>
+            <details className={styles.guidance}>
+              <summary>Details</summary>
+              <p className={styles.copy}>{turn.reply.text}</p>
+            </details>
+          </>
+        ) : (
+          <p className={styles.copy}>{turn.reply.text}</p>
+        )}
+        {turn.reply.analysis && (
+          <AssistantRunReport id={turn.requestId} report={turn.reply.analysis} onAsk={onAsk} disabled={disabled} />
+        )}
+        {turn.reply.providerUnavailable && !turn.reply.analysis && (
+          <div className={styles.replyActions}>
+            <p className={styles.waiting}>{providerIssueMessage(turn.reply.providerIssue)}</p>
+            <button type="button" disabled={disabled} onClick={onRetry}>Retry</button>
+          </div>
+        )}
+        {turn.reply.links.length > 0 && (
+          <ul className={styles.links} aria-label="Related pages">
+            {turn.reply.links.map(link => {
+              const href = answerHref(link);
+              const label = turn.reply.analysis?.status === 'PROVIDER_UNAVAILABLE' && link.destination === 'RUN_EVIDENCE' && link.recordId === turn.recordId
+                ? 'Return to run evidence to retry' : link.label;
+              return href && (
+                <li key={href}>
+                  <Link href={href}>{label}<Icon name="arrow" width={12} height={12} /></Link>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </article>
+    </div>
+  );
 }

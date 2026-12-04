@@ -1,18 +1,40 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
-import { Button, Notice, TextField } from '../../components/form-controls';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Button, Notice } from '../../components/form-controls';
 import { api, mutate } from '../../lib/api';
+import { formatRelativeTime } from '../../lib/format';
 import styles from './scenarios.module.css';
 import CodeEditor from './code-editor';
-import { ScriptDraftAssistant } from './script-draft-assistant';
+import { useAssistantDock, useAssistantPageBridge } from '../../components/assistant-dock';
 import { Icon } from '../../components/icon';
-import { PageHeading, RecordMetadata } from '../../components/console-ui';
+import { PageHeading, StatusBadge } from '../../components/console-ui';
+import controls from '../../components/form-controls.module.css';
 
 type Version = { scenarioId: string; name: string; version: number; source: string; sha256: string; createdBy: string; createdAt: string; approved: boolean };
 type ScriptReview = { id: string; version: number; sha256: string; syntaxValid: boolean; policyAccepted: boolean; policyVersion: string; parserVersion: string; runtimeCheckRequired: boolean; findings: { code: string; message: string; line: number; column: number }[] };
 
+const starterTemplates = [
+  {
+    id: 'health-check',
+    label: 'GET health check',
+    source: `import http from 'k6/http';\nimport { check, sleep } from 'k6';\n\nexport default function () {\n  const res = http.get(__ENV.TARGET_URL + '/health');\n  check(res, { 'status 200': (r) => r.status === 200 });\n  sleep(0.2);\n}\n`,
+  },
+  {
+    id: 'browse-api',
+    label: 'API browse flow',
+    source: `import http from 'k6/http';\nimport { check, sleep } from 'k6';\n\nexport default function () {\n  const res = http.get(__ENV.TARGET_URL + '/products');\n  check(res, { 'status is 200': (r) => r.status === 200 });\n  sleep(0.5);\n}\n`,
+  },
+];
+
 export function ScenarioEditor() {
+  const searchParams = useSearchParams();
+  const routeId = searchParams.get('id');
+  const requestedVersion = searchParams.get('version');
+  const openAiOnMount = searchParams.get('ai') === '1';
+
   const [name, setName] = useState('');
   const [source, setSource] = useState('');
   const [current, setCurrent] = useState<Version>();
@@ -20,113 +42,393 @@ export function ScenarioEditor() {
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [saved, setSaved] = useState(false);
   const [review, setReview] = useState<ScriptReview>();
   const [acknowledged, setAcknowledged] = useState(false);
+  const [drawer, setDrawer] = useState<'none' | 'info'>('none');
+  const [trayDismissed, setTrayDismissed] = useState(false);
+  const dock = useAssistantDock();
+
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
+
   const sourceBytes = new TextEncoder().encode(source).length;
+  const tooLarge = sourceBytes > 65536;
+
   function accept(value: Version, latestVersion: number) {
     setReview(undefined);
     setAcknowledged(false);
-    setCurrent(value); setLatest(latestVersion); setName(value.name); setSource(value.source); setDirty(false);
+    setCurrent(value);
+    setLatest(latestVersion);
+    setName(value.name);
+    setSource(value.source);
+    setDirty(false);
+    setTrayDismissed(false);
   }
+
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const id = params.get('id');
-    const requestedVersion = params.get('version');
-    if (!id) return;
+    if (openAiOnMount) {
+      setDrawer('none');
+      dock.openPageAction();
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openAiOnMount]);
+
+  useEffect(() => {
+    if (!routeId) {
+      setCurrent(undefined);
+      setLatest(undefined);
+      setName('');
+      setSource('');
+      setDirty(false);
+      setReview(undefined);
+      setAcknowledged(false);
+      setError('');
+      return;
+    }
     let active = true;
+    const controller = new AbortController();
     setBusy(true);
-    void api<Version>(`/api/scenarios/${encodeURIComponent(id)}`)
+    setError('');
+    void api<Version>(`/api/scenarios/${encodeURIComponent(routeId)}`, { signal: controller.signal })
       .then(async newest => {
-        const value = requestedVersion ? await api<Version>(`/api/scenarios/${encodeURIComponent(id)}/versions/${encodeURIComponent(requestedVersion)}`) : newest;
+        const value = requestedVersion
+          ? await api<Version>(`/api/scenarios/${encodeURIComponent(routeId)}/versions/${encodeURIComponent(requestedVersion)}`, { signal: controller.signal })
+          : newest;
         if (active) accept(value, newest.version);
-      }).catch(reason => { if (active) setError(reason.message); })
+      }).catch(reason => { if (active && !controller.signal.aborted) setError(reason.message); })
       .finally(() => { if (active) setBusy(false); });
-    return () => { active = false; };
-  }, []);
-  async function open(id: string, version?: number) {
-    if (dirty && !window.confirm('Discard unsaved script edits and open this saved version?')) return;
-    setBusy(true); setError(''); setSaved(false);
+    return () => { active = false; controller.abort(); };
+  }, [routeId, requestedVersion]);
+
+  async function reloadLatest(id: string) {
+    if (dirty && !window.confirm('Discard unsaved script edits and reload the latest saved script?')) return;
+    setBusy(true); setError('');
     try {
-      const newest = await api<Version>(`/api/scenarios/${id}`);
-      const value = version ? await api<Version>(`/api/scenarios/${id}/versions/${version}`) : newest;
-      accept(value, newest.version);
-      window.history.replaceState(null, '', `/scenarios/editor/?id=${id}&version=${value.version}`);
+      const newest = await api<Version>(`/api/scenarios/${encodeURIComponent(id)}`);
+      accept(newest, newest.version);
+      window.history.replaceState(null, '', `/scenarios/editor/?id=${encodeURIComponent(id)}`);
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Cannot open scenario.'); }
     finally { setBusy(false); }
   }
+
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (sourceBytes > 65536) { setError('Script source exceeds the 64 KiB UTF-8 limit.'); return; }
-    setBusy(true); setError(''); setSaved(false);
+    if (tooLarge) { setError('Script source exceeds the 64 KiB UTF-8 limit.'); setTrayDismissed(false); return; }
+    setBusy(true); setError('');
     try {
       const value = await mutate<Version>(current ? `/api/scenarios/${current.scenarioId}/versions` : '/api/scenarios', 'POST',
-        { name, source, expectedVersion: current ? latest : undefined });
-      accept(value, value.version); setSaved(true);
-      window.history.replaceState(null, '', `/scenarios/editor/?id=${value.scenarioId}&version=${value.version}`);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Cannot save scenario.'); }
+        { name: name.trim(), source, expectedVersion: current ? latest : undefined });
+      accept(value, value.version);
+      window.history.replaceState(null, '', `/scenarios/editor/?id=${encodeURIComponent(value.scenarioId)}`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Cannot save scenario.'); setTrayDismissed(false); }
     finally { setBusy(false); }
   }
+
   async function checkScript() {
     if (!current || dirty) return;
-    setBusy(true); setError(''); setReview(undefined); setAcknowledged(false); setSaved(false);
-    try { setReview(await mutate<ScriptReview>(`/api/scenarios/${current.scenarioId}/versions/${current.version}/validation`, 'POST', { sha256: current.sha256 })); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : 'Cannot check script.'); }
-    finally { setBusy(false); }
+    setBusy(true); setError(''); setReview(undefined); setAcknowledged(false); setTrayDismissed(false);
+    try {
+      setReview(await mutate<ScriptReview>(`/api/scenarios/${current.scenarioId}/versions/${current.version}/validation`, 'POST', { sha256: current.sha256 }));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Cannot check script.');
+    } finally { setBusy(false); }
   }
+
   async function approve() {
     if (!current || !review || dirty || !acknowledged) return;
     setBusy(true); setError('');
     try {
       await mutate(`/api/scenarios/${current.scenarioId}/versions/${current.version}/approval`, 'POST', { validationId: review.id, sha256: current.sha256, acknowledged });
-      setCurrent({ ...current, approved: true }); setAcknowledged(false);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Cannot approve this version.'); }
-    finally { setBusy(false); }
+      setCurrent({ ...current, approved: true });
+      setAcknowledged(false);
+      setTrayDismissed(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Cannot approve this script.');
+      setTrayDismissed(false);
+    } finally { setBusy(false); }
   }
-  function edit() { setDirty(true); setSaved(false); setReview(undefined); setAcknowledged(false); }
-  function editSource(next: string) { setSource(next); edit(); }
+
+  const edit = useCallback(() => {
+    setDirty(true); setReview(undefined); setAcknowledged(false);
+  }, []);
+  const editSource = useCallback((next: string) => {
+    setSource(next);
+    edit();
+  }, [edit]);
+
+  const scriptBridge = useMemo(() => ({
+    kind: 'script' as const,
+    title: 'Draft script',
+    readSource: () => sourceRef.current,
+    version: `${current?.scenarioId ?? 'new'}:${current?.version ?? 0}`,
+    disabled: busy,
+    apply: editSource,
+  }), [current?.scenarioId, current?.version, busy, editSource]);
+  useAssistantPageBridge(scriptBridge);
+
+  const isSavedClean = Boolean(current && !dirty);
+  const checkPassed = Boolean(review?.syntaxValid && review?.policyAccepted);
+  const isApproved = Boolean(current?.approved && !dirty);
+
+  const badgeTone = dirty ? 'warning' : isApproved ? 'success' : current ? 'warning' : 'neutral';
+  const badgeLabel = dirty ? 'Unsaved changes' : isApproved ? 'Approved' : current ? 'Unapproved' : 'New';
+
+  const showOutputTray = !trayDismissed && (Boolean(error) || tooLarge || (Boolean(review) && !(checkPassed && current?.approved)));
+  const safeFileName = `${(name.trim() || 'untitled').replace(/\s+/g, '-').replace(/\.js$/i, '')}.js`;
+
   return <>
-    <PageHeading title="Script editor" back={{ href: '/scenarios/', label: 'Back to scripts' }} actions={current && <RecordMetadata name={current.name}>
-      Version {current.version} · Saved by {current.createdBy} · <time dateTime={current.createdAt}>{new Date(current.createdAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC</time>
-    </RecordMetadata>} />
-    <form className={styles.layout} data-script-editor onSubmit={save} aria-busy={busy}>
-      <section className={styles.panel} aria-labelledby="script-settings-title" tabIndex={0}>
-        <h2 id="script-settings-title">Script settings</h2>
-        <TextField id="scenario-name" label="Script name" value={name} required maxLength={120} disabled={busy} readOnly={!!current} onChange={event => { setName(event.target.value); edit(); }} />
-        <p className={styles.status} role="status" data-approved={current?.approved && !dirty}>{dirty ? 'Unsaved changes' : current?.approved ? 'Approved' : saved ? 'Version saved · Check before approval' : current ? 'Unapproved' : 'New script'}</p>
-        <div className={styles.actions}>
-          <Button className={styles.compactButton} type="submit" busy={busy} disabled={!dirty || !name.trim() || !source.trim() || sourceBytes > 65536}>Save {current ? 'new version' : 'scenario'}</Button>
-          <Button className={styles.compactButton} variant="secondary" disabled={busy || dirty || !current} onClick={() => void checkScript()}>Check saved script</Button>
+    <PageHeading
+      title={current ? current.name : 'New script'}
+      breadcrumbs={[
+        { label: 'Scripts', href: '/scenarios/' },
+        { label: current ? current.name : 'New script' },
+      ]}
+      actions={
+        <>
+          <StatusBadge tone={badgeTone}>{badgeLabel}</StatusBadge>
+          {isApproved && (
+            <Link className={`${controls.button} ${controls.secondary}`} href="/experiments/new/">
+              Use in experiment <Icon name="arrow" width={14} height={14} />
+            </Link>
+          )}
+        </>
+      }
+    />
+
+    <form className={styles.workbench} data-script-editor onSubmit={save} aria-busy={busy}>
+      <div className={styles.ideActionBar}>
+        <div className={styles.ideIdentity}>
+          {current ? (
+            current.createdAt && (
+              <time
+                className={styles.countNote}
+                dateTime={current.createdAt}
+                title={`Last edited ${new Date(current.createdAt).toLocaleString()}`}
+              >
+                Edited {formatRelativeTime(current.createdAt, '')}
+              </time>
+            )
+          ) : (
+            <div className={styles.nameFieldWrap}>
+              <label className={styles.srOnly} htmlFor="scenario-name">Script name</label>
+              <input
+                id="scenario-name"
+                className={styles.nameInput}
+                type="text"
+                value={name}
+                required
+                maxLength={120}
+                disabled={busy}
+                placeholder="Script name (e.g. catalog-smoke)"
+                onChange={event => { setName(event.target.value); edit(); }}
+              />
+            </div>
+          )}
         </div>
-        {sourceBytes > 65536 && <Notice title="Script too large" tone="error">Reduce the source to 65,536 UTF-8 bytes before saving.</Notice>}
-        {error && <Notice title="Script action failed" tone="error">{error}</Notice>}
-        {review && <section className={styles.review} aria-label="Script check results">
-          <Notice title={review.syntaxValid && review.policyAccepted ? 'Static checks passed' : 'Script checks need attention'} tone={review.syntaxValid && review.policyAccepted ? 'info' : 'error'}>
-            {review.syntaxValid && review.policyAccepted ? 'k6 runtime checks are still required.' : 'Review the findings and save a corrected version.'}
-          </Notice>
-          {review.findings.length > 0 && <ul>{review.findings.map((finding, index) => <li key={index}>Line {finding.line}, column {finding.column}: {finding.message}</li>)}</ul>}
-          {review.syntaxValid && review.policyAccepted && !current?.approved && <>
-            <label className={styles.acknowledgment}><input type="checkbox" checked={acknowledged} disabled={busy || dirty} onChange={event => setAcknowledged(event.target.checked)} /> I reviewed the exact source of saved version {review.version}.</label>
-            <Button className={styles.compactButton} disabled={busy || dirty || !acknowledged} onClick={() => void approve()}><Icon name="lock" width={13} height={13} />Approve version</Button>
-          </>}
-        </section>}
-        <ScriptDraftAssistant source={source} version={`${current?.scenarioId ?? 'new'}:${current?.version ?? 0}`}
-          disabled={busy} apply={editSource} />
-        {current && <details className={styles.version}>
-          <summary>Version details</summary>
-          <dl>
-            <dt>SHA-256</dt><dd><code>{current.sha256}</code></dd>
-            {review && <><dt>Static check versions</dt><dd>{review.policyVersion} · {review.parserVersion}</dd></>}
-          </dl>
-          {current.approved && <p className={styles.status}>k6 runtime checks are still required.</p>}
-          <div className={styles.actions}>
-            <Button className={styles.compactButton} disabled={busy || current.version <= 1} variant="secondary" onClick={() => void open(current.scenarioId, current.version - 1)}>Older version</Button>
-            <Button className={styles.compactButton} disabled={busy || current.version >= (latest ?? current.version)} variant="secondary" onClick={() => void open(current.scenarioId, current.version + 1)}>Newer version</Button>
-            <Button className={styles.compactButton} disabled={busy} variant="secondary" onClick={() => void open(current.scenarioId)}>Reload latest</Button>
-          </div>
-        </details>}
-      </section>
-      <CodeEditor value={source} disabled={busy} sourceSize={`${sourceBytes.toLocaleString()} / 65,536 UTF-8 bytes`} onChange={editSource} />
+
+        <div className={styles.ideActions}>
+          <Button
+            className={styles.compactButton}
+            type="submit"
+            variant={dirty || !current ? 'primary' : 'secondary'}
+            busy={busy}
+            disabled={!dirty || !name.trim() || !source.trim() || tooLarge}
+          >
+            {current ? 'Save' : 'Save script'}
+          </Button>
+
+          <Button
+            className={styles.compactButton}
+            variant={isSavedClean && !isApproved && !checkPassed ? 'primary' : 'secondary'}
+            disabled={busy || dirty || !current}
+            onClick={() => void checkScript()}
+          >
+            Check{isSavedClean && !isApproved ? ' & approve' : ''}
+          </Button>
+
+          <span className={styles.ideDivider} aria-hidden="true" />
+
+          <button
+            type="button"
+            className={styles.drawerToggle}
+            aria-pressed={dock.visible && dock.mode === 'page'}
+            onClick={() => {
+              if (dock.visible && dock.mode === 'page') {
+                dock.close();
+              } else {
+                setDrawer('none');
+                dock.openPageAction();
+              }
+            }}
+          >
+            <Icon name="sparkles" width={14} height={14} />Draft with AI
+          </button>
+
+          {current && (
+            <button
+              type="button"
+              className={styles.drawerToggle}
+              aria-pressed={drawer === 'info'}
+              onClick={() => {
+                const next = drawer === 'info' ? 'none' : 'info';
+                if (next === 'info' && dock.visible) dock.close();
+                setDrawer(next);
+              }}
+            >
+              <Icon name="fileText" width={14} height={14} />Info
+            </button>
+          )}
+        </div>
+      </div>
+
+      {!current && !source.trim() && (
+        <div className={styles.templateStrip} role="region" aria-label="Starter templates">
+          <span>Start from a template:</span>
+          {starterTemplates.map(template => (
+            <button
+              key={template.id}
+              type="button"
+              className={styles.templateChip}
+              disabled={busy}
+              onClick={() => {
+                if (!name.trim()) setName(template.id);
+                editSource(template.source);
+              }}
+            >
+              <Icon name="scenarios" width={13} height={13} />
+              {template.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className={styles.ideBody}>
+        <div className={styles.editorColumn}>
+          <CodeEditor
+            value={source}
+            disabled={busy}
+            fileName={safeFileName}
+            dirty={dirty}
+            sourceSize={`${sourceBytes.toLocaleString()} / 65,536 B`}
+            onChange={editSource}
+            tray={showOutputTray ? (
+              <section className={styles.outputTray} aria-label="Script checks and output">
+                <div className={styles.outputHead}>
+                  <span className={styles.outputTitle}>
+                    <Icon name={checkPassed && !error && !tooLarge ? 'checkCircle' : 'terminal'} width={14} height={14} />
+                    <span>{review ? (checkPassed ? 'Static checks passed' : `Check findings (${review.findings.length})`) : 'Output'}</span>
+                  </span>
+                  <button
+                    type="button"
+                    className={styles.closeTray}
+                    aria-label="Hide output panel"
+                    onClick={() => setTrayDismissed(true)}
+                  >
+                    ×
+                  </button>
+                </div>
+
+                <div className={styles.outputBody}>
+                  {tooLarge && (
+                    <Notice title="Script too large" tone="error">
+                      Reduce source to 65,536 UTF-8 bytes before saving.
+                    </Notice>
+                  )}
+
+                  {error && <Notice title="Action failed" tone="error">{error}</Notice>}
+
+                  {review && !checkPassed && review.findings.length > 0 && (
+                    <ul className={styles.findingsList}>
+                      {review.findings.map((finding, index) => (
+                        <li key={index}>
+                          <span className={styles.findingLoc}>Ln {finding.line}, Col {finding.column}</span>
+                          <span>{finding.message}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {review && checkPassed && !current?.approved && (
+                    <div className={styles.approvalBar}>
+                      <label className={styles.acknowledgment}>
+                        <input
+                          type="checkbox"
+                          checked={acknowledged}
+                          disabled={busy || dirty}
+                          onChange={event => setAcknowledged(event.target.checked)}
+                        />
+                        <span>I reviewed this exact script source. (k6 runtime checks still apply at run start.)</span>
+                      </label>
+                      <Button
+                        className={styles.compactButton}
+                        disabled={busy || dirty || !acknowledged}
+                        onClick={() => void approve()}
+                      >
+                        <Icon name="lock" width={13} height={13} />Approve script
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </section>
+            ) : undefined}
+          />
+        </div>
+
+        {drawer === 'info' && current && (
+          <aside className={styles.sideDrawer} aria-label="Script details">
+            <div className={styles.drawerHead}>
+              <h2>
+                <Icon name="fileText" width={15} height={15} />
+                Script details
+              </h2>
+              <button
+                type="button"
+                className={styles.closeTray}
+                aria-label="Close panel"
+                onClick={() => setDrawer('none')}
+              >
+                ×
+              </button>
+            </div>
+            <div className={styles.drawerBody}>
+              <dl className={styles.infoGrid}>
+                <div>
+                  <dt>Approval</dt>
+                  <dd>{current.approved ? 'Approved (runtime checks apply at start)' : 'Unapproved'}</dd>
+                </div>
+                <div>
+                  <dt>Saved by</dt>
+                  <dd>{current.createdBy}</dd>
+                </div>
+                <div>
+                  <dt>Last edited</dt>
+                  <dd><time dateTime={current.createdAt}>{new Date(current.createdAt).toLocaleString()}</time></dd>
+                </div>
+                <div>
+                  <dt>SHA-256</dt>
+                  <dd><code>{current.sha256}</code></dd>
+                </div>
+                {review && (
+                  <div>
+                    <dt>Check versions</dt>
+                    <dd>{review.policyVersion} · {review.parserVersion}</dd>
+                  </div>
+                )}
+              </dl>
+              <div className={styles.actions}>
+                <Button
+                  className={styles.compactButton}
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => void reloadLatest(current.scenarioId)}
+                >
+                  <Icon name="refresh" width={13} height={13} />Reload latest
+                </Button>
+              </div>
+            </div>
+          </aside>
+        )}
+      </div>
     </form>
   </>;
 }

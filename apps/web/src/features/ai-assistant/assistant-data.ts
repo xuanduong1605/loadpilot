@@ -1,10 +1,28 @@
 type Task = 'ASK' | 'SCRIPT' | 'STATUS' | 'START' | 'RESULT' | 'EDIT' | 'REPORT';
 
-export const starterPrompts = [
+export const starterPrompts: string[] = [
   'How do I approve a script?',
   'Show me an example k6 response check.',
   'What do my latest run results show?',
 ];
+
+export type Capabilities = {
+  enabled?: boolean;
+  model?: string;
+  provider?: string;
+};
+
+export function formatRelativeAge(iso: string): string {
+  const ms = Date.now() - Date.parse(iso);
+  if (!Number.isFinite(ms) || ms < 60_000) return 'now';
+  const mins = Math.floor(ms / 60_000);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d`;
+  return `${Math.floor(days / 30)}mo`;
+}
 
 const linkedPrompts: Partial<Record<Task, string>> = {
   SCRIPT: 'Help me revise a k6 scenario.',
@@ -23,11 +41,11 @@ type ProviderIssue = 'BUSY' | 'TIMEOUT' | 'REQUEST_REJECTED' | 'INVALID_RESPONSE
 
 export function providerIssueMessage(issue?: ProviderIssue) {
   switch (issue) {
-    case 'BUSY': return 'Gemini is handling too many requests. Wait a moment and try again.';
-    case 'TIMEOUT': return 'Gemini took too long to reply. Try again.';
-    case 'REQUEST_REJECTED': return 'Gemini rejected the request. You can continue without AI suggestions.';
-    case 'INVALID_RESPONSE': return 'Gemini returned an unusable response. Try again.';
-    default: return 'Gemini is temporarily unavailable. Try again later.';
+    case 'BUSY': return 'The AI assistant is handling too many requests. Wait a moment and try again.';
+    case 'TIMEOUT': return 'The AI assistant took too long to reply. Try again.';
+    case 'REQUEST_REJECTED': return 'The AI assistant rejected the request. You can continue without AI suggestions.';
+    case 'INVALID_RESPONSE': return 'The AI assistant returned an unusable response. Try again.';
+    default: return 'The AI assistant is temporarily unavailable. Try again later.';
   }
 }
 
@@ -49,17 +67,18 @@ export type Conversation = { summary: Summary; turns: Turn[] };
 export type History = { items: Summary[]; hasMore: boolean };
 export type Sent = { summary: Summary; turn: Turn };
 
-export const uuid = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+import { UUID_PATTERN } from '../../lib/format';
+
+export const uuid = UUID_PATTERN;
 export const promptFromQuery = (value: string | null): string => value && Object.hasOwn(linkedPrompts, value)
   ? linkedPrompts[value as Task] ?? '' : '';
 
 export function answerHref(link: AnswerLink): string | undefined {
   const id = link.recordId && uuid.test(link.recordId) ? link.recordId : null;
-  const version = Number.isSafeInteger(link.version) && Number(link.version) > 0 ? link.version : null;
   switch (link.destination) {
     case 'SYSTEMS': return '/targets/';
     case 'SCRIPTS': return '/scenarios/';
-    case 'SCRIPT_EDITOR': return id && version ? `/scenarios/editor/?id=${id}&version=${version}` : '/scenarios/editor/';
+    case 'SCRIPT_EDITOR': return id ? `/scenarios/editor/?id=${id}` : '/scenarios/editor/';
     case 'RUNS': return '/experiments/';
     case 'RUN_MONITOR': return id ? `/experiments/monitor/?run=${id}` : undefined;
     case 'RUN_EVIDENCE': return id ? `/experiments/monitor/?run=${id}&panel=evidence` : undefined;
