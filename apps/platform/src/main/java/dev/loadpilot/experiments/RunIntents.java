@@ -75,6 +75,13 @@ public class RunIntents {
                 AND (r.status IN ('QUEUED','SUBMITTING','RUNNING','STOPPING','RECOVERY_REQUIRED') OR %s))
             """.formatted(WorkerRecoveryStore.UNVERIFIED_RESOURCES),Boolean.class,targetId));
     }
+    public boolean hasActiveOrUnresolvedRunInNamespace(String namespace) {
+        return Boolean.TRUE.equals(db.queryForObject("""
+            SELECT EXISTS (SELECT 1 FROM experiment_run r JOIN registered_target t ON t.id=r.target_id
+                WHERE t.namespace=?
+                AND (r.status IN ('QUEUED','SUBMITTING','RUNNING','STOPPING','RECOVERY_REQUIRED') OR %s))
+            """.formatted(WorkerRecoveryStore.UNVERIFIED_RESOURCES),Boolean.class,namespace));
+    }
     private UUID runForSnapshot(UUID snapshotId) {
         return db.queryForList("SELECT id FROM experiment_run WHERE snapshot_id=?", UUID.class, snapshotId).stream().findFirst().orElse(null);
     }
@@ -90,6 +97,11 @@ public class RunIntents {
     private void verifyScope(ExperimentSnapshots.Inputs input) {
         var target = targets.forReview(input.target().id());
         if (target.archivedAt() != null || target.revision() != input.target().revision()) throw new ExperimentDrafts.Problem(409, "Target changed after review. Review a new snapshot.");
+        if (Boolean.TRUE.equals(db.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM project WHERE namespace = ? AND production_locked = TRUE)",
+                Boolean.class, target.namespace()))) {
+            throw new ExperimentDrafts.Problem(409, "This project has production lock enabled. Unlock it in Projects before starting an experiment.");
+        }
         var script = input.scenario().script();
         var approved = scenarios.forReview(script.scenarioId(), script.version());
         if (!approved.approvalId().equals(input.scenario().approvalId()) || !approved.script().sha256().equals(script.sha256()))

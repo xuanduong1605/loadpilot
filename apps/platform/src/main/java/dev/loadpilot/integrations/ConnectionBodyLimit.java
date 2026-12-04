@@ -17,13 +17,16 @@ public class ConnectionBodyLimit {
         var filter = new OncePerRequestFilter() {
             @Override protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
                     throws ServletException, IOException {
-                boolean scenario = request.getRequestURI().equals("/api/scenarios") || request.getRequestURI().startsWith("/api/scenarios/");
-                boolean experiment = request.getRequestURI().startsWith("/api/experiments/");
-                boolean assistant = request.getRequestURI().startsWith("/api/assistant/");
-                if ((!scenario && !experiment && !assistant && !request.getRequestURI().startsWith("/api/integrations/")) || "GET".equals(request.getMethod())) { chain.doFilter(request,response); return; }
+                String uri = request.getRequestURI();
+                boolean scenario = uri.equals("/api/scenarios") || uri.startsWith("/api/scenarios/");
+                boolean experiment = uri.startsWith("/api/experiments/");
+                boolean assistant = uri.startsWith("/api/assistant/");
+                boolean project = uri.equals("/api/projects") || uri.startsWith("/api/projects/");
+                boolean target = uri.equals("/api/targets") || uri.startsWith("/api/targets/");
+                if ((!scenario && !experiment && !assistant && !project && !target && !uri.startsWith("/api/integrations/")) || "GET".equals(request.getMethod())) { chain.doFilter(request,response); return; }
                 final int requestLimit = scenario ? 524288 : LIMIT;
                 if (request.getContentLengthLong() > requestLimit) {
-                    responses.error(response,413,"REQUEST_TOO_LARGE",scenario ? "Scenario request exceeds the 512 KiB limit." : experiment ? "Experiment request exceeds the 32 KiB limit." : assistant ? "Assistant request exceeds the 32 KiB limit." : "Connection settings exceed the 32 KiB request limit."); return;
+                    responses.error(response,413,"REQUEST_TOO_LARGE",scenario ? "Scenario request exceeds the 512 KiB limit." : experiment ? "Experiment request exceeds the 32 KiB limit." : assistant ? "Assistant request exceeds the 32 KiB limit." : project ? "Project settings exceed the 32 KiB request limit." : target ? "Service settings exceed the 32 KiB request limit." : "Connection settings exceed the 32 KiB request limit."); return;
                 }
                 chain.doFilter(new HttpServletRequestWrapper(request) {
                     private ServletInputStream bounded;

@@ -28,32 +28,43 @@ public final class ReadOnlyHttp implements AutoCloseable {
         this.token = token;
         this.base = base.replaceAll("/+$", "");
         api = new ApiClient().setBasePath(this.base);
-        if (!ca.isBlank()) api.setSslCaCert(new ByteArrayInputStream(ca.getBytes(StandardCharsets.US_ASCII)));
-        api.setApiKey(token); api.setApiKeyPrefix("Bearer");
-        http = api.getHttpClient().newBuilder().proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
-                .retryOnConnectionFailure(false).connectTimeout(3, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS)
-                .callTimeout(6, TimeUnit.SECONDS).dns(requested -> {
-                    if (!host.equalsIgnoreCase(requested)) throw new UnknownHostException("Destination changed");
-                    return addresses;
-                }).addInterceptor(chain -> {
-                    HttpUrl destination = chain.request().url();
-                    int port = uri.getPort() < 0 ? "https".equals(uri.getScheme()) ? 443 : 80 : uri.getPort();
-                    boolean selfReview = allowSelfReviews && "POST".equals(chain.request().method())
-                            && destination.query() == null
-                            && (destination.encodedPath().equals(SELF_IDENTITY) || destination.encodedPath().equals(SELF_ACCESS));
-                    if ((!"GET".equals(chain.request().method()) && !selfReview) || !host.equalsIgnoreCase(destination.host())
-                            || port != destination.port() || !uri.getScheme().equals(destination.scheme()))
-                        throw new IOException("Read-only destination policy rejected request");
-                    Response response = chain.proceed(chain.request());
-                    if (response.body() == null) return response;
-                    try (ResponseBody body = response.body()) {
-                        if (body.contentLength() > MAX_BYTES) throw new ResponseLimitException();
-                        byte[] data = body.byteStream().readNBytes(MAX_BYTES + 1);
-                        if (data.length > MAX_BYTES) throw new ResponseLimitException();
-                        return response.newBuilder().body(ResponseBody.create(data, body.contentType())).build();
-                    }
-                }).build();
-        api.setHttpClient(http);
+        OkHttpClient built = null;
+        try {
+            if (!ca.isBlank()) api.setSslCaCert(new ByteArrayInputStream(ca.getBytes(StandardCharsets.US_ASCII)));
+            api.setApiKey(token); api.setApiKeyPrefix("Bearer");
+            built = api.getHttpClient().newBuilder().proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
+                    .retryOnConnectionFailure(false).connectTimeout(3, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS)
+                    .callTimeout(6, TimeUnit.SECONDS).dns(requested -> {
+                        if (!host.equalsIgnoreCase(requested)) throw new UnknownHostException("Destination changed");
+                        return addresses;
+                    }).addInterceptor(chain -> {
+                        HttpUrl destination = chain.request().url();
+                        int port = uri.getPort() < 0 ? "https".equals(uri.getScheme()) ? 443 : 80 : uri.getPort();
+                        boolean selfReview = allowSelfReviews && "POST".equals(chain.request().method())
+                                && destination.query() == null
+                                && (destination.encodedPath().equals(SELF_IDENTITY) || destination.encodedPath().equals(SELF_ACCESS));
+                        if ((!"GET".equals(chain.request().method()) && !selfReview) || !host.equalsIgnoreCase(destination.host())
+                                || port != destination.port() || !uri.getScheme().equals(destination.scheme()))
+                            throw new IOException("Read-only destination policy rejected request");
+                        Response response = chain.proceed(chain.request());
+                        if (response.body() == null) return response;
+                        try (ResponseBody body = response.body()) {
+                            if (body.contentLength() > MAX_BYTES) throw new ResponseLimitException();
+                            byte[] data = body.byteStream().readNBytes(MAX_BYTES + 1);
+                            if (data.length > MAX_BYTES) throw new ResponseLimitException();
+                            return response.newBuilder().body(ResponseBody.create(data, body.contentType())).build();
+                        }
+                    }).build();
+            http = built;
+            api.setHttpClient(http);
+        } catch (RuntimeException failure) {
+            OkHttpClient toClose = built != null ? built : api.getHttpClient();
+            if (toClose != null) {
+                toClose.connectionPool().evictAll();
+                toClose.dispatcher().executorService().shutdown();
+            }
+            throw failure;
+        }
     }
     public ApiClient api() { return api; }
     public record Result(int status, String body) {}

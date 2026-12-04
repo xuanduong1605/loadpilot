@@ -9,12 +9,16 @@ import io.kubernetes.client.openapi.ApiException;
 import io.kubernetes.client.openapi.apis.AppsV1Api;
 import io.kubernetes.client.openapi.apis.CoreV1Api;
 import io.kubernetes.client.openapi.models.*;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
 import java.io.*;
 import java.math.BigDecimal;
+import java.net.URI;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.Semaphore;
 import javax.net.ssl.SSLException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import static dev.loadpilot.integrations.Inspection.*;
 
@@ -24,9 +28,16 @@ public class SystemInspector {
     private final ConnectionStore connections;
     private final EndpointPolicy policy;
     private final ObjectMapper json;
+    private final ProjectStore projects;
     private final Semaphore capacity = new Semaphore(4);
+
     public SystemInspector(TargetStore targets, ConnectionStore connections, EndpointPolicy policy, ObjectMapper json) {
-        this.targets = targets; this.connections = connections; this.policy = policy; this.json = json;
+        this(targets, connections, policy, json, null);
+    }
+
+    @Autowired
+    public SystemInspector(TargetStore targets, ConnectionStore connections, EndpointPolicy policy, ObjectMapper json, ProjectStore projects) {
+        this.targets = targets; this.connections = connections; this.policy = policy; this.json = json; this.projects = projects;
     }
     public Inspection inspect(UUID id) {
         return inspect(id,true);
@@ -34,6 +45,216 @@ public class SystemInspector {
     /** Resource-only polling never probes the application URL or Prometheus readiness. */
     public Inspection resources(UUID id) {
         return inspect(id,false);
+    }
+    public record PreviewConnection(
+            @NotBlank @Size(max=2048) String kubernetesUrl, @NotNull @Size(max=16384) String kubernetesCa,
+            @NotBlank @Size(max=8192) @Pattern(regexp="[A-Za-z0-9._~+/=\\-]+") String kubernetesToken,
+            @NotNull @Size(max=2048) String prometheusUrl, @NotNull @Size(max=16384) String prometheusCa,
+            @NotNull @Size(max=8192) @Pattern(regexp="[A-Za-z0-9._~+/=\\-]*") String prometheusToken,
+            boolean readOnlyAcknowledged) {
+        @Override public String toString() { return "PreviewConnection[credentials=redacted]"; }
+    }
+    public record PreviewWorker(
+            @NotBlank @Size(max=2048) String url, @NotNull @Size(max=16384) String ca,
+            @NotBlank @Size(max=63) @Pattern(regexp="[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?") String namespace,
+            @NotBlank @Size(max=8192) @Pattern(regexp="[A-Za-z0-9._~+/=\\-]+") String token,
+            boolean scopeAcknowledged) {
+        @Override public String toString() { return "PreviewWorker[credentials=redacted]"; }
+    }
+    public record PreviewInput(
+            @Size(max=2048) String baseUrl,
+            @Size(max=63) @Pattern(regexp="|[a-z0-9]([-a-z0-9]*[a-z0-9])?") String namespace,
+            @Size(max=253) @Pattern(regexp="|[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*") String deployment,
+            @Size(max=63) @Pattern(regexp="|[a-z0-9]([-a-z0-9]*[a-z0-9])?") String container,
+            @Valid PreviewConnection connection,
+            @Valid PreviewWorker worker) {
+        @Override public String toString() { return "PreviewInput[credentials=redacted]"; }
+    }
+    public record PreviewInspection(Instant collectedAt, Check api, Check kubernetes, Check metrics, Check prometheus,
+                                    WorkerCredentialVerifier.Check worker, Workload workload, List<Pod> pods) {}
+    public record DiscoveredService(
+            String serviceName, String namespace, int port, String portName, String scheme,
+            String url, String type, Map<String, String> selector) {}
+    public record DiscoveredDeployment(String name, List<String> containers, Map<String, String> labels) {}
+    public record DiscoveryResult(
+            Instant collectedAt, String namespace, Check status,
+            List<DiscoveredService> services, List<DiscoveredDeployment> deployments) {}
+    public record DiscoveryInput(
+            @NotBlank @Size(max=63) @Pattern(regexp="[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?") String namespace,
+            @NotBlank @Size(max=2048) String kubernetesUrl,
+            @NotNull @Size(max=16384) String kubernetesCa,
+            @NotBlank @Size(max=8192) @Pattern(regexp="[A-Za-z0-9._~+/=\\-]+") String kubernetesToken) {
+        @Override public String toString() { return "DiscoveryInput[namespace=" + namespace + ", credentials=redacted]"; }
+    }
+
+    /** Read-only dry-run probe for registration preflight. Persists nothing and enforces all endpoint/TLS policies. */
+    public PreviewInspection preview(PreviewInput input, WorkerCredentialVerifier verifier) {
+        String baseUrl = input.baseUrl() == null ? "" : input.baseUrl().trim();
+        String namespace = input.namespace() == null ? "" : input.namespace().trim();
+        String deployment = input.deployment() == null ? "" : input.deployment().trim();
+        String container = input.container() == null ? "" : input.container().trim();
+        var conn = input.connection();
+        var workerInput = input.worker();
+        if (baseUrl.isEmpty() && conn == null && workerInput == null) throw ConnectionProblem.invalid();
+        if (conn != null) {
+            if (namespace.isEmpty() || deployment.isEmpty() || container.isEmpty()) throw ConnectionProblem.invalid();
+            ConnectionStore.validateCertificate(conn.kubernetesCa());
+            ConnectionStore.validateCertificate(conn.prometheusCa());
+            requireRootPath(conn.kubernetesUrl());
+        }
+        if (workerInput != null) {
+            ConnectionStore.validateCertificate(workerInput.ca());
+            requireRootPath(workerInput.url());
+        }
+        if (!capacity.tryAcquire()) throw new ConnectionProblem(429, "INSPECTION_BUSY", "The platform is checking other systems. Try again shortly.");
+        try {
+            Check api = baseUrl.isEmpty()
+                    ? check("NOT_CONFIGURED", "Enter an API base URL to probe.", "Registered API", null)
+                    : probe(baseUrl, "", "", false, "Registered API");
+            Kubernetes kube;
+            Check prom;
+            if (conn == null) {
+                Check missing = check("NOT_CONFIGURED", "Read-only Kubernetes inspection was not included in this check.", "Configuration", null);
+                kube = new Kubernetes(missing, missing, null, List.of());
+                prom = missing;
+            } else {
+                Target ephemeral = new Target(null, "preview", baseUrl, "STAGING", namespace, deployment, container, null, null, 1L, Instant.now(), Instant.now(), null);
+                var material = new ConnectionStore.Material(0, conn.kubernetesUrl().trim(), conn.kubernetesCa(), conn.kubernetesToken(),
+                        conn.prometheusUrl().trim(), conn.prometheusCa(), conn.prometheusToken());
+                kube = kubernetes(ephemeral, material);
+                prom = material.prometheusUrl().isEmpty()
+                        ? check("NOT_CONFIGURED", "Prometheus is not configured.", "Prometheus", null)
+                        : prometheus(material, namespace);
+            }
+            WorkerCredentialVerifier.Check workerCheck;
+            if (workerInput == null) {
+                workerCheck = new WorkerCredentialVerifier.Check(WorkerCredentialVerifier.State.NOT_CONFIGURED);
+            } else {
+                try {
+                    URI uri = policy.validate(workerInput.url().trim(), true);
+                    String origin = uri.getScheme() + "://" + uri.getRawAuthority();
+                    verifier.verify(origin, workerInput.ca(), workerInput.token(), workerInput.namespace(), null);
+                    workerCheck = new WorkerCredentialVerifier.Check(WorkerCredentialVerifier.State.READY);
+                } catch (ConnectionProblem policyFailure) {
+                    workerCheck = new WorkerCredentialVerifier.Check(WorkerCredentialVerifier.State.SCOPE_DENIED, policyFailure.getMessage());
+                } catch (WorkerCredentialVerifier.Failure failure) {
+                    workerCheck = new WorkerCredentialVerifier.Check(failure.state(), failure.getMessage());
+                }
+            }
+            return new PreviewInspection(Instant.now(), api, kube.state, kube.metrics, prom, workerCheck, kube.workload, kube.pods);
+        } finally { capacity.release(); }
+    }
+    /** Discovers core/v1 Services and apps/v1 Deployments in a project's namespace using its shared cluster connection. */
+    public DiscoveryResult discoverServicesForProject(String rawNamespace) {
+        String ns = ProjectStore.normalizeNamespace(rawNamespace);
+        if (!capacity.tryAcquire()) throw new ConnectionProblem(429, "INSPECTION_BUSY", "The platform is checking other systems. Try again shortly.");
+        try {
+            ConnectionStore.KubernetesMaterial kube;
+            try { kube = projects == null ? null : projects.readInspectionKubeForNamespace(ns); }
+            catch (ConnectionProblem unavailable) {
+                return new DiscoveryResult(Instant.now(), ns, failure(unavailable, "Project connection credentials"), List.of(), List.of());
+            }
+            if (kube == null || kube.url() == null || kube.url().isBlank() || kube.token() == null || kube.token().isBlank()) {
+                return new DiscoveryResult(Instant.now(), ns,
+                        check("NOT_CONFIGURED", "Connect a cluster on this project to discover services.", "Configuration", null),
+                        List.of(), List.of());
+            }
+            return discoverInNamespace(ns, kube.url(), kube.ca(), kube.token());
+        } finally { capacity.release(); }
+    }
+    /** Discovers core/v1 Services and apps/v1 Deployments in a saved target's namespace using its read-only connection. */
+    public DiscoveryResult discoverServices(UUID targetId) {
+        if (!capacity.tryAcquire()) throw new ConnectionProblem(429, "INSPECTION_BUSY", "The platform is checking other systems. Try again shortly.");
+        try {
+            Target target = targets.get(targetId);
+            if (target.archivedAt() != null) throw ConnectionProblem.conflict();
+            ConnectionStore.KubernetesMaterial kube;
+            try { kube = connections.inspectionKubernetesMaterial(targetId); }
+            catch (ConnectionProblem unavailable) {
+                return new DiscoveryResult(Instant.now(), target.namespace(), failure(unavailable, "Connection credentials"), List.of(), List.of());
+            }
+            if (kube == null || kube.url() == null || kube.url().isBlank() || kube.token() == null || kube.token().isBlank()) {
+                return new DiscoveryResult(Instant.now(), target.namespace(),
+                        check("NOT_CONFIGURED", "Configure read-only Kubernetes credentials to discover services.", "Configuration", null),
+                        List.of(), List.of());
+            }
+            return discoverInNamespace(target.namespace(), kube.url(), kube.ca(), kube.token());
+        } finally { capacity.release(); }
+    }
+    /** Discovers core/v1 Services and apps/v1 Deployments using unsaved read-only credentials without persisting them. */
+    public DiscoveryResult discoverServices(DiscoveryInput input) {
+        ConnectionStore.validateCertificate(input.kubernetesCa());
+        requireRootPath(input.kubernetesUrl());
+        if (!capacity.tryAcquire()) throw new ConnectionProblem(429, "INSPECTION_BUSY", "The platform is checking other systems. Try again shortly.");
+        try {
+            return discoverInNamespace(input.namespace().trim(), input.kubernetesUrl().trim(), input.kubernetesCa().trim(), input.kubernetesToken().trim());
+        } finally { capacity.release(); }
+    }
+    private DiscoveryResult discoverInNamespace(String namespace, String kubeUrl, String kubeCa, String kubeToken) {
+        String source = "Kubernetes core/v1 Services";
+        try (var transport = new ReadOnlyHttp(policy, kubeUrl, kubeCa, kubeToken, true)) {
+            var core = new CoreV1Api(transport.api());
+            V1ServiceList serviceList = core.listNamespacedService(namespace).limit(200).execute();
+            List<DiscoveredService> discovered = new ArrayList<>();
+            for (V1Service svc : serviceList.getItems()) {
+                if (svc.getMetadata() == null || svc.getMetadata().getName() == null || svc.getSpec() == null) continue;
+                String svcName = svc.getMetadata().getName();
+                String type = svc.getSpec().getType() != null ? svc.getSpec().getType() : "ClusterIP";
+                if ("ExternalName".equalsIgnoreCase(type)) continue;
+                Map<String, String> selector = svc.getSpec().getSelector() == null ? Map.of() : Map.copyOf(svc.getSpec().getSelector());
+                List<V1ServicePort> ports = svc.getSpec().getPorts();
+                if (ports == null || ports.isEmpty()) continue;
+                for (V1ServicePort sp : ports) {
+                    if (sp.getPort() == null || sp.getPort() <= 0) continue;
+                    String protocol = sp.getProtocol() == null ? "TCP" : sp.getProtocol();
+                    if (!"TCP".equalsIgnoreCase(protocol)) continue;
+                    int port = sp.getPort();
+                    String portName = sp.getName() == null ? "" : sp.getName();
+                    boolean isHttps = port == 443 || port == 8443 || portName.toLowerCase(Locale.ROOT).contains("https");
+                    String scheme = isHttps ? "https" : "http";
+                    boolean omitPort = (isHttps && port == 443) || (!isHttps && port == 80);
+                    String url = scheme + "://" + svcName + "." + namespace + ".svc.cluster.local" + (omitPort ? "" : ":" + port);
+                    discovered.add(new DiscoveredService(svcName, namespace, port, portName, scheme, url, type, selector));
+                }
+            }
+            List<DiscoveredDeployment> deployments = new ArrayList<>();
+            try {
+                var apps = new AppsV1Api(transport.api());
+                V1DeploymentList depList = apps.listNamespacedDeployment(namespace).limit(200).execute();
+                for (V1Deployment dep : depList.getItems()) {
+                    if (dep.getMetadata() == null || dep.getMetadata().getName() == null) continue;
+                    List<String> containers = new ArrayList<>();
+                    Map<String, String> labels = Map.of();
+                    if (dep.getSpec() != null && dep.getSpec().getTemplate() != null) {
+                        if (dep.getSpec().getTemplate().getMetadata() != null && dep.getSpec().getTemplate().getMetadata().getLabels() != null) {
+                            labels = Map.copyOf(dep.getSpec().getTemplate().getMetadata().getLabels());
+                        }
+                        if (dep.getSpec().getTemplate().getSpec() != null && dep.getSpec().getTemplate().getSpec().getContainers() != null) {
+                            for (V1Container c : dep.getSpec().getTemplate().getSpec().getContainers()) {
+                                if (c.getName() != null && !c.getName().isBlank()) containers.add(c.getName());
+                            }
+                        }
+                    }
+                    deployments.add(new DiscoveredDeployment(dep.getMetadata().getName(), List.copyOf(containers), labels));
+                }
+            } catch (Exception ignored) {
+                // Deployments list is optional helper data; service URL discovery still succeeds.
+            }
+            discovered.sort(Comparator.comparing(DiscoveredService::serviceName).thenComparingInt(DiscoveredService::port));
+            deployments.sort(Comparator.comparing(DiscoveredDeployment::name));
+            return new DiscoveryResult(
+                    Instant.now(), namespace,
+                    check("READY", "Discovered " + discovered.size() + " service endpoint(s) in " + namespace + ".", source, 200),
+                    List.copyOf(discovered), List.copyOf(deployments));
+        } catch (Exception error) {
+            return new DiscoveryResult(Instant.now(), namespace, failure(error, source), List.of(), List.of());
+        }
+    }
+    private static void requireRootPath(String url) {
+        try {
+            URI uri = URI.create(url.trim());
+            if (uri.getPath() != null && !uri.getPath().isEmpty() && !"/".equals(uri.getPath())) throw ConnectionProblem.invalid();
+        } catch (IllegalArgumentException invalid) { throw ConnectionProblem.invalid(); }
     }
     private Inspection inspect(UUID id,boolean includeProbes) {
         if (!capacity.tryAcquire()) throw new ConnectionProblem(429, "INSPECTION_BUSY", "The platform is checking other systems. Try again shortly.");

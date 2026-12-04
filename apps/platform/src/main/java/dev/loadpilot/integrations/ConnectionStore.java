@@ -9,6 +9,7 @@ import java.security.cert.CertificateFactory;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -22,20 +23,38 @@ public class ConnectionStore {
     private final SecretCipher cipher;
     private final EndpointPolicy policy;
     private final RunIntents runs;
+    private final ProjectStore projects;
+
     public ConnectionStore(JdbcTemplate database, TargetStore targets, TargetAudit audit, SecretCipher cipher, EndpointPolicy policy, RunIntents runs) {
-        this.database = database; this.targets = targets; this.audit = audit; this.cipher = cipher; this.policy = policy; this.runs = runs;
+        this(database, targets, audit, cipher, policy, runs, null);
+    }
+
+    @Autowired
+    public ConnectionStore(JdbcTemplate database, TargetStore targets, TargetAudit audit, SecretCipher cipher, EndpointPolicy policy, RunIntents runs, ProjectStore projects) {
+        this.database = database; this.targets = targets; this.audit = audit; this.cipher = cipher; this.policy = policy; this.runs = runs; this.projects = projects;
     }
     public record View(long revision, String kubernetesUrl, String kubernetesCa, boolean hasKubernetesToken,
                        String prometheusUrl, String prometheusCa, boolean hasPrometheusToken, Instant updatedAt,
-                       WorkerView worker) {
+                       WorkerView worker, boolean inherited) {
+        public View(long revision, String kubernetesUrl, String kubernetesCa, boolean hasKubernetesToken,
+                    String prometheusUrl, String prometheusCa, boolean hasPrometheusToken, Instant updatedAt,
+                    WorkerView worker) {
+            this(revision, kubernetesUrl, kubernetesCa, hasKubernetesToken, prometheusUrl, prometheusCa, hasPrometheusToken,
+                    updatedAt, worker, false);
+        }
         public View(long revision, String kubernetesUrl, String kubernetesCa, boolean hasKubernetesToken,
                     String prometheusUrl, String prometheusCa, boolean hasPrometheusToken, Instant updatedAt) {
             this(revision, kubernetesUrl, kubernetesCa, hasKubernetesToken, prometheusUrl, prometheusCa, hasPrometheusToken,
-                    updatedAt, hasKubernetesToken ? new WorkerView(revision, 1, kubernetesUrl, kubernetesCa, null, null, null, true) : null);
+                    updatedAt, hasKubernetesToken ? new WorkerView(revision, 1, kubernetesUrl, kubernetesCa, null, null, null, true, false) : null, false);
         }
     }
     public record WorkerView(long revision, long version, String url, String ca, String namespace,
-                             String accountName, String accountUid, boolean legacy) {}
+                             String accountName, String accountUid, boolean legacy, boolean inherited) {
+        public WorkerView(long revision, long version, String url, String ca, String namespace,
+                          String accountName, String accountUid, boolean legacy) {
+            this(revision, version, url, ca, namespace, accountName, accountUid, legacy, false);
+        }
+    }
     public record Material(long revision, String kubernetesUrl, String kubernetesCa, String kubernetesToken,
                            String prometheusUrl, String prometheusCa, String prometheusToken,
                            boolean kubernetesUnavailable, boolean prometheusUnavailable) {
@@ -57,11 +76,26 @@ public class ConnectionStore {
                 row.getObject("updated_at", OffsetDateTime.class).toInstant()), id).stream().findFirst().orElse(null);
     }
     public View view(UUID id) {
-        targets.get(id);
+        var target = targets.get(id);
         Stored stored = read(id);
         var execution = readWorker(id);
         var worker = execution == null ? null : execution.view;
-        return stored == null ? new View(0, "", "", false, "", "", false, null, worker) : stored.view(worker);
+        View projectView = (stored == null || worker == null) && projects != null
+                ? projects.readConnectionViewForNamespace(target.namespace()) : null;
+        if (worker == null && projectView != null && projectView.worker() != null) {
+            var pw = projectView.worker();
+            worker = pw.inherited() ? pw : new WorkerView(pw.revision(), pw.version(), pw.url(), pw.ca(),
+                    pw.namespace(), pw.accountName(), pw.accountUid(), pw.legacy(), true);
+        }
+        if (stored == null) {
+            if (projectView != null && projectView.hasKubernetesToken()) {
+                return new View(projectView.revision(), projectView.kubernetesUrl(), projectView.kubernetesCa(),
+                        projectView.hasKubernetesToken(), projectView.prometheusUrl(), projectView.prometheusCa(),
+                        projectView.hasPrometheusToken(), projectView.updatedAt(), worker, true);
+            }
+            return new View(0, "", "", false, "", "", false, null, worker, false);
+        }
+        return stored.view(worker);
     }
     private WorkerStored readWorker(UUID id) {
         return database.query("SELECT * FROM worker_connection WHERE target_id=?", (row, index) -> new WorkerStored(
@@ -69,9 +103,17 @@ public class ConnectionStore {
                         row.getString("runner_namespace"), row.getString("account_name"), row.getString("account_uid"), row.getBoolean("legacy")),
                 row.getString("kubernetes_token")), id).stream().findFirst().orElse(null);
     }
+    /** Reads only the target's direct worker credential row without falling back to the project's shared worker. */
+    WorkerView directWorkerView(UUID id) {
+        targets.get(id);
+        var execution = readWorker(id);
+        return execution == null ? null : execution.view;
+    }
     public Material material(UUID id) {
         Stored stored = read(id);
-        if (stored == null) return null;
+        if (stored == null) {
+            return projects == null ? null : projects.readMaterialForNamespace(targets.get(id).namespace());
+        }
         String kube = openInspectionToken(stored.kubeToken, id + ":kube");
         String prom = openInspectionToken(stored.promToken, id + ":prom");
         return new Material(stored.revision, stored.kubeUrl, stored.kubeCa, kube, stored.promUrl, stored.promCa, prom,
@@ -87,19 +129,28 @@ public class ConnectionStore {
     /** Material for the execution client, which separately enforces an explicit revision-bound grant. */
     public KubernetesMaterial kubernetesMaterial(UUID id) {
         var stored = readWorker(id);
-        if (stored == null) return null;
+        if (stored == null) {
+            return projects == null ? null : projects.readWorkerKubeForNamespace(targets.get(id).namespace());
+        }
         var worker = stored.view;
         return new KubernetesMaterial(worker.revision(), worker.url(), worker.ca(),
                 cipher.open(stored.token, id + (worker.legacy() ? ":kube" : ":execution")));
     }
     public KubernetesMaterial inspectionKubernetesMaterial(UUID id) {
-        return inspectionMaterial(id, read(id));
+        Stored stored = read(id);
+        if (stored == null) {
+            return projects == null ? null : projects.readInspectionKubeForNamespace(targets.get(id).namespace());
+        }
+        return inspectionMaterial(id, stored);
     }
     private KubernetesMaterial inspectionMaterial(UUID id, Stored stored) {
         return stored==null?null:new KubernetesMaterial(stored.revision,stored.kubeUrl,stored.kubeCa,cipher.open(stored.kubeToken,id+":kube"));
     }
     private void certificate(String value) {
-        if (value.isBlank()) return;
+        validateCertificate(value);
+    }
+    static void validateCertificate(String value) {
+        if (value == null || value.isBlank()) return;
         // CA fields are returned as public metadata; never accept private-key or kubeconfig material here.
         if (!value.strip().matches("(?s)(?:-----BEGIN CERTIFICATE-----\\s*[A-Za-z0-9+/=\\s]+-----END CERTIFICATE-----\\s*)+"))
             throw ConnectionProblem.invalid();

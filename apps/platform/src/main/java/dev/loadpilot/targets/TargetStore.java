@@ -53,6 +53,24 @@ public class TargetStore {
 
     private String reference(String value) { return value == null || value.isEmpty() ? null : value; }
 
+    private boolean hasActiveOrUnresolvedRun(UUID id) {
+        return Boolean.TRUE.equals(database.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM experiment_run r WHERE r.target_id = ?
+                      AND (r.status IN ('QUEUED','SUBMITTING','RUNNING','STOPPING','RECOVERY_REQUIRED')
+                        OR EXISTS (SELECT 1 FROM experiment_execution_plan p
+                                   JOIN experiment_worker_preparation w ON w.plan_id = p.id
+                                   LEFT JOIN experiment_resource_recovery c ON c.preparation_id = w.id
+                                   WHERE p.run_id = r.id AND c.absence_verified_at IS NULL))
+                )
+                """, Boolean.class, id));
+    }
+
+    private void ensureProject(String namespace) {
+        database.update("INSERT INTO project(namespace, name) VALUES (?, ?) ON CONFLICT (namespace) DO NOTHING",
+                namespace, namespace);
+    }
+
     @Transactional
     public Target create(TargetInput input, String actor) {
         validate(input);
@@ -60,6 +78,7 @@ public class TargetStore {
         database.update("INSERT INTO registered_target(id,name,base_url,environment,namespace,deployment,container,credential_ref,monitoring_ref) VALUES (?,?,?,?,?,?,?,?,?)",
                 id, input.name().trim(), input.baseUrl(), input.environment(), input.namespace(), input.deployment(), input.container(),
                 reference(input.credentialRef()), reference(input.monitoringRef()));
+        ensureProject(input.namespace());
         audit.record(actor, "TARGET_CREATED", id);
         return get(id);
     }
@@ -68,7 +87,11 @@ public class TargetStore {
     public Target update(UUID id, TargetInput input, String actor) {
         validate(input);
         if (input.revision() == null) throw TargetProblem.invalid("revision");
+        database.queryForList("SELECT id FROM registered_target WHERE id=? FOR UPDATE", UUID.class, id);
         Target previous = get(id);
+        if (!previous.namespace().equals(input.namespace()) && hasActiveOrUnresolvedRun(id)) {
+            throw new TargetProblem(409, "TARGET_IN_USE", "Wait for active or unresolved runs to finish before changing a service namespace.");
+        }
         if (id.toString().equals(previous.credentialRef()) && (!java.util.Objects.equals(reference(input.credentialRef()), previous.credentialRef())
                 || !java.util.Objects.equals(reference(input.monitoringRef()), previous.monitoringRef())))
             throw TargetProblem.invalid("connection references (use connection settings)");
@@ -76,6 +99,7 @@ public class TargetStore {
                 input.name().trim(), input.baseUrl(), input.environment(), input.namespace(), input.deployment(), input.container(),
                 reference(input.credentialRef()), reference(input.monitoringRef()), id, input.revision());
         if (updated == 0) { get(id); throw TargetProblem.conflict(); }
+        if (!previous.namespace().equals(input.namespace())) ensureProject(input.namespace());
         audit.record(actor, "TARGET_UPDATED", id);
         return get(id);
     }
@@ -83,8 +107,12 @@ public class TargetStore {
     @Transactional
     public Target archive(UUID id, long revision, String actor) {
         if (revision < 1) throw TargetProblem.invalid("revision");
+        database.queryForList("SELECT id FROM registered_target WHERE id=? FOR UPDATE", UUID.class, id);
         Target previous = get(id);
         if (previous.archivedAt() != null) return previous;
+        if (hasActiveOrUnresolvedRun(id)) {
+            throw new TargetProblem(409, "TARGET_IN_USE", "Wait for active or unresolved runs to finish before archiving this service.");
+        }
         int updated = database.update("UPDATE registered_target SET archived_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP,revision=revision+1 WHERE id=? AND revision=? AND archived_at IS NULL", id, revision);
         if (updated == 0) throw TargetProblem.conflict();
         audit.record(actor, "TARGET_ARCHIVED", id);

@@ -52,6 +52,16 @@ public final class InspectionFixture implements AutoCloseable {
         if (path.equals("/-/ready")) { send(request,200,"ready"); return; }
         if (path.equals("/api/v1/query")) { send(request,200,"{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[]}}"); return; }
         if (path.equals("/apis/apps/v1/namespaces/fixture/deployments/fixture-api")) { send(request,200,deployment()); return; }
+        if (path.equals("/apis/apps/v1/namespaces/fixture/deployments")) {
+            send(request,200,"{\"apiVersion\":\"apps/v1\",\"kind\":\"DeploymentList\",\"metadata\":{},\"items\":["+deployment()+"]}"); return;
+        }
+        if (path.equals("/api/v1/namespaces/fixture/services")) {
+            send(request,200,"{\"apiVersion\":\"v1\",\"kind\":\"ServiceList\",\"metadata\":{},\"items\":["
+                    + "{\"metadata\":{\"name\":\"catalog-service\",\"namespace\":\"fixture\"},\"spec\":{\"type\":\"ClusterIP\",\"selector\":{\"app\":\"fixture\"},\"ports\":[{\"name\":\"http\",\"port\":8080,\"protocol\":\"TCP\"},{\"name\":\"metrics-udp\",\"port\":9125,\"protocol\":\"UDP\"}]}},"
+                    + "{\"metadata\":{\"name\":\"shop-gateway\",\"namespace\":\"fixture\"},\"spec\":{\"type\":\"ClusterIP\",\"ports\":[{\"name\":\"http\",\"port\":80,\"protocol\":\"TCP\"},{\"name\":\"https\",\"port\":443,\"protocol\":\"TCP\"}]}},"
+                    + "{\"metadata\":{\"name\":\"external-db\",\"namespace\":\"fixture\"},\"spec\":{\"type\":\"ExternalName\",\"externalName\":\"db.internal\",\"ports\":[{\"port\":5432,\"protocol\":\"TCP\"}]}}"
+                    + "]}"); return;
+        }
         if (path.equals("/apis/apps/v1/namespaces/fixture/replicasets")) {
             send(request,200,"{\"apiVersion\":\"apps/v1\",\"kind\":\"ReplicaSetList\",\"metadata\":{},\"items\":[{\"metadata\":{\"name\":\"fixture-rs\",\"namespace\":\"fixture\",\"uid\":\"rs-1\",\"ownerReferences\":[{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"uid\":\"deployment-1\",\"name\":\"fixture-api\",\"controller\":true}]}}]}"); return;
         }

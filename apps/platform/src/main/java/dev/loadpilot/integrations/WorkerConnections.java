@@ -28,7 +28,7 @@ public class WorkerConnections {
     }
 
     ConnectionStore.View save(UUID target, ConnectionApi.ExecutionCredential input, String actor) {
-        var prior = store.view(target).worker();
+        var prior = store.directWorkerView(target);
         if ((prior == null ? 0 : prior.version()) != input.version()) throw ConnectionProblem.conflict();
         var url = store.validateWorkerEndpoint(input.url(), input.ca());
         List<InetAddress> pinned = null;
