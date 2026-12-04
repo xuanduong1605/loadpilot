@@ -47,7 +47,7 @@ export function ConnectionChecks({ children }: { children: ReactNode }) {
       if (!expected) { finish({ unconfigured: true, snapshot: undefined }); return; }
       const snapshot = await api<Inspection>(`/api/integrations/targets/${id}/status`, { headers: { 'X-Loadpilot-Interactive': 'true' } });
       if (snapshot.targetId !== id || snapshot.targetRevision !== revision || snapshot.connectionRevision !== expected)
-        throw new Error('The system or connection changed. Refresh the system and check again.');
+        throw new Error('The service or connection changed. Refresh and check again.');
       finish({ snapshot });
     } catch (reason) {
       finish({ error: reason instanceof Error ? reason.message : 'Connection check failed.' });

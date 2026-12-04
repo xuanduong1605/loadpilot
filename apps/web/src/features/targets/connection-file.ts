@@ -43,5 +43,12 @@ export function readConnectionFile(text: string): { system: TargetInput; connect
   const label = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
   if (!label.test(system.namespace as string) || !label.test(system.container as string) || (system.deployment as string).split('.').some(part => part.length > 63 || !label.test(part))) throw invalid();
   if (![copied.kubernetesToken, copied.prometheusToken].every(value => /^[A-Za-z0-9._~+/=\-]*$/.test(value))) throw invalid();
+  const certChain = /^(?:-----BEGIN CERTIFICATE-----\s*[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*)+$/;
+  for (const ca of [copied.kubernetesCa, copied.prometheusCa]) {
+    const stripped = ca.trim();
+    if (stripped && (/PRIVATE KEY/i.test(stripped) || !certChain.test(stripped))) {
+      throw new Error('Certificate authority fields must contain only PEM X.509 certificates, never private keys.');
+    }
+  }
   return { system: { ...system, credentialRef: '', monitoringRef: '' } as TargetInput, connection: copied };
 }

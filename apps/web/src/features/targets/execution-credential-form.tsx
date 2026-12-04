@@ -1,10 +1,13 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
+import { StatusBadge } from '../../components/console-ui';
 import { Button, Notice, TextField } from '../../components/form-controls';
+import { Icon } from '../../components/icon';
 import { mutate } from '../../lib/api';
 import type { ConnectionView } from './connection-types';
 import type { Target } from './types';
+import detail from './system-detail.module.css';
 import styles from './targets.module.css';
 
 export function ExecutionCredentialForm({ target, connection, encryptionAvailable, onSaved }: {
@@ -52,7 +55,7 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
     setError('');
     try {
       const result = await mutate<ConnectionView>(`/api/integrations/targets/${target.id}/execution-credential`, 'PUT', {
-        version: worker?.version ?? 0, targetRevision: target.revision, url: url.trim(), ca: ca.trim(),
+        version: worker && !worker.inherited ? worker.version : 0, targetRevision: target.revision, url: url.trim(), ca: ca.trim(),
         namespace: namespace.trim(), token: token.trim(), scopeAcknowledged: acknowledged,
       });
       onSaved(result);
@@ -79,45 +82,92 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
     }
   }
 
-  return <section className={styles.panel} aria-labelledby="execution-credential-title">
-    <h2 id="execution-credential-title">Worker execution credential</h2>
-    <p>{worker?.legacy ? 'This worker uses a migrated connection. Set a scoped worker token to enable renewal during recovery.'
-      : worker ? `Runner namespace ${worker.namespace} · Worker revision ${worker.revision}`
-      : 'Configure the worker API and a ServiceAccount scoped to the approved runner namespace.'}</p>
-    {saved && <Notice title={saved.renewed ? 'Worker token renewed' : 'Worker connection saved'}>
-      {saved.renewed ? `The verified account and worker revision ${saved.revision} remain in use.`
-        : `Bind the execution grant to worker revision ${saved.revision}, then renew signed runtime evidence.`}
-    </Notice>}
-    {check && <Notice title={check.state === 'READY' ? 'Worker connection verified' : 'Worker connection needs attention'}
-      tone={check.state === 'READY' ? 'info' : 'error'}>{check.message}</Notice>}
-    {secure === false && <Notice title="Use a secure connection" tone="error">Open Loadpilot over HTTPS before entering the worker token.</Notice>}
-    {!encryptionAvailable && <Notice title="Credential storage unavailable" tone="error">Ask the platform operator to configure connection encryption.</Notice>}
-    {editing ? <form className={styles.form} onSubmit={save} aria-busy={busy} autoComplete="off">
-      {error && <Notice title="Worker token was not saved" tone="error">{error}</Notice>}
-      <TextField id="worker-api-url" label="Worker Kubernetes API URL" type="url" maxLength={2048} required
-        disabled={busy} value={url} onChange={event => setUrl(event.target.value)} />
-      <TextField id="worker-runner-namespace" label="Runner namespace" maxLength={63} required
-        disabled={busy} value={namespace} onChange={event => setNamespace(event.target.value)} />
-      <div>
-        <label htmlFor="worker-api-ca">Worker CA certificate</label>
-        <textarea id="worker-api-ca" rows={3} maxLength={16384} value={ca} disabled={busy}
-          onChange={event => setCa(event.target.value)} aria-describedby="worker-api-ca-hint" />
-        <p id="worker-api-ca-hint" className={styles.hint}>Paste the PEM certificate when the worker cluster uses a private CA.</p>
+  const badgeTone = !worker || worker.legacy ? 'warning' : worker.inherited ? 'info' : 'success';
+  const badgeLabel = !worker ? 'Not configured' : worker.legacy ? 'Renewal required' : worker.inherited ? 'Inherited from project' : 'Configured';
+
+  return <section className={detail.settingsCard} aria-labelledby="execution-credential-title">
+    <div className={detail.settingsCardHead}>
+      <div className={detail.settingsTitleRow}>
+        <Icon name="shield" width={16} height={16} />
+        <h2 id="execution-credential-title">Worker execution credential</h2>
+        <StatusBadge tone={badgeTone}>{badgeLabel}</StatusBadge>
       </div>
-      <TextField id="worker-execution-token" label="Worker ServiceAccount token" type="password" autoComplete="new-password"
-        spellCheck={false} maxLength={8192} required disabled={busy} value={token} onChange={event => setToken(event.target.value)}
-        hint="The token is stored encrypted and cannot be read back." />
-      <label className={styles.confirm}><input type="checkbox" checked={acknowledged} disabled={busy} required
-        onChange={event => setAcknowledged(event.target.checked)} /> This token is scoped to the approved runner namespace and required worker permissions.</label>
-      <div className={styles.actions}>
-        <Button type="submit" busy={busy} disabled={!secure || !encryptionAvailable || !token.trim() || !url.trim() || !namespace.trim() || !acknowledged}>Verify and save</Button>
-        <Button variant="secondary" disabled={busy} onClick={close}>Cancel</Button>
-      </div>
-    </form> : <div className={styles.actions}>
-      <Button id="edit-worker-token" variant="secondary" disabled={!secure || !encryptionAvailable || checking} onClick={edit}>
-        {worker ? 'Edit worker connection' : 'Set up worker connection'}
-      </Button>
-      {worker && <Button variant="secondary" busy={checking} onClick={() => void checkConnection()}>Check worker connection</Button>}
-    </div>}
+      {!editing && (
+        <div className={detail.settingsCardActions}>
+          {worker && (
+            <Button variant="secondary" busy={checking} onClick={() => void checkConnection()}>
+              Check worker connection
+            </Button>
+          )}
+          <Button id="edit-worker-token" variant="secondary" disabled={!secure || !encryptionAvailable || checking} onClick={edit}>
+            {worker ? (worker.inherited ? 'Override for service' : 'Edit worker connection') : 'Set up worker connection'}
+          </Button>
+        </div>
+      )}
+    </div>
+
+    <div className={detail.settingsCardBody}>
+      {worker?.legacy && (
+        <Notice title="Worker token renewal required" tone="info">
+          This worker uses a migrated connection. Set a scoped worker token to enable renewal during recovery.
+        </Notice>
+      )}
+      {saved && <Notice title={saved.renewed ? 'Worker token renewed' : 'Worker connection saved'}>
+        {saved.renewed ? `The verified account and worker revision ${saved.revision} remain in use.`
+          : `Bind the execution grant to worker revision ${saved.revision}, then renew signed runtime evidence.`}
+      </Notice>}
+      {check && <Notice title={check.state === 'READY' ? 'Worker connection verified' : 'Worker connection needs attention'}
+        tone={check.state === 'READY' ? 'info' : 'error'}>{check.message}</Notice>}
+      {secure === false && <Notice title="Use a secure connection" tone="error">Open Loadpilot over HTTPS before entering the worker token.</Notice>}
+      {!encryptionAvailable && <Notice title="Credential storage unavailable" tone="error">Ask the platform operator to configure connection encryption.</Notice>}
+
+      {editing ? (
+        <form className={styles.form} onSubmit={save} aria-busy={busy} autoComplete="off">
+          {error && <Notice title="Worker token was not saved" tone="error">{error}</Notice>}
+          <TextField id="worker-api-url" label="Worker Kubernetes API URL" type="url" maxLength={2048} required
+            disabled={busy} value={url} onChange={event => setUrl(event.target.value)} />
+          <TextField id="worker-runner-namespace" label="Runner namespace" maxLength={63} required
+            disabled={busy} value={namespace} onChange={event => setNamespace(event.target.value)} />
+          <div>
+            <label htmlFor="worker-api-ca">Worker CA certificate</label>
+            <textarea id="worker-api-ca" rows={3} maxLength={16384} value={ca} disabled={busy}
+              onChange={event => setCa(event.target.value)} aria-describedby="worker-api-ca-hint" />
+            <p id="worker-api-ca-hint" className={styles.hint}>Paste the PEM certificate when the worker cluster uses a private CA.</p>
+          </div>
+          <TextField id="worker-execution-token" label="Worker ServiceAccount token" type="password" autoComplete="new-password"
+            spellCheck={false} maxLength={8192} required disabled={busy} value={token} onChange={event => setToken(event.target.value)}
+            hint="The token is stored encrypted and cannot be read back." />
+          <label className={styles.confirm}><input type="checkbox" checked={acknowledged} disabled={busy} required
+            onChange={event => setAcknowledged(event.target.checked)} /> This token is scoped to the approved runner namespace and required worker permissions.</label>
+          <div className={styles.actions}>
+            <Button type="submit" busy={busy} disabled={!secure || !encryptionAvailable || !token.trim() || !url.trim() || !namespace.trim() || !acknowledged}>Verify and save</Button>
+            <Button variant="secondary" disabled={busy} onClick={close}>Cancel</Button>
+          </div>
+        </form>
+      ) : worker ? (
+        <dl className={detail.kvGrid}>
+          <div className={detail.kvItem}>
+            <dt>Worker API URL</dt>
+            <dd className={worker.url ? detail.kvValueMono : detail.kvValueMuted}>{worker.url || 'Not set'}</dd>
+          </div>
+          <div className={detail.kvItem}>
+            <dt>Runner namespace</dt>
+            <dd className={worker.namespace ? detail.kvValueMono : detail.kvValueMuted}>{worker.namespace || 'Not set'}</dd>
+          </div>
+          <div className={detail.kvItem}>
+            <dt>Worker CA</dt>
+            <dd>{worker.ca ? 'Custom PEM certificate' : 'System trust store'}</dd>
+          </div>
+          <div className={detail.kvItem}>
+            <dt>ServiceAccount token</dt>
+            <dd>{worker.legacy ? 'Legacy (renewal required)' : 'Stored (encrypted)'}</dd>
+          </div>
+        </dl>
+      ) : (
+        <p className={detail.setupCallout}>
+          Optional — only needed to run k6 Jobs.
+        </p>
+      )}
+    </div>
   </section>;
 }

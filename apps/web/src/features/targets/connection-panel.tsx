@@ -3,7 +3,9 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice } from '../../components/form-controls';
+import { StatusBadge } from '../../components/console-ui';
 import { api } from '../../lib/api';
+import { humanize } from '../../lib/format';
 import { ConnectionForm } from './connection-form';
 import { ExecutionCredentialForm } from './execution-credential-form';
 import { useConnectionChecks } from './connection-checks';
@@ -15,11 +17,10 @@ import type { Target } from './types';
 import styles from './system-detail.module.css';
 
 const number = (value: number | null | undefined, divisor = 1) => value == null ? 'Unavailable' : new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value / divisor);
-const state = (value: string) => value.toLowerCase().replaceAll('_', ' ');
 const label = (value: string) => ({ READY: 'Ready', NOT_CONFIGURED: 'Not configured', NOT_CHECKED: 'Not checked',
   UNAUTHORIZED: 'Authentication failed', FORBIDDEN: 'Permission denied', TLS_ERROR: 'TLS error',
   DESTINATION_DENIED: 'Destination denied', CONNECTION_UNAVAILABLE: 'Unavailable', CONTAINER_NOT_FOUND: 'Container missing',
-  INVALID_RESPONSE: 'Invalid response', REDIRECT_BLOCKED: 'Redirect blocked', RESPONSE_TOO_LARGE: 'Response too large' }[value] ?? state(value));
+  INVALID_RESPONSE: 'Invalid response', REDIRECT_BLOCKED: 'Redirect blocked', RESPONSE_TOO_LARGE: 'Response too large' }[value] ?? humanize(value));
 const tone = (value: string) => value === 'READY' ? 'success' : ['NOT_CONFIGURED', 'NOT_CHECKED'].includes(value) ? 'warning' : 'danger';
 
 type PanelProps = { target: Target } & ({ screen: 'overview'; inspectOnMount?: boolean } | { screen: 'settings'; onSaved: () => void });
@@ -41,18 +42,27 @@ export function ConnectionPanel(props: PanelProps) {
   const [metric, setMetric] = useState<'cpuMillicores' | 'memoryBytes'>('cpuMillicores');
   const mounted = useRef(true);
   const initialInspection = useRef(false);
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     setError('');
     try {
-      const [saved, allowed] = await Promise.all([api<ConnectionView>(`/api/integrations/targets/${target.id}/connection`), screen === 'settings' ? api<ConnectionPolicy>('/api/integrations/config') : undefined]);
-      if (mounted.current) { setConnection(saved); setPolicy(allowed); }
-    } catch (reason) { if (mounted.current) setError(reason instanceof Error ? reason.message : 'Cannot load connection settings.'); }
+      const [saved, allowed] = await Promise.all([
+        api<ConnectionView>(`/api/integrations/targets/${target.id}/connection`, { signal }),
+        screen === 'settings' ? api<ConnectionPolicy>('/api/integrations/config', { signal }) : undefined,
+      ]);
+      if (mounted.current && !signal?.aborted) { setConnection(saved); setPolicy(allowed); }
+    } catch (reason) { if (mounted.current && !signal?.aborted) setError(reason instanceof Error ? reason.message : 'Cannot load connection settings.'); }
   }, [target.id, screen]);
   useEffect(() => {
-    mounted.current = true; void load();
-    const clock = window.setInterval(() => setNow(Date.now()), 5000);
-    return () => { mounted.current = false; window.clearInterval(clock); };
-  }, [load]);
+    mounted.current = true;
+    const controller = new AbortController();
+    void load(controller.signal);
+    const clock = screen === 'overview' ? window.setInterval(() => setNow(Date.now()), 5000) : undefined;
+    return () => {
+      mounted.current = false;
+      controller.abort();
+      if (clock !== undefined) window.clearInterval(clock);
+    };
+  }, [load, screen]);
   const refresh = useCallback(() => inspect(target, connection?.revision), [inspect, target, connection?.revision]);
   useEffect(() => {
     if (screen === 'overview' && connection && !initialInspection.current) {
@@ -76,19 +86,73 @@ export function ConnectionPanel(props: PanelProps) {
   const stale = !!snapshot && now - Date.parse(snapshot.collectedAt) > 30_000;
   if (screen === 'settings') {
     if (editing && connection && policy) return <ConnectionForm target={target} connection={connection} policy={policy} onCancel={() => setEditing(false)} onSaved={props.onSaved} />;
-    return <><section className={styles.resourcePanel} aria-labelledby="connection-settings-title">
-      <h2 id="connection-settings-title">Connection</h2>
-      {error ? <><Notice title="Cannot load connection settings" tone="error">{error}</Notice><Button onClick={() => void load()}>Retry</Button></> :
-        !connection || !policy ? <p role="status">Loading connection settings…</p> : <>
-          <p>{connection.revision ? 'Manage the Kubernetes endpoint, inspection credentials, and monitoring.' : 'Add Kubernetes connection settings to inspect this workload.'}</p>
-          <Button variant="secondary" onClick={() => setEditing(true)}>{connection.revision ? 'Edit connection' : 'Set up connection'}</Button>
-        </>}
+    const configured = !!connection && connection.revision > 0;
+    return <><section className={styles.settingsCard} aria-labelledby="connection-settings-title">
+      <div className={styles.settingsCardHead}>
+        <div className={styles.settingsTitleRow}>
+          <Icon name="activity" width={16} height={16} />
+          <h2 id="connection-settings-title">Read-only inspection</h2>
+          {connection && (
+            <StatusBadge tone={configured ? (connection.inherited ? 'info' : 'success') : 'warning'}>
+              {configured ? (connection.inherited ? 'Inherited from project' : 'Configured') : 'Not configured'}
+            </StatusBadge>
+          )}
+        </div>
+        {connection && policy && !error && (
+          <div className={styles.settingsCardActions}>
+            <Button variant="secondary" onClick={() => setEditing(true)}>
+              {configured ? (connection.inherited ? 'Override for service' : 'Edit connection') : 'Set up connection'}
+            </Button>
+          </div>
+        )}
+      </div>
+      <div className={styles.settingsCardBody}>
+        {error ? (
+          <>
+            <Notice title="Cannot load connection settings" tone="error">{error}</Notice>
+            <div className={styles.settingsCardActions}><Button onClick={() => void load()}>Retry</Button></div>
+          </>
+        ) : !connection || !policy ? (
+          <p role="status" className={styles.checked}>Loading connection settings…</p>
+        ) : configured ? (
+          <dl className={styles.kvGrid}>
+            <div className={styles.kvItem}>
+              <dt>Kubernetes API URL</dt>
+              <dd className={styles.kvValueMono}>{connection.kubernetesUrl || 'Not set'}</dd>
+            </div>
+            <div className={styles.kvItem}>
+              <dt>Read-only token</dt>
+              <dd>{connection.hasKubernetesToken ? 'Stored (encrypted)' : 'Not set'}</dd>
+            </div>
+            <div className={styles.kvItem}>
+              <dt>Kubernetes CA</dt>
+              <dd>{connection.kubernetesCa ? 'Custom PEM certificate' : 'System trust store'}</dd>
+            </div>
+            <div className={styles.kvItem}>
+              <dt>Prometheus URL</dt>
+              <dd className={connection.prometheusUrl ? styles.kvValueMono : styles.kvValueMuted}>
+                {connection.prometheusUrl || 'Not configured (optional)'}
+              </dd>
+            </div>
+            {connection.hasPrometheusToken && (
+              <div className={styles.kvItem}>
+                <dt>Prometheus token</dt>
+                <dd>Stored (encrypted)</dd>
+              </div>
+            )}
+          </dl>
+        ) : (
+          <p className={styles.setupCallout}>
+            Connect this project or set a service-specific cluster connection.
+          </p>
+        )}
+      </div>
     </section>
       {connection && policy && !error && <ExecutionCredentialForm target={target} connection={connection}
         encryptionAvailable={policy.encryptionAvailable} onSaved={setConnection} />}
     </>;
   }
-  if (connection?.revision === 0) return <Notice title="Connect this system">Add a Kubernetes connection in <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Settings</Link> to see workload metrics and diagnostics.</Notice>;
+  if (connection?.revision === 0) return <Notice title="Connect this service">Add a Kubernetes connection in <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Settings</Link> to see workload metrics and diagnostics.</Notice>;
   const summary = snapshot ? resourceSummary(snapshot) : null;
   const checks = [
     ['API', snapshot?.api], ['Kubernetes', snapshot?.kubernetes], ['Metrics', snapshot?.metrics], ['Monitoring', snapshot?.prometheus],
@@ -98,9 +162,9 @@ export function ConnectionPanel(props: PanelProps) {
   const unavailable = <span aria-label="Unavailable" title="No valid observation">—</span>;
   return <div className={styles.overview}>
     <div className={styles.controls}>
-      <p className={styles.checked}>{snapshot ? <>Last checked <time dateTime={snapshot.collectedAt}>{new Date(snapshot.collectedAt).toLocaleTimeString('en-GB', { timeZone: 'UTC' })}</time>{stale ? ' · Stale snapshot' : ''}</> : 'Connection not checked yet'}</p>
+      <p className={styles.checked}>{snapshot ? <>Last checked <time dateTime={snapshot.collectedAt}>{new Date(snapshot.collectedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' })}</time>{stale ? ' · Stale snapshot' : ''}</> : 'Connection not checked yet'}</p>
       <div className={styles.controlActions}>
-        <Button busy={pending} disabled={!connection?.revision} aria-label="Refresh system data" onClick={() => void refresh()}><Icon name="refresh" width={14} height={14} />Refresh</Button>
+        <Button busy={pending} disabled={!connection?.revision} aria-label="Refresh service data" onClick={() => void refresh()}><Icon name="refresh" width={14} height={14} />Refresh</Button>
         <label className={styles.auto}><input type="checkbox" checked={auto} disabled={!connection?.revision} aria-label="Auto-refresh every 15 seconds" onChange={event => { setAuto(event.target.checked); if (event.target.checked) void refresh(); }} /> Auto-refresh · 15s</label>
       </div>
     </div>
@@ -117,25 +181,28 @@ export function ConnectionPanel(props: PanelProps) {
     </dl>
     <div className={styles.statusRow} aria-label="Connection status">
       {statuses.map(({ name, value }) => <span key={name} className={styles.status} data-tone={pending ? 'warning' : tone(value)}>{name === 'Monitoring' ? 'Prometheus' : name === 'Kubernetes' ? 'K8s API' : name}<strong>{pending ? 'Connecting' : label(value)}</strong></span>)}
-      <span className={styles.status} data-tone="neutral">Grafana <strong>Health check unavailable</strong></span>
     </div>
     <section className={styles.resourcePanel} aria-labelledby="resource-usage-title">
-      <div className={styles.panelHeading}><div><h2 id="resource-usage-title">Resource usage</h2><p className={styles.chartScope}>Selected container · {metric === 'cpuMillicores' ? 'mCPU' : 'MiB'} · {history.length} observation{history.length === 1 ? '' : 's'} this visit</p></div>
-        <div className={styles.metricSwitch} role="group" aria-label="Resource chart metric"><button type="button" aria-pressed={metric === 'cpuMillicores'} onClick={() => setMetric('cpuMillicores')}>CPU</button><button type="button" aria-pressed={metric === 'memoryBytes'} onClick={() => setMetric('memoryBytes')}>Memory</button></div>
+      <div className={styles.panelHeading}>
+        <h2 id="resource-usage-title">Resource usage</h2>
+        <div className={styles.metricSwitch} role="group" aria-label="Resource chart metric">
+          <button type="button" aria-pressed={metric === 'cpuMillicores'} onClick={() => setMetric('cpuMillicores')}>CPU (mCPU)</button>
+          <button type="button" aria-pressed={metric === 'memoryBytes'} onClick={() => setMetric('memoryBytes')}>Memory (MiB)</button>
+        </div>
       </div>
       <ResourceChart history={history} metric={metric} />
-      <div className={styles.podsHeading}><h3>Pods</h3><span className={styles.podCount}>{snapshot ? `${snapshot.pods.length} in this snapshot` : 'Not inspected'}</span></div>
-      {!!snapshot?.pods.length && <div className={styles.tableWrap} role="region" aria-label="Owned Pod resources" tabIndex={0}><table className={styles.table}><caption>Selected-container resources</caption>
+      <div className={styles.podsHeading}><h3>Pods</h3></div>
+      {!!snapshot?.pods.length && <div className={styles.tableWrap} role="region" aria-label="Owned Pod resources" tabIndex={0}><table className={styles.table}><caption className={styles.srOnly}>Selected-container resources</caption>
         <thead><tr><th>Pod / readiness</th><th>CPU usage (mCPU)</th><th>Memory usage (MiB)</th><th>Restarts</th><th>Allocation (request / limit)</th><th>Sample</th></tr></thead>
         <tbody>{snapshot.pods.map(pod => { const measured = validUsage(pod.usage, snapshot.collectedAt); return <tr key={pod.name}><th>{pod.name}<small className={styles.readiness} data-ready={pod.ready === true}>{pod.phase ?? 'Unknown'} · {pod.ready == null ? 'Readiness unavailable' : pod.ready ? 'Ready' : 'Not ready'}</small></th>
           <td>{number(measured ? pod.usage.cpuMillicores : null)}</td><td>{number(measured ? pod.usage.memoryBytes : null, 1048576)}</td><td>{number(pod.restarts)}</td>
           <td><small>CPU {number(pod.cpuRequestMillicores)} / {number(pod.cpuLimitMillicores)} mCPU</small><small>Memory {number(pod.memoryRequestBytes, 1048576)} / {number(pod.memoryLimitBytes, 1048576)} MiB</small></td>
-          <td>{state(pod.usage.state)}<small>{pod.usage.timestamp ? new Date(pod.usage.timestamp).toLocaleTimeString('en-GB', { timeZone: 'UTC' }) : 'No sample time'} · {pod.usage.window ?? 'No window'}</small></td></tr>; })}</tbody></table></div>}
+          <td>{humanize(pod.usage.state)}<small>{pod.usage.timestamp ? new Date(pod.usage.timestamp).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : 'No sample time'}{pod.usage.window ? ` · ${pod.usage.window}` : ''}</small></td></tr>; })}</tbody></table></div>}
       {!snapshot?.pods.length && <p className={styles.emptyPods}>{snapshot ? 'No owned selected-container Pods are available in this inspection.' : 'Pod readiness and resources appear after a connection check.'}</p>}
     </section>
     <details className={styles.disclosure}>
       <summary>Connection diagnostics</summary>
-      {!snapshot && <p className={styles.checked}>No inspection has run. Saving a connection does not prove that it is reachable.</p>}
+      {!snapshot && <p className={styles.checked}>No inspection run yet.</p>}
       {!!connection?.revision && <p className={styles.chartScope}>Kubernetes endpoint: {connection.kubernetesUrl}</p>}
       <div className={styles.diagnostics}>{checks.map(([name, check]) => check && <article key={name} data-tone={tone(check.state)}><h3>{name}: {label(check.state)}</h3><p>{check.message}</p><small>Source: {check.source} · <time dateTime={check.checkedAt}>{new Date(check.checkedAt).toLocaleString('en-GB', { timeZone: 'UTC' })}</time></small></article>)}</div>
       {snapshot?.workload && <div className={styles.rollout}><span>Replicas: {number(snapshot.workload.readyReplicas)} ready / {number(snapshot.workload.desiredReplicas)} desired / {number(snapshot.workload.availableReplicas)} available</span><span>Updated replicas: {number(snapshot.workload.updatedReplicas)}</span><span>Generation: {number(snapshot.workload.observedGeneration)} observed / {number(snapshot.workload.generation)} desired</span></div>}

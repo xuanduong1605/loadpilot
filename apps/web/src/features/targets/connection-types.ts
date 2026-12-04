@@ -1,8 +1,10 @@
 export type ConnectionView = { revision: number; kubernetesUrl: string; kubernetesCa: string; hasKubernetesToken: boolean;
   prometheusUrl: string; prometheusCa: string; hasPrometheusToken: boolean; updatedAt: string | null;
-  worker?: { revision: number; version: number; url: string; ca: string; namespace: string | null; legacy: boolean } | null };
+  inherited?: boolean;
+  worker?: { revision: number; version: number; url: string; ca: string; namespace: string | null; legacy: boolean; inherited?: boolean } | null };
 export type ConnectionPolicy = { encryptionAvailable: boolean; allowedOrigins: string[] };
 export type Check = { state: string; message: string; checkedAt: string; source: string; httpStatus: number | null };
+export type WorkerCheck = { state: string; message: string };
 export type Usage = { state: string; timestamp: string | null; window: string | null; cpuMillicores: number | null; memoryBytes: number | null };
 export type Inspection = { targetId: string; targetRevision: number; connectionRevision: number; collectedAt: string;
   api: Check; kubernetes: Check; metrics: Check; prometheus: Check;
@@ -10,3 +12,13 @@ export type Inspection = { targetId: string; targetRevision: number; connectionR
     readyReplicas: number | null; availableReplicas: number | null; updatedReplicas: number | null } | null;
   pods: { name: string; phase: string | null; ready: boolean | null; restarts: number | null; cpuRequestMillicores: number | null;
     cpuLimitMillicores: number | null; memoryRequestBytes: number | null; memoryLimitBytes: number | null; usage: Usage }[] };
+export type PreviewInspection = {
+  collectedAt: string;
+  api: Check;
+  kubernetes: Check;
+  metrics: Check;
+  prometheus: Check;
+  worker: WorkerCheck;
+  workload: Inspection['workload'];
+  pods: Inspection['pods'];
+};

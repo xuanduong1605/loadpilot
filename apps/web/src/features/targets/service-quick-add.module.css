@@ -1,0 +1,367 @@
+.shell {
+  display: grid;
+  gap: 16px;
+  max-width: 780px;
+  min-width: 0;
+}
+
+.card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.cardHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 12px 18px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.cardTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cardTitle svg {
+  color: var(--muted);
+}
+
+.cardHead h2,
+.drawerHead h2 {
+  margin: 0;
+  font-size: var(--text-subheading);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.cardBody {
+  padding: 18px;
+  display: grid;
+  gap: 14px;
+}
+
+.row2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+}
+
+.selectField {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+
+.selectField label {
+  font-size: var(--text-control);
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.selectField select,
+.discoverSelect {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 11px;
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius-md);
+  background: var(--chrome);
+  color: var(--ink);
+  font-size: var(--text-control);
+}
+
+.discoverBox {
+  display: grid;
+  gap: 8px;
+}
+
+.discoverHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.discoverHead label {
+  font-size: var(--text-metadata);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.discoverBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-metadata);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.discoverBtn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--primary);
+}
+
+.discoverBtn:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.discoverNote {
+  margin: 0;
+  font-size: var(--text-metadata);
+  color: var(--muted);
+}
+
+.checkRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-subtle);
+  cursor: pointer;
+}
+
+.checkRow input {
+  margin-top: 2px;
+}
+
+.checkRow strong {
+  display: block;
+  font-size: var(--text-control);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.checkRow small {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--text-metadata);
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.inlineDisclosure {
+  border-top: 1px solid var(--line-subtle);
+  padding-top: 10px;
+}
+
+.inlineDisclosure summary {
+  cursor: pointer;
+  font-size: var(--text-metadata);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.inlineDisclosure summary:hover {
+  color: var(--ink);
+}
+
+.disclosureBody {
+  padding-top: 12px;
+  display: grid;
+  gap: 12px;
+}
+
+.originList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 8px;
+}
+
+.originChip {
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: var(--text-metadata);
+  cursor: pointer;
+}
+
+.originChip:hover {
+  border-color: var(--primary);
+  background: var(--surface-hover);
+}
+
+.drawerHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 14px 18px;
+}
+
+.drawerHead p {
+  margin: 3px 0 0;
+  font-size: var(--text-metadata);
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.drawerBody {
+  padding: 16px 18px 18px;
+  border-top: 1px solid var(--line-subtle);
+  display: grid;
+  gap: 14px;
+}
+
+.tabStrip {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  width: fit-content;
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius-md);
+  background: var(--chrome);
+}
+
+.tabBtn {
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-metadata);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tabBtn:hover {
+  color: var(--ink);
+}
+
+.tabBtn[aria-selected='true'] {
+  background: var(--action);
+  color: var(--action-ink);
+  border-color: var(--action);
+}
+
+.directPane,
+.bundlePane {
+  display: grid;
+  gap: 12px;
+}
+
+.bundleActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.mutedNote {
+  font-size: var(--text-metadata);
+  color: var(--muted);
+}
+
+.mutedNote code {
+  font-family: var(--mono);
+  color: var(--ink);
+}
+
+.textareaField {
+  display: grid;
+  gap: 6px;
+  font-size: var(--text-control);
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.textareaField textarea {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius-md);
+  background: var(--chrome);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: var(--text-metadata);
+  resize: vertical;
+}
+
+.workerTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.linkBtn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  font-size: var(--text-metadata);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.linkBtn:hover {
+  text-decoration: underline;
+}
+
+.probeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.probeError {
+  font-size: var(--text-metadata);
+  color: var(--danger);
+}
+
+.probeList {
+  list-style: none;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+}
+
+.probeList li {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--text-metadata);
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+@media (max-width: 680px) {
+  .row2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
