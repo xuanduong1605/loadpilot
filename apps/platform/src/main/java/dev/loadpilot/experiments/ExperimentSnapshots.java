@@ -103,14 +103,18 @@ public class ExperimentSnapshots {
                     bounds, bounds.maximumAttemptSeconds(draft.settings()), bounds.reservedAttemptsPerLoad(draft.settings()), profile, profile.measurementRate(draft.settings()), slo);
             return new Preview(input, hash(encode(input)));
         }
+        private Inputs verifyInputs(String encoded, String sha256) {
+            if (encoded == null || sha256 == null || !hash(encoded).equals(sha256))
+                throw new ExperimentDrafts.Problem(503, "Stored snapshot integrity verification failed.");
+            try { return canonical.readValue(encoded, Inputs.class); }
+            catch (JsonProcessingException failed) { throw new IllegalStateException("Cannot read experiment inputs", failed); }
+        }
         private RowMapper<Snapshot> mapper() {
             return (row, index) -> {
                 String encoded = row.getString("inputs_json");
-                if (!hash(encoded).equals(row.getString("sha256"))) throw new ExperimentDrafts.Problem(503, "Stored snapshot integrity verification failed.");
-                Inputs inputs;
-                try { inputs = canonical.readValue(encoded, Inputs.class); }
-                catch (JsonProcessingException failed) { throw new IllegalStateException("Cannot read experiment inputs", failed); }
-                return new Snapshot(row.getObject("id", UUID.class), inputs, row.getString("sha256"), row.getString("created_by"), row.getObject("created_at", OffsetDateTime.class), true, false);
+                String sha256 = row.getString("sha256");
+                Inputs inputs = verifyInputs(encoded, sha256);
+                return new Snapshot(row.getObject("id", UUID.class), inputs, sha256, row.getString("created_by"), row.getObject("created_at", OffsetDateTime.class), true, false);
             };
         }
         public Snapshot get(UUID id) {

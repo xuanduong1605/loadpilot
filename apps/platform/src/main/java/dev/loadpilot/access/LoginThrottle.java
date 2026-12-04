@@ -39,9 +39,10 @@ public class LoginThrottle extends OncePerRequestFilter {
         if ("POST".equals(request.getMethod()) && "/api/access/login".equals(request.getServletPath())) {
             int allowance = allowance();
             if (allowance != 0) {
-                response.setHeader("Retry-After", "60");
-                if (allowance != 1 || audit.record(response, null, "LOGIN", "THROTTLED"))
+                if (allowance != 1 || audit.record(response, null, "LOGIN", "THROTTLED")) {
+                    response.setHeader("Retry-After", "60");
                     responses.error(response, 429, "LOGIN_THROTTLED", "Too many sign-in attempts. Try again in a minute.");
+                }
                 return;
             }
         }

@@ -29,7 +29,9 @@ public class ExecutionClusterClients {
     private record Grant(long revision,URI origin,List<InetAddress> addresses,String namespace,Set<Access> operations) {}
     private record Preparation(String path,JsonNode body) {}
     private record Activation(JsonNode patch) {}
-    private record Recovery(String path,JsonNode body) {}
+    private record Recovery(Set<String> paths,JsonNode body) {
+        Recovery(String path,JsonNode body){this(Set.of(path),body);}
+    }
     public static final class Problem extends RuntimeException {
         private final int status;
         public Problem(int status,String message){super(message);this.status=status;}
@@ -141,6 +143,16 @@ public class ExecutionClusterClients {
             return openBound(scope,expected,null,null,null,new Recovery(path,null));
         }catch(Problem known){throw known;}catch(Exception invalid){throw new Problem(403,"Exact runtime inspection scope is required.");}
     }
+    /** Reuses one TLS session across the exact 7 fixed GET paths of one runtime-state readback. */
+    public Session openRuntimeReadBatch(Scope scope,Binding expected,K6PlanEnvelope.Prepared plan,String cniNamespace,String cniDaemonset) {
+        try {
+            if(scope==null || scope.access()!=Access.RUNTIME || expected==null || plan==null || plan.canonicalJson()==null || plan.canonicalJson().getBytes(StandardCharsets.UTF_8).length>524288 || !K6PlanEnvelope.hash(plan.canonicalJson()).equals(plan.sha256()))throw new IllegalArgumentException();
+            var body=strict.readTree(plan.canonicalJson());
+            if(!expected.equals(strict.treeToValue(body.path("clusterBinding"),Binding.class)) || !scope.workerName().equals(body.path("workerName").asText()) || !scope.namespace().equals(body.path("policy").path("namespace").asText()))throw new IllegalArgumentException();
+            var allowed=Set.copyOf(KubernetesRuntimeState.paths(body,cniNamespace,cniDaemonset));
+            return openBound(scope,expected,null,null,null,new Recovery(allowed,null));
+        }catch(Problem known){throw known;}catch(Exception invalid){throw new Problem(403,"Exact runtime inspection scope is required.");}
+    }
     /** Fixed probe readback only. This permission has no probe creation, activation, deletion or signing authority. */
     public Session openProbeRead(Scope scope,Binding expected,K6PlanEnvelope.Prepared original,RuntimeProbePlan.Prepared probe,String path,String podName) {
         try {
@@ -181,8 +193,9 @@ public class ExecutionClusterClients {
         URI endpoint;try{endpoint=origin(material.url());}catch(RuntimeException invalid){throw new Problem(403,"Stored execution endpoint is invalid.");}
         if(!endpoint.equals(grant.origin())) throw new Problem(409,"Stored execution endpoint differs from its operator grant.");
         if(material.token()==null || material.token().isBlank() || material.token().contains("\r") || material.token().contains("\n")) throw new Problem(503,"Execution credential is unavailable.");
+        ApiClient client = null;
         try {
-            var client=new ApiClient().setBasePath(endpoint.toString());
+            client=new ApiClient().setBasePath(endpoint.toString());
             if(material.ca()!=null && !material.ca().isBlank()) client.setSslCaCert(new ByteArrayInputStream(material.ca().getBytes(StandardCharsets.US_ASCII)));
             String authorization="Bearer "+material.token();
             String host=endpoint.getHost().replace("[","").replace("]","");int port=endpoint.getPort()<0?443:endpoint.getPort();
@@ -202,9 +215,9 @@ public class ExecutionClusterClients {
                         boolean activationRead=scope.access()==Access.ACTIVATE && activation!=null && activation.patch()==null && request.method().equals("GET") && url.query()==null
                                 && Set.of(job,"/api/v1/namespaces/"+scope.namespace()+"/configmaps/"+scope.workerName(),"/apis/networking.k8s.io/v1/namespaces/"+scope.namespace()+"/networkpolicies/"+scope.workerName()).contains(url.encodedPath());
                         boolean activationPatch=scope.access()==Access.ACTIVATE && activation!=null && activation.patch()!=null && request.method().equals("PATCH") && url.query()==null && url.encodedPath().equals(job);
-                        boolean recover=scope.access()==Access.RECOVER && recovery!=null && url.query()==null && url.encodedPath().equals(recovery.path()) && request.method().equals(recovery.body()==null?"GET":"DELETE");
+                        boolean recover=scope.access()==Access.RECOVER && recovery!=null && url.query()==null && recovery.paths().contains(url.encodedPath()) && request.method().equals(recovery.body()==null?"GET":"DELETE");
                         boolean runtimeRead=(scope.access()==Access.RUNTIME || scope.access()==Access.PROBE_READ) && recovery!=null && recovery.body()==null && request.method().equals("GET")
-                                && (url.encodedPath()+(url.encodedQuery()==null?"":"?"+url.encodedQuery())).equals(recovery.path());
+                                && recovery.paths().contains(url.encodedPath()+(url.encodedQuery()==null?"":"?"+url.encodedQuery()));
                         if(!same || (!read && !stop && !prepare && !metrics && !activationRead && !activationPatch && !recover && !runtimeRead)) throw new IOException("Execution API request scope rejected.");
                         if(recover && recovery.body()!=null){var body=request.body();if(body==null || body.contentLength()<0 || body.contentLength()>8192)throw new IOException("Recovery delete rejected.");var buffer=new okio.Buffer();body.writeTo(buffer);if(buffer.size()>8192 || !recovery.body().equals(strict.readTree(buffer.readUtf8())))throw new IOException("Recovery delete differs from its intent.");}
                         if(activationPatch) {
@@ -223,7 +236,13 @@ public class ExecutionClusterClients {
                         return chain.proceed(request.newBuilder().header("Authorization",authorization).build());
                     }).build());
             return new Session(KubernetesWorkerTransport.bound(client),material.revision());
-        } catch(RuntimeException invalid){throw new Problem(503,"Execution TLS client could not be configured.");}
+        } catch(RuntimeException invalid){
+            if(client!=null && client.getHttpClient()!=null){
+                client.getHttpClient().connectionPool().evictAll();
+                client.getHttpClient().dispatcher().executorService().shutdown();
+            }
+            throw new Problem(503,"Execution TLS client could not be configured.");
+        }
     }
     private Map<UUID,Grant> parse(String config){
         if(config==null || config.isBlank())return Map.of();

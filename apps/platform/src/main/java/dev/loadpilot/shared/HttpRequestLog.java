@@ -81,7 +81,7 @@ public final class HttpRequestLog extends OncePerRequestFilter {
     }
 
     private static void recordMarker(String key, String value) {
-        if (MDC.get(REQUEST_ID) != null && value.matches("[A-Z][A-Z0-9_]{0,63}")) MDC.put(key, value);
+        if (value != null && MDC.get(REQUEST_ID) != null && value.matches("[A-Z][A-Z0-9_]{0,63}")) MDC.put(key, value);
     }
 
     public static void recordFailure(Throwable failure) {

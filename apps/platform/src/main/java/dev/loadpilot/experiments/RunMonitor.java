@@ -52,8 +52,15 @@ public class RunMonitor {
                 } catch(RuntimeException unavailable) {
                     if(recovery==null)throw unavailable;
                 }
-                if(recovery==null || recovery.cleanup(run.id(),finalReadCompleted))
+                if(recovery==null) {
                     outcome=resultSaved?RESULT_SAVED:run.workerUid()==null?NO_WORKER:CLEANED_NO_RESULT;
+                } else {
+                    var cleanup=recovery.cleanupWithState(run.id(),finalReadCompleted);
+                    if(cleanup==WorkerRecoveryService.CleanupState.DONE)
+                        outcome=resultSaved?RESULT_SAVED:run.workerUid()==null?NO_WORKER:CLEANED_NO_RESULT;
+                    else if(cleanup==WorkerRecoveryService.CleanupState.IN_PROGRESS)
+                        outcome=WAITING;
+                }
             } else outcome="UNREACHABLE".equals(run.workerState())?UNAVAILABLE:WAITING;
         } catch(RuntimeException unavailable) {
             // Keep only a fixed outcome. Secrets/URLs/SDK response bodies must not enter status or logs.

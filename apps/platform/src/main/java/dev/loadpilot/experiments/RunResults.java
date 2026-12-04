@@ -54,17 +54,25 @@ public class RunResults {
         return saved(runId);
     }
     @Transactional(readOnly=true) public Saved saved(UUID runId) {
-        var rows=db.query("SELECT * FROM experiment_worker_result WHERE run_id=?",(row,index)->{
-            String text=row.getString("result_json"),hash=row.getString("sha256");
-            try {
-                if(!K6PlanEnvelope.hash(text).equals(hash)) throw new IllegalArgumentException();
-                var evidence=json.readValue(text,Evidence.class);
-                if(!runId.equals(evidence.runId()) || !row.getObject("attempt_id",UUID.class).equals(evidence.attemptId())
-                        || !row.getObject("plan_id",UUID.class).equals(evidence.planId()) || !row.getString("job_uid").equals(evidence.jobUid()) || !row.getString("pod_uid").equals(evidence.podUid())) throw new IllegalArgumentException();
-                return new Saved(evidence,hash,row.getObject("recorded_at",OffsetDateTime.class));
-            } catch(Exception corrupt) {throw new ExperimentDrafts.Problem(503,"Saved result integrity could not be verified.");}
-        },runId);
+        var rows=db.query("SELECT * FROM experiment_worker_result WHERE run_id=?",(row,index)->verifySaved(
+                runId,
+                row.getObject("attempt_id",UUID.class),
+                row.getObject("plan_id",UUID.class),
+                row.getString("job_uid"),
+                row.getString("pod_uid"),
+                row.getString("result_json"),
+                row.getString("sha256"),
+                row.getObject("recorded_at",OffsetDateTime.class)),runId);
         return rows.isEmpty()?null:rows.getFirst();
+    }
+    private Saved verifySaved(UUID runId,UUID attemptId,UUID planId,String jobUid,String podUid,String text,String hash,OffsetDateTime recordedAt) {
+        try {
+            if(text==null || hash==null || !K6PlanEnvelope.hash(text).equals(hash)) throw new IllegalArgumentException();
+            var evidence=json.readValue(text,Evidence.class);
+            if(!runId.equals(evidence.runId()) || !attemptId.equals(evidence.attemptId())
+                    || !planId.equals(evidence.planId()) || !jobUid.equals(evidence.jobUid()) || !podUid.equals(evidence.podUid())) throw new IllegalArgumentException();
+            return new Saved(evidence,hash,recordedAt);
+        } catch(Exception corrupt) {throw new ExperimentDrafts.Problem(503,"Saved result integrity could not be verified.");}
     }
     private String encode(Evidence evidence) {
         try {return json.writeValueAsString(evidence);} catch(Exception impossible) {throw new IllegalStateException("Cannot serialize final result evidence.");}

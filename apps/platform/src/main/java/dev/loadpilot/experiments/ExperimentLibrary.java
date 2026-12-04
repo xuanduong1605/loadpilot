@@ -28,6 +28,7 @@ public class ExperimentLibrary {
     public record Entry(UUID id, String targetName, String scriptName, Integer scriptVersion,
                         long revision, String status, OffsetDateTime listedAt) {}
     public record Page(List<Entry> items, boolean hasMore) {}
+    public record ComparisonCandidate(Entry entry, UUID snapshotId) {}
 
     private final JdbcTemplate db;
 
@@ -64,11 +65,29 @@ public class ExperimentLibrary {
         return page(query, limit, operator.getName(), limit + 1, offset);
     }
 
-    public Page comparisonPage(String operator, UUID baseline, UUID target, int offset, int limit) {
-        return page(RUN_ENTRIES + """
-                AND r.id <> ? AND r.target_id = ? AND r.status = 'COMPLETED'
-                AND EXISTS (SELECT 1 FROM experiment_worker_result result WHERE result.run_id = r.id)
-                """ + RUN_ORDER, limit, operator, baseline, target, limit + 1, offset);
+    /** Filtered batch fetch of same-target completed runs that have a recorded worker result row. */
+    public List<ComparisonCandidate> comparisonCandidates(String operator, UUID baseline, UUID target,
+                                                          int offset, int limit) {
+        return db.query("""
+                SELECT r.id, s.inputs_json::jsonb #>> '{target,name}' AS target_name,
+                       s.inputs_json::jsonb #>> '{scenario,script,name}' AS script_name,
+                       (s.inputs_json::jsonb #>> '{scenario,script,version}')::integer AS script_version,
+                       r.revision, r.status, r.created_at AS listed_at, r.snapshot_id
+                FROM experiment_run r
+                JOIN experiment_input_snapshot s ON s.id = r.snapshot_id
+                WHERE r.created_by = ?
+                  AND r.id <> ?
+                  AND r.target_id = ?
+                  AND r.status = 'COMPLETED'
+                  AND EXISTS (SELECT 1 FROM experiment_worker_result res WHERE res.run_id = r.id)
+                ORDER BY r.created_at DESC, r.id DESC
+                LIMIT ? OFFSET ?
+                """, (row, index) -> new ComparisonCandidate(
+                new Entry(row.getObject("id", UUID.class), row.getString("target_name"),
+                        row.getString("script_name"), row.getObject("script_version", Integer.class),
+                        row.getLong("revision"), row.getString("status"), row.getObject("listed_at", OffsetDateTime.class)),
+                row.getObject("snapshot_id", UUID.class)),
+                operator, baseline, target, limit, offset);
     }
 
     private Page page(String query, int limit, Object... parameters) {

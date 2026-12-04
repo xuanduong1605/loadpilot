@@ -34,11 +34,14 @@ public final class KubernetesRuntimeState {
             var binding=json.treeToValue(body.path("clusterBinding"),ExecutionClusterClients.Binding.class);
             var scope=new ExecutionClusterClients.Scope(binding.targetId(),binding.connectionRevision(),binding.namespace(),body.path("workerName").asText(),null,ExecutionClusterClients.Access.RUNTIME);
             Map<String,JsonNode> values=new TreeMap<>();long began=System.nanoTime();
-            for(String path:paths){
-                if(System.nanoTime()-began>10_000_000_000L)throw SignedRuntimeEvidence.denied();
-                try(var session=clients.openRuntimeRead(scope,binding,plan,cniNamespace,cniDaemonset,path);
-                    var response=session.client().getHttpClient().newCall(new Request.Builder().url(binding.origin()+path).get().build()).execute()){
-                    if(response.code()!=200 || response.body()==null)throw SignedRuntimeEvidence.denied();values.put(path,json.readTree(response.body().string()));
+            try(var session=clients.openRuntimeReadBatch(scope,binding,plan,cniNamespace,cniDaemonset)) {
+                var http=session.client().getHttpClient();
+                for(String path:paths){
+                    if(System.nanoTime()-began>10_000_000_000L)throw SignedRuntimeEvidence.denied();
+                    try(var response=http.newCall(new Request.Builder().url(binding.origin()+path).get().build()).execute()){
+                        if(response.code()!=200 || response.body()==null)throw SignedRuntimeEvidence.denied();
+                        values.put(path,json.readTree(response.body().string()));
+                    }
                 }
             }
             return digestForNodes(body,values,cniNamespace,cniDaemonset,nodes,json);
@@ -112,6 +115,7 @@ public final class KubernetesRuntimeState {
         }else if(value.isArray())value.elements().forEachRemaining(KubernetesRuntimeState::strip);
     }
     private static List<Object> sorted(List<Object> values,ObjectMapper json){
-        values.sort(Comparator.comparing(value->{try{return json.copy().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).writeValueAsString(value);}catch(Exception invalid){throw SignedRuntimeEvidence.denied();}}));return values;
+        var ordered=json.copy().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
+        values.sort(Comparator.comparing(value->{try{return ordered.writeValueAsString(value);}catch(Exception invalid){throw SignedRuntimeEvidence.denied();}}));return values;
     }
 }

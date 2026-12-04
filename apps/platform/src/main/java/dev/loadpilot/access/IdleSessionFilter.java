@@ -25,8 +25,12 @@ public class IdleSessionFilter extends OncePerRequestFilter {
                 responses.error(response, 401, "UNAUTHENTICATED", "Your session expired. Sign in to continue.");
                 return;
             }
-            boolean background = request.getRequestURI().matches("/api/integrations/targets/[^/]+/status")
-                    && !"true".equals(request.getHeader("X-Loadpilot-Interactive"));
+            String path = request.getServletPath();
+            if (path == null || path.isEmpty()) path = request.getRequestURI();
+            boolean pollingPath = "GET".equals(request.getMethod())
+                    && (path.matches("/api/integrations/targets/[^/]+/status")
+                        || path.matches("/api/experiments/runs/[^/]+/(?:monitor|metrics|start-workflow)"));
+            boolean background = pollingPath && !"true".equals(request.getHeader("X-Loadpilot-Interactive"));
             if (!background) session.setAttribute(LAST_INTERACTIVE, now);
         }
         chain.doFilter(request, response);

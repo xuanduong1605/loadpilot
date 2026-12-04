@@ -56,6 +56,9 @@ public class RunStarts {
             HttpRequestLog.recordReason(gate.name());
             throw new Unavailable(gate);
         }
+        if (runs.checkStartInputs(input.snapshotId()) != null) {
+            return runs.reserve(input, actor); // Replays same requestKey or returns 409 under the reservation lock.
+        }
         var worker = checkWorker(input.snapshotId());
         if (worker.state() != WorkerCredentialVerifier.State.READY) {
             HttpRequestLog.recordReason("WORKER_" + worker.state().name());

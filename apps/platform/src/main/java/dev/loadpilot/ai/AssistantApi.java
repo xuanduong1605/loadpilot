@@ -85,12 +85,35 @@ public class AssistantApi {
         }
         var baseline = guide.runInputs(id);
         if (!AssistantRunAnalysis.comparable(baseline, baseline)) return new ExperimentLibrary.Page(List.of(), false);
-        var page = library.comparisonPage(operator, id, baseline.target().id(), offset, 20);
-        var eligible = page.items().stream()
-                .filter(entry -> AssistantRunAnalysis.comparable(baseline, guide.runInputs(entry.id()))
-                        && AssistantRunAnalysis.usableWhole(results.saved(entry.id())))
-                .toList();
-        return new ExperimentLibrary.Page(eligible, page.hasMore());
+        final int pageSize = 20;
+        final int batchSize = 40;
+        var items = new java.util.ArrayList<ExperimentLibrary.Entry>(pageSize);
+        int matched = 0;
+        int scanOffset = 0;
+        boolean hasMore = false;
+        while (scanOffset < 400) {
+            var batch = library.comparisonCandidates(operator, id, baseline.target().id(), scanOffset, batchSize);
+            if (batch.isEmpty()) break;
+            for (var candidate : batch) {
+                var candidateInputs = guide.snapshotInputs(candidate.snapshotId());
+                if (!AssistantRunAnalysis.comparable(baseline, candidateInputs)) continue;
+                var saved = results.saved(candidate.entry().id());
+                if (!AssistantRunAnalysis.usableWhole(saved)) continue;
+                if (matched < offset) {
+                    matched++;
+                    continue;
+                }
+                if (items.size() < pageSize) {
+                    items.add(candidate.entry());
+                } else {
+                    hasMore = true;
+                    break;
+                }
+            }
+            if (hasMore || batch.size() < batchSize) break;
+            scanOffset += batch.size();
+        }
+        return new ExperimentLibrary.Page(List.copyOf(items), hasMore);
     }
 
     @PostMapping("/conversations/{id}/messages")

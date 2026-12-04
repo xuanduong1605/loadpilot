@@ -28,17 +28,22 @@ public class WorkerRecoveryService {
         }
         observations.record(id,evidence); // Revision/UID recheck after I/O; never treat inspection as SLO evidence.
     }
+    enum CleanupState { DONE, IN_PROGRESS, BLOCKED }
+
     @Transactional(propagation=Propagation.NEVER) public boolean cleanup(UUID id,boolean finalReadCompleted){
+        return cleanupWithState(id,finalReadCompleted)==CleanupState.DONE;
+    }
+    @Transactional(propagation=Propagation.NEVER) CleanupState cleanupWithState(UUID id,boolean finalReadCompleted){
         var run=runs.get(id);boolean before=store.beforeJob(id);
-        if(!run.status().terminal() && !before)return false;
-        var rows=store.rows(id);if(rows.isEmpty()){if(before)store.completeBeforeJob(id);return true;}
+        if(!run.status().terminal() && !before)return CleanupState.BLOCKED;
+        var rows=store.rows(id);if(rows.isEmpty()){if(before)store.completeBeforeJob(id);return CleanupState.DONE;}
         var saved=plans.get(id);var exact=new K6PlanEnvelope.Prepared(saved.canonicalJson(),saved.sha256());var binding=plans.clusterBinding(id);
         // Keep the network policy and files until both the Job and its Pods are gone.
         for(var resource:List.of(Resource.JOB,Resource.NETWORK,Resource.FILES))for(var row:rows)if(row.resource()==resource && row.absentAt()==null){
             String uid=row.knownUid();
             var found=inspect(run,binding,exact,resource,uid,run.workerUid()!=null);
             if(found!=null){
-                if(resource==Resource.JOB && !finalReadCompleted)return false; // Do not discard a possible partial/final summary.
+                if(resource==Resource.JOB && !finalReadCompleted)return CleanupState.BLOCKED; // Do not discard a possible partial/final summary.
                 var claim=store.claimDelete(id,row.preparationId(),found);
                 if(claim!=null){
                     var command=new KubernetesWorkerRecovery.Delete(resource,binding.namespace(),run.workerName(),claim.uid(),claim.resourceVersion());
@@ -46,14 +51,14 @@ public class WorkerRecoveryService {
                     try(var session=clients.openRecovery(scope,binding,exact,resource,command);var adapter=new KubernetesWorkerRecovery(session.client(),json)){store.finishDelete(claim.operationId(),adapter.delete(command));}
                 }
                 uid=found.uid();
-                if(inspect(run,binding,exact,resource,uid,run.workerUid()!=null)!=null)return false;
+                if(inspect(run,binding,exact,resource,uid,run.workerUid()!=null)!=null)return CleanupState.IN_PROGRESS;
             }
-            if(uid==null)return false;
-            if(resource==Resource.JOB && !workerRemoved(run,saved,binding,uid))return false;
+            if(uid==null)return CleanupState.BLOCKED;
+            if(resource==Resource.JOB && !workerRemoved(run,saved,binding,uid))return CleanupState.IN_PROGRESS;
             store.absent(id,row.preparationId(),uid);
         }
-        if(store.rows(id).stream().anyMatch(r->r.absentAt()==null))return false;
-        if(before)store.completeBeforeJob(id);store.completeWorkflow(id);return true;
+        if(store.rows(id).stream().anyMatch(r->r.absentAt()==null))return CleanupState.IN_PROGRESS;
+        if(before)store.completeBeforeJob(id);store.completeWorkflow(id);return CleanupState.DONE;
     }
     private boolean workerRemoved(RunIntents.Run run,ExecutionPlans.Saved saved,ExecutionClusterClients.Binding binding,String uid){
         try(var session=clients.openBound(readScope(run,binding,uid),binding);var collector=new KubernetesWorkerCollector(session.client())){

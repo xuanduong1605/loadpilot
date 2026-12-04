@@ -9,6 +9,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 @RestControllerAdvice(basePackageClasses = ExperimentSettingsApi.class)
 public class ExperimentSettingsErrors {
@@ -41,11 +42,13 @@ public class ExperimentSettingsErrors {
         HttpRequestLog.recordFailure(failure);
         return ResponseEntity.status(503).body(Map.of("code", "DRAFTS_UNAVAILABLE", "message", "Experiment drafts are unavailable. Try again later."));
     }
-    @ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class})
+    @ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class})
     ResponseEntity<?> invalid(Exception error) {
         String message = "Provide numeric values within the displayed bounds.";
         if (error instanceof MethodArgumentNotValidException invalid && invalid.getFieldError() != null)
             message = "Check " + invalid.getFieldError().getField() + ": " + invalid.getFieldError().getDefaultMessage();
+        else if (error instanceof MethodArgumentTypeMismatchException)
+            message = "Provide a valid identifier or parameter value.";
         return ResponseEntity.badRequest().body(Map.of("code", "SETTINGS_INVALID", "message", message));
     }
 }

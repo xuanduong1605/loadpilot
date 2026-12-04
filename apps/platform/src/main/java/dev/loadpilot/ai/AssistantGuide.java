@@ -201,6 +201,10 @@ class AssistantGuide {
         return snapshots.get(snapshot).inputs();
     }
 
+    ExperimentSnapshots.Inputs snapshotInputs(UUID snapshotId) {
+        return snapshots.get(snapshotId).inputs();
+    }
+
     private enum RecordType {
         RUN("experiment_run"), DRAFT("experiment_draft"), SNAPSHOT("experiment_input_snapshot");
         private final String table;

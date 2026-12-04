@@ -86,8 +86,13 @@ public class WorkerRecoveryStore {
         db.update("UPDATE experiment_operation SET status=CASE WHEN kind='STOP' THEN 'CONFIRMED' ELSE 'CANCELLED' END,updated_at=clock_timestamp() WHERE attempt_id=? AND status='PENDING'",runs.get(id).attemptId());audit("WORKER_RECOVERY_COMPLETED",id);
     }
     @Transactional public void completeWorkflow(UUID id){
-        if(!runs.get(id).status().terminal() || rows(id).stream().anyMatch(r->r.absentAt()==null))return;
-        db.update("UPDATE experiment_start_workflow SET state=CASE WHEN ?='FAILED' THEN 'FAILED' ELSE 'HALTED' END,reason='STOP_REQUESTED',lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE run_id=? AND state IN ('RECOVERY_REQUIRED','DISPATCHING','OBSERVING')",runs.get(id).status().name(),id);
+        var run=runs.get(id);
+        if(!run.status().terminal() || rows(id).stream().anyMatch(r->r.absentAt()==null))return;
+        if(run.status()==RunLifecycle.Status.COMPLETED){
+            db.update("UPDATE experiment_start_workflow SET state='OBSERVING',reason='OBSERVING',lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE run_id=? AND state IN ('RECOVERY_REQUIRED','DISPATCHING')",id);
+            return;
+        }
+        db.update("UPDATE experiment_start_workflow SET state=CASE WHEN ?='FAILED' THEN 'FAILED' ELSE 'HALTED' END,reason='STOP_REQUESTED',lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE run_id=? AND state IN ('RECOVERY_REQUIRED','DISPATCHING','OBSERVING')",run.status().name(),id);
     }
     private void audit(String action,UUID run){db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES ('resource-recovery',?,'EXPERIMENT',?,'SUCCESS')",action,run);}
 }
