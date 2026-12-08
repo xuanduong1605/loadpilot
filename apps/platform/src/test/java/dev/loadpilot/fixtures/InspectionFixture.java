@@ -50,7 +50,29 @@ public final class InspectionFixture implements AutoCloseable {
         if (!"Bearer fixture-readonly-token".equals(request.getRequestHeaders().getFirst("Authorization"))) { send(request,401,"{\"message\":\"private upstream detail\"}"); return; }
         if (mode.equals("forbidden") && path.startsWith("/apis/apps/")) { send(request,403,"{\"message\":\"private upstream detail\"}"); return; }
         if (path.equals("/-/ready")) { send(request,200,"ready"); return; }
-        if (path.equals("/api/v1/query")) { send(request,200,"{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[]}}"); return; }
+        if (path.equals("/api/v1/query")) {
+            String rawQuery = request.getRequestURI().getRawQuery();
+            String decoded = rawQuery == null ? "" : java.net.URLDecoder.decode(rawQuery, StandardCharsets.UTF_8);
+            long epochSeconds = mode.equals("prom-stale") ? Instant.now().minusSeconds(300).getEpochSecond() : Instant.now().getEpochSecond();
+            if (mode.equals("prom-telemetry")) {
+                if (decoded.contains("container_fs_usage_bytes")) {
+                    send(request, 200, "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[" + epochSeconds + ",\"157286400\"]}]}}"); return;
+                }
+                if (decoded.contains("container_network_receive_bytes_total")) {
+                    send(request, 200, "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[" + epochSeconds + ",\"49152.5\"]}]}}"); return;
+                }
+                if (decoded.contains("container_network_transmit_bytes_total")) {
+                    send(request, 200, "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[" + epochSeconds + ",\"0\"]}]}}"); return;
+                }
+            }
+            if (mode.equals("prom-stale") && decoded.contains("container_fs_usage_bytes")) {
+                send(request, 200, "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[" + epochSeconds + ",\"157286400\"]}]}}"); return;
+            }
+            if (mode.equals("prom-nan") && decoded.contains("container_fs_usage_bytes")) {
+                send(request, 200, "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[" + epochSeconds + ",\"NaN\"]}]}}"); return;
+            }
+            send(request,200,"{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[]}}"); return;
+        }
         if (path.equals("/apis/apps/v1/namespaces/fixture/deployments/fixture-api")) { send(request,200,deployment()); return; }
         if (path.equals("/apis/apps/v1/namespaces/fixture/deployments")) {
             send(request,200,"{\"apiVersion\":\"apps/v1\",\"kind\":\"DeploymentList\",\"metadata\":{},\"items\":["+deployment()+"]}"); return;

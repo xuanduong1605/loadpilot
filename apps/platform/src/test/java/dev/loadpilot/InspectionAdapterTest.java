@@ -100,4 +100,32 @@ class InspectionAdapterTest {
             assertThat(java.time.Duration.ofNanos(System.nanoTime()-start).toSeconds()).isLessThan(12);
         }
     }
+    @Test void prometheusTelemetryCollectsDiskAndNetworkAndRejectsEmptyStaleOrNaN() throws Exception {
+        try (var fixture = new InspectionFixture(0,0)) {
+            var inspector = inspector(fixture,"fixture-readonly-token",fixture.ca);
+            // Default empty vectors -> NO_DATA with nulls (never zero-filled)
+            var empty = inspect(inspector);
+            assertThat(empty.telemetry()).isNotNull();
+            assertThat(empty.telemetry().state()).isEqualTo("NO_DATA");
+            assertThat(empty.telemetry().diskBytes()).isNull();
+            assertThat(empty.telemetry().networkRxBytesPerSec()).isNull();
+            assertThat(empty.telemetry().networkTxBytesPerSec()).isNull();
+
+            // Valid cAdvisor responses -> READY with exact values including real 0
+            fixture.mode = "prom-telemetry";
+            var live = inspect(inspector);
+            assertThat(live.telemetry().state()).isEqualTo("READY");
+            assertThat(live.telemetry().diskBytes()).isEqualByComparingTo("157286400");
+            assertThat(live.telemetry().networkRxBytesPerSec()).isEqualByComparingTo("49152.5");
+            assertThat(live.telemetry().networkTxBytesPerSec()).isEqualByComparingTo("0");
+
+            // Stale and NaN Prometheus values remain null
+            for (String badMode : new String[]{"prom-stale", "prom-nan"}) {
+                fixture.mode = badMode;
+                var invalid = inspect(inspector);
+                assertThat(invalid.telemetry().state()).isEqualTo("NO_DATA");
+                assertThat(invalid.telemetry().diskBytes()).isNull();
+            }
+        }
+    }
 }

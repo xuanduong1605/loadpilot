@@ -124,7 +124,7 @@ public class SystemInspector {
                 kube = kubernetes(ephemeral, material);
                 prom = material.prometheusUrl().isEmpty()
                         ? check("NOT_CONFIGURED", "Prometheus is not configured.", "Prometheus", null)
-                        : prometheus(material, namespace);
+                        : prometheus(material, namespace, container, List.of()).state;
             }
             WorkerCredentialVerifier.Check workerCheck;
             if (workerInput == null) {
@@ -280,11 +280,23 @@ public class SystemInspector {
             }
             Check kubeUnavailable = check("CONNECTION_UNAVAILABLE", "Kubernetes inspection credential is unavailable.", "Kubernetes", null);
             var kube = config.kubernetesUnavailable() ? new Kubernetes(kubeUnavailable, kubeUnavailable, null, List.of()) : kubernetes(target, config);
-            Check prom = !includeProbes ? check("NOT_COLLECTED", "Prometheus readiness is not part of resource polling.", "Prometheus", null)
-                    : config.prometheusUrl().isEmpty() ? check("NOT_CONFIGURED", "Prometheus is not configured.", "Prometheus", null)
-                    : config.prometheusUnavailable() ? check("CONNECTION_UNAVAILABLE", "Prometheus credential is unavailable.", "Prometheus", null)
-                    : prometheus(config, target.namespace());
-            return new Inspection(id, target.revision(), config.revision(), Instant.now(), api, kube.state, kube.metrics, prom, kube.workload, kube.pods);
+            PrometheusResult promResult;
+            if (!includeProbes) {
+                promResult = new PrometheusResult(
+                        check("NOT_COLLECTED", "Prometheus readiness is not part of resource polling.", "Prometheus", null),
+                        new Telemetry("NOT_COLLECTED", Instant.now(), "Prometheus", null, null, null));
+            } else if (config.prometheusUrl().isEmpty()) {
+                promResult = new PrometheusResult(
+                        check("NOT_CONFIGURED", "Prometheus is not configured.", "Prometheus", null),
+                        new Telemetry("NOT_CONFIGURED", Instant.now(), "Prometheus", null, null, null));
+            } else if (config.prometheusUnavailable()) {
+                promResult = new PrometheusResult(
+                        check("CONNECTION_UNAVAILABLE", "Prometheus credential is unavailable.", "Prometheus", null),
+                        new Telemetry("UNAVAILABLE", Instant.now(), "Prometheus", null, null, null));
+            } else {
+                promResult = prometheus(config, target.namespace(), target.container(), kube.pods);
+            }
+            return new Inspection(id, target.revision(), config.revision(), Instant.now(), api, kube.state, kube.metrics, promResult.state, kube.workload, kube.pods, promResult.telemetry);
         } finally { capacity.release(); }
     }
     private Check probe(String url, String ca, String token, boolean tls, String source) {
@@ -293,20 +305,84 @@ public class SystemInspector {
             return http(response.status(), source);
         } catch (Exception error) { return failure(error, source); }
     }
-    private Check prometheus(ConnectionStore.Material config, String namespace) {
+    private record PrometheusResult(Check state, Telemetry telemetry) {}
+    private static final java.util.regex.Pattern DNS_LABEL = java.util.regex.Pattern.compile("[a-z0-9]([-a-z0-9]*[a-z0-9])?");
+    private PrometheusResult prometheus(ConnectionStore.Material config, String namespace, String container, List<Pod> pods) {
         String base = config.prometheusUrl().replaceAll("/+$", "");
+        Instant now = Instant.now();
         try (var transport = new ReadOnlyHttp(policy, base, config.prometheusCa(), config.prometheusToken(), true)) {
             var ready = transport.get(base + "/-/ready");
-            if (ready.status() != 200) return http(ready.status(), "Prometheus readiness");
+            if (ready.status() != 200) {
+                return new PrometheusResult(http(ready.status(), "Prometheus readiness"),
+                        new Telemetry("UNAVAILABLE", now, "Prometheus", null, null, null));
+            }
             // Probe query availability without inventing application SLO mappings.
             String query = java.net.URLEncoder.encode("up{namespace=\"" + namespace + "\"}", java.nio.charset.StandardCharsets.UTF_8);
             var result = transport.get(base + "/api/v1/query?query=" + query);
-            if (result.status() != 200) return http(result.status(), "Prometheus query API");
+            if (result.status() != 200) {
+                return new PrometheusResult(http(result.status(), "Prometheus query API"),
+                        new Telemetry("UNAVAILABLE", now, "Prometheus", null, null, null));
+            }
             JsonNode data = json.readTree(result.body());
-            if (!"success".equals(data.path("status").asText()) || !data.path("data").path("result").isArray())
-                return check("INVALID_RESPONSE", "Monitoring returned an invalid query response.", "Prometheus query API", 200);
-            return check("READY", "Prometheus is ready; application metric mappings are not configured.", "Prometheus readiness/query API", 200);
-        } catch (Exception error) { return failure(error, "Prometheus"); }
+            if (!"success".equals(data.path("status").asText()) || !data.path("data").path("result").isArray()) {
+                return new PrometheusResult(
+                        check("INVALID_RESPONSE", "Monitoring returned an invalid query response.", "Prometheus query API", 200),
+                        new Telemetry("UNAVAILABLE", now, "Prometheus", null, null, null));
+            }
+            Check readyCheck = check("READY", "Prometheus is ready; application metric mappings are not configured.", "Prometheus readiness/query API", 200);
+            List<String> podNames = pods.stream()
+                    .map(Pod::name)
+                    .filter(name -> name != null && DNS_LABEL.matcher(name).matches())
+                    .distinct()
+                    .toList();
+            if (podNames.isEmpty() || !DNS_LABEL.matcher(namespace).matches() || !DNS_LABEL.matcher(container).matches()) {
+                return new PrometheusResult(readyCheck, new Telemetry("UNAVAILABLE", now, "Prometheus cAdvisor", null, null, null));
+            }
+            String podRegex = String.join("|", podNames);
+            BigDecimal diskBytes = queryScalar(transport, base,
+                    "sum(container_fs_usage_bytes{namespace=\"" + namespace + "\",pod=~\"" + podRegex + "\",container=\"" + container + "\"})", now);
+            BigDecimal netRx = queryScalar(transport, base,
+                    "sum(rate(container_network_receive_bytes_total{namespace=\"" + namespace + "\",pod=~\"" + podRegex + "\",interface!=\"lo\"}[2m]))", now);
+            BigDecimal netTx = queryScalar(transport, base,
+                    "sum(rate(container_network_transmit_bytes_total{namespace=\"" + namespace + "\",pod=~\"" + podRegex + "\",interface!=\"lo\"}[2m]))", now);
+            boolean anySample = diskBytes != null || netRx != null || netTx != null;
+            return new PrometheusResult(readyCheck, new Telemetry(
+                    anySample ? "READY" : "NO_DATA",
+                    Instant.now(),
+                    "Prometheus cAdvisor",
+                    diskBytes,
+                    netRx,
+                    netTx));
+        } catch (Exception error) {
+            return new PrometheusResult(failure(error, "Prometheus"),
+                    new Telemetry("UNAVAILABLE", now, "Prometheus", null, null, null));
+        }
+    }
+    private BigDecimal queryScalar(ReadOnlyHttp transport, String base, String promql, Instant now) {
+        try {
+            String encoded = java.net.URLEncoder.encode(promql, java.nio.charset.StandardCharsets.UTF_8);
+            var response = transport.get(base + "/api/v1/query?query=" + encoded);
+            if (response.status() != 200) return null;
+            JsonNode root = json.readTree(response.body());
+            if (!"success".equals(root.path("status").asText())) return null;
+            JsonNode results = root.path("data").path("result");
+            if (!results.isArray() || results.isEmpty()) return null;
+            JsonNode pair = results.get(0).path("value");
+            if (!pair.isArray() || pair.size() < 2) return null;
+            double sampleSeconds = pair.get(0).asDouble(Double.NaN);
+            if (!Double.isFinite(sampleSeconds)) return null;
+            long sampleMillis = Math.round(sampleSeconds * 1000.0);
+            long nowMillis = now.toEpochMilli();
+            if (sampleMillis < nowMillis - 120_000L || sampleMillis > nowMillis + 5_000L) return null;
+            String raw = pair.get(1).asText("");
+            if (raw.isEmpty() || raw.equalsIgnoreCase("NaN") || raw.equalsIgnoreCase("Inf") || raw.equalsIgnoreCase("+Inf") || raw.equalsIgnoreCase("-Inf")) {
+                return null;
+            }
+            BigDecimal value = new BigDecimal(raw);
+            return value.signum() < 0 ? null : value;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
     private record Kubernetes(Check state, Check metrics, Workload workload, List<Pod> pods) {}
     private Kubernetes kubernetes(Target target, ConnectionStore.Material config) {
