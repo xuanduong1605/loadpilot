@@ -48,6 +48,7 @@ const kindIcon: Record<Kind, IconName> = {
 const statusTones: Partial<Record<string, 'neutral' | 'info' | 'warning' | 'success' | 'danger'>> = {
   DRAFT: 'warning',
   QUEUED: 'info',
+  SUBMITTING: 'info',
   STARTING: 'info',
   RUNNING: 'info',
   STOPPING: 'warning',

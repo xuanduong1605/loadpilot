@@ -74,7 +74,7 @@ const fresh = (at: string | null, age: number) => at !== null && Number.isFinite
 function runTone(status?: string): 'neutral' | 'info' | 'success' | 'warning' | 'danger' {
   if (!status) return 'neutral';
   if (status === 'COMPLETED') return 'success';
-  if (['RUNNING', 'QUEUED', 'STARTING'].includes(status)) return 'info';
+  if (['RUNNING', 'QUEUED', 'SUBMITTING', 'STARTING'].includes(status)) return 'info';
   if (status === 'STOPPING') return 'warning';
   if (['FAILED', 'RECOVERY_REQUIRED'].includes(status)) return 'danger';
   return 'neutral';
@@ -226,8 +226,15 @@ export function LiveMonitor() {
   const memoryMiB = cpuReady && metrics?.resources.memoryBytes != null ? metrics.resources.memoryBytes / 1048576 : null;
 
   const cleanupVerified = Boolean(monitoring?.monitor.finished && monitoring.monitor.cleanupVerified);
+  const noWorkerCreated = Boolean(monitoring?.monitor.finished && monitoring.monitor.outcome === 'NO_WORKER');
   const cleanupPending = Boolean(monitoring?.enabled && isFinished && !monitoring.monitor.finished);
-  const cleanupLabel = cleanupVerified ? 'Cleanup verified' : cleanupPending ? 'Verifying cleanup…' : 'Cleanup unverified';
+  const cleanupLabel = cleanupVerified
+    ? 'Cleanup verified'
+    : noWorkerCreated
+      ? 'No worker created'
+      : cleanupPending
+        ? 'Verifying cleanup…'
+        : 'Cleanup unverified';
   const cleanupTone = cleanupVerified ? 'success' : cleanupPending ? 'warning' : 'neutral';
 
   const runDisplay = snapshot

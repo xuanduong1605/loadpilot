@@ -12,6 +12,7 @@ import { useConnectionChecks, connectionStatus } from '../targets/connection-che
 import type { ConnectionPolicy } from '../targets/connection-types';
 import type { Entry } from '../experiments/experiment-records';
 import { resolveExperimentName, resolveRunResultName, useExperimentNames } from '../experiments/experiment-names';
+import { ClusterMetrics } from './cluster-metrics';
 import styles from './overview.module.css';
 
 type ScenarioSummaryPage = { total: number };
@@ -269,6 +270,8 @@ export function Overview() {
           <span className={styles.healthValue}>{snapshotsDisplay}</span>
         </Link>
       </div>
+
+      <ClusterMetrics />
 
       <section className={styles.noticePanel} aria-labelledby="dashboard-notices-title">
         <div className={styles.panelHead}>
