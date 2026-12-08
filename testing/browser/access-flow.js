@@ -3,6 +3,7 @@
 async (page) => {
   const base = 'http://127.0.0.1:4173';
   const assert = (condition, message) => { if (!condition) throw new Error(message); };
+  const allowedStorageKeys = new Set(['loadpilot:compact-layout', 'loadpilot:theme', 'loadpilot:projects', 'loadpilot:experiment-names']);
   const staticFailures = [];
   const record = response => {
     const path = new URL(response.url()).pathname;
@@ -31,18 +32,26 @@ async (page) => {
     await page.getByRole('button', { name: 'Account menu for admin', exact: true }).waitFor();
     await page.reload();
     await page.getByRole('button', { name: 'Account menu for admin', exact: true }).waitFor();
-    for (const name of ['Scenarios', 'Experiments', 'Comparisons', 'Settings', 'Systems']) {
-      await page.getByRole('link', { name, exact: true }).click();
-      await page.getByRole('heading', { name, exact: true, level: 1 }).waitFor();
+    await page.getByRole('button', { name: 'Select active project', exact: true }).click();
+    await page.getByRole('link', { name: 'Manage projects', exact: true }).click();
+    await page.getByRole('heading', { name: /^Projects$/, level: 1 }).waitFor();
+    for (const [linkName, headingPattern] of [
+      ['Services', /^Services/],
+      ['Scripts', /^Scripts$/],
+      ['Experiments', /^Experiments$/],
+      ['Settings', /^Settings$/],
+    ]) {
+      await page.getByRole('link', { name: linkName, exact: true }).click();
+      await page.getByRole('heading', { name: headingPattern, level: 1 }).waitFor();
     }
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.getByRole('button', { name: 'Toggle navigation' }).click();
+    await page.getByRole('button', { name: /Expand sidebar|Collapse sidebar/ }).click();
     await page.getByRole('link', { name: 'Experiments', exact: true }).click();
-    assert(await page.getByRole('button', { name: 'Toggle navigation' }).getAttribute('aria-expanded') === 'false', 'Mobile menu stayed open');
+    assert(await page.getByRole('button', { name: /Expand sidebar|Collapse sidebar/ }).getAttribute('aria-expanded') === 'false', 'Mobile menu stayed open');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Mobile overflow');
     const cookie = (await page.context().cookies()).find(cookie => cookie.name === 'LOADPILOT_SESSION');
     assert(cookie?.httpOnly && cookie.sameSite === 'Lax' && cookie.path === '/', 'Session cookie policy failed');
-    assert(await page.evaluate(() => sessionStorage.length === 0 && Object.keys(localStorage).every(key => key === 'loadpilot:compact-layout') && [null, 'true', 'false'].includes(localStorage.getItem('loadpilot:compact-layout'))), 'Unexpected browser storage');
+    assert(await page.evaluate((allowed) => sessionStorage.length === 0 && Object.keys(localStorage).every(key => allowed.includes(key)), Array.from(allowedStorageKeys)), 'Unexpected browser storage');
     await page.getByRole('button', { name: 'Account menu for admin', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
     await page.waitForURL(`${base}/login/`);

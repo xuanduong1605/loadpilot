@@ -40,3 +40,11 @@ test('rejects embedded URL credentials, non-TLS Kubernetes, unsupported workload
     { ...file(), connection: { ...file().connection, kubernetesToken: 'token with spaces' } }
   ]) assert.throws(() => readConnectionFile(JSON.stringify(value)), /connection file/);
 });
+test('rejects private keys or malformed CA PEM blocks in connection bundles', () => {
+  for (const badCa of ['-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----', 'not-a-pem-cert']) {
+    assert.throws(
+      () => readConnectionFile(JSON.stringify({ ...file(), connection: { ...file().connection, kubernetesCa: badCa } })),
+      /PEM X\.509 certificates/,
+    );
+  }
+});
