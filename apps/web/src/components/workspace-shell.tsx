@@ -1,8 +1,8 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AssistantDockProvider, useAssistantDock } from './assistant-dock';
 import { AssistantDockPanel } from './assistant-dock-panel';
 import { BrandLink } from './brand-link';
@@ -17,13 +17,9 @@ type NavGroup = { heading: string; items: Destination[] };
 
 const navGroups: NavGroup[] = [
   {
-    heading: 'Overview',
-    items: [{ href: '/', label: 'Dashboard', icon: 'grid' }],
-  },
-  {
-    heading: 'Infrastructure',
+    heading: 'Workspace',
     items: [
-      { href: '/projects/', label: 'Projects', icon: 'layers' },
+      { href: '/', label: 'Dashboard', icon: 'grid' },
       { href: '/targets/', label: 'Services', icon: 'server' },
     ],
   },
@@ -51,6 +47,26 @@ function subscribeToScreen(callback: () => void) {
   return () => media.removeEventListener('change', callback);
 }
 
+function NavigationCollapseObserver({ onNavigated }: { onNavigated: () => void }) {
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const navigationKey = [
+    pathname,
+    searchParams.get('id') ?? '',
+    searchParams.get('run') ?? '',
+    searchParams.get('snapshot') ?? '',
+  ].join('|');
+  const previousKey = useRef(navigationKey);
+
+  useEffect(() => {
+    if (previousKey.current === navigationKey) return;
+    previousKey.current = navigationKey;
+    onNavigated();
+  }, [navigationKey, onNavigated]);
+
+  return null;
+}
+
 function WorkspaceShellInner({ children, account }: { children: React.ReactNode; account?: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -68,6 +84,7 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
   const dock = useAssistantDock();
   const expanded = preference ?? wide;
   const onAssistantPage = pathname === '/assistant' || pathname.startsWith('/assistant/');
+  const onProjectsPage = pathname === '/projects' || pathname.startsWith('/projects/');
   const toggle = useRef<HTMLButtonElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const pickerTriggerRef = useRef<HTMLButtonElement>(null);
@@ -106,6 +123,10 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [pickerOpen]);
+
+  const collapseSidebar = useCallback(() => {
+    setPreference(false);
+  }, []);
 
   function handleNavigate() {
     if (!wide) setPreference(false);
@@ -165,7 +186,8 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
               aria-haspopup="listbox"
               aria-expanded={pickerOpen}
               aria-label="Select active project"
-              title="Select active project"
+              title="Switch or manage projects"
+              data-active={onProjectsPage ? 'true' : undefined}
               onClick={() => setPickerOpen(open => !open)}
             >
               <Icon name="layers" width={14} height={14} />
@@ -245,7 +267,7 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
                     <span>New project</span>
                   </Link>
                   <Link href="/projects/" onClick={() => setPickerOpen(false)}>
-                    <span>All projects</span>
+                    <span>Manage projects</span>
                   </Link>
                 </div>
               </div>
@@ -315,6 +337,9 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
         <AssistantDockPanel />
       </div>
 
+      <Suspense fallback={null}>
+        <NavigationCollapseObserver onNavigated={collapseSidebar} />
+      </Suspense>
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </div>
   );

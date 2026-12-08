@@ -87,6 +87,12 @@
   background: var(--surface-hover);
 }
 
+.systemTrigger[data-active='true'] {
+  border-color: var(--primary);
+  background: var(--surface-active);
+  color: var(--primary);
+}
+
 .systemTriggerLabel {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -301,9 +307,16 @@
   }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .body:not(:has(> [data-dragging='true'])) {
+    transition: grid-template-columns 180ms cubic-bezier(0.2, 0, 0, 1);
+  }
+}
+
 .sidebar {
   border-inline-end: 1px solid var(--line);
   background: var(--chrome);
+  overflow-x: clip;
 }
 
 .sidebarControls {
@@ -472,19 +485,23 @@
 
 @media (max-width: 760px) {
   .workspace { --sidebar-inset: 6px; }
-  .topDivider, .systemPicker { display: none; }
+  .topDivider { display: none; }
+  .topbar { gap: 6px; padding-inline: 8px 10px; }
+  .topLeft { gap: 6px; flex: 1 1 auto; }
+  .systemPicker { max-width: 150px; }
+  .systemTrigger { max-width: 100%; padding: 0 8px; }
   .searchTrigger {
     flex: 0 0 auto;
-    width: 34px;
+    width: 32px;
+    height: 32px;
     justify-content: center;
     padding: 0;
-    margin-left: auto;
   }
   .searchLabel,
   .assistantToggleLabel { display: none; }
   .assistantToggle { width: 32px; padding: 0; justify-content: center; }
+  .accountArea { gap: 6px; }
   .body { position: relative; grid-template-columns: 52px minmax(0, 1fr); }
-  .topbar { padding-inline: 10px 12px; }
   .scrim {
     display: block;
     position: fixed;
@@ -505,5 +522,11 @@
   .content {
     grid-column: 2;
     padding-block: var(--workspace-padding-small, 16px) 44px;
+  }
+}
+
+@media (max-width: 520px) {
+  .topbar a[aria-label='Loadpilot home'] > span:last-child {
+    display: none;
   }
 }

@@ -209,10 +209,18 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           value={query}
           onChange={event => setQuery(event.target.value)}
         />
-        <kbd className={styles.escKey}>Esc</kbd>
+        {loadingResources && <span className={styles.syncing} role="status">Syncing…</span>}
+        <button
+          type="button"
+          className={styles.closeButton}
+          aria-label="Close search"
+          onClick={onClose}
+        >
+          <Icon name="close" width={15} height={15} />
+        </button>
       </div>
 
-      <div className={styles.results} role="listbox" aria-label="Matching commands">
+      <div className={styles.results} role="listbox" aria-label="Matching commands" aria-busy={loadingResources}>
         {grouped.length === 0 ? (
           <div className={styles.empty}>
             <p>No matching resources or commands for “{query}”.</p>
@@ -243,13 +251,6 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
             </div>
           ))
         )}
-      </div>
-
-      <div className={styles.footer}>
-        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
-        <span><kbd>Enter</kbd> open</span>
-        <span><kbd>Esc</kbd> close</span>
-        {loadingResources && <span className={styles.syncing}>Syncing workspace…</span>}
       </div>
     </dialog>
   );

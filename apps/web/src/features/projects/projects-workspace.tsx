@@ -2,9 +2,9 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Button, Notice, TextField } from '../../components/form-controls';
-import { PageHeading, StatusBadge } from '../../components/console-ui';
+import { PageHeading } from '../../components/console-ui';
 import { Icon } from '../../components/icon';
 import { useSystemScope } from '../../components/system-scope';
 import { mutate } from '../../lib/api';
@@ -12,6 +12,19 @@ import { CONNECTION_FILE_LIMIT, readConnectionFile } from '../targets/connection
 import { isDnsLabel, isValidBearerToken, validateEndpointUrl, validatePemCertificate } from '../targets/registration-validation';
 import { removeStoredProject, saveProjectMeta, type Project } from './project-store';
 import styles from './projects.module.css';
+
+function summarizeServices(project: Project): string {
+  if (project.services.length === 0) return 'No services yet';
+  const names = project.services.slice(0, 2).map(svc => svc.deployment || svc.name);
+  const rest = project.services.length - names.length;
+  return rest > 0 ? `${names.join(', ')} +${rest} more` : names.join(', ');
+}
+
+function summarizeConnection(project: Project): string {
+  if (project.hasWorkerConnection) return 'Cluster & worker ready';
+  if (project.hasClusterConnection) return 'Read-only inspection';
+  return 'Not configured';
+}
 
 export function ProjectsWorkspace() {
   const router = useRouter();
@@ -24,6 +37,7 @@ export function ProjectsWorkspace() {
     refresh,
   } = useSystemScope();
 
+  const [query, setQuery] = useState('');
   const [creating, setCreating] = useState(params.get('new') === '1');
   const [editingNs, setEditingNs] = useState<string | null>(null);
   const [nameInput, setNameInput] = useState('');
@@ -65,6 +79,17 @@ export function ProjectsWorkspace() {
       setConnectNs(null);
     }
   }, [params]);
+
+  const filteredProjects = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return projects;
+    return projects.filter(project => {
+      const servicesText = project.services.map(svc => `${svc.name} ${svc.deployment}`).join(' ');
+      return `${project.name} ${project.namespace} ${project.defaultBaseUrl ?? ''} ${servicesText}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [projects, query]);
 
   function openCreate() {
     setEditingNs(null);
@@ -272,7 +297,7 @@ export function ProjectsWorkspace() {
   const showingForm = creating || Boolean(editingNs);
 
   return (
-    <div className={styles.layout}>
+    <>
       <PageHeading
         title={editingNs ? `Edit project · ${editingNs}` : creating ? 'New project' : 'Projects'}
         breadcrumbs={
@@ -284,20 +309,15 @@ export function ProjectsWorkspace() {
         }
         actions={
           !showingForm && (
-            <>
-              <Button variant="secondary" disabled={loading} onClick={refresh}>
-                <Icon name="refresh" width={14} height={14} />Refresh
-              </Button>
-              <Button onClick={openCreate}>
-                <Icon name="plus" width={15} height={15} />New project
-              </Button>
-            </>
+            <Button onClick={openCreate}>
+              <Icon name="plus" width={15} height={15} />New project
+            </Button>
           )
         }
       />
 
       {showingForm ? (
-        <form className={styles.panel} onSubmit={event => void submitProject(event)} noValidate aria-busy={savingMeta}>
+        <form className={styles.formPanel} onSubmit={event => void submitProject(event)} noValidate aria-busy={savingMeta}>
           <div className={styles.formBody}>
             <div className={styles.formGrid}>
               <TextField
@@ -353,270 +373,340 @@ export function ProjectsWorkspace() {
         </form>
       ) : (
         <>
-        {listError && <Notice title="Cannot remove project" tone="error">{listError}</Notice>}
-        <section className={styles.panel} aria-label="Projects list">
-        {loading && projects.length === 0 ? (
-          <p className={styles.emptyState} role="status">Loading projects…</p>
-        ) : projects.length === 0 ? (
-          <div className={styles.emptyState}>
-            <strong>No projects yet</strong>
-            <Button onClick={openCreate}>
-              <Icon name="plus" width={15} height={15} />New project
-            </Button>
-          </div>
-        ) : (
-          <ul className={styles.projectList}>
-            {projects.map(project => {
-              const active = selectedProjectNamespace === project.namespace;
-              const serviceCount = project.services.length;
-              const isConnecting = connectNs === project.namespace;
-              return (
-                <li key={project.namespace} className={styles.projectItem} data-active={active || undefined}>
-                  <div className={styles.projectRow}>
-                    <button
-                      type="button"
-                      className={styles.projectMain}
-                      onClick={() => setSelectedProjectNamespace(project.namespace)}
-                    >
-                      <span className={styles.projectInfo}>
-                        <span className={styles.projectNameLine}>
-                          <strong>{project.name}</strong>
-                          {project.hasClusterConnection && <StatusBadge tone="success">Cluster connected</StatusBadge>}
-                          {project.hasWorkerConnection && <StatusBadge tone="neutral">Worker ready</StatusBadge>}
-                          {project.productionLocked && <StatusBadge tone="warning">Production lock</StatusBadge>}
-                        </span>
-                        <span className={styles.projectSub}>
-                          {project.name !== project.namespace && (
-                            <>
-                              <code>{project.namespace}</code>
-                              <span>·</span>
-                            </>
-                          )}
-                          <span>{serviceCount} {serviceCount === 1 ? 'service' : 'services'}</span>
-                          {project.defaultBaseUrl && (
-                            <>
-                              <span>·</span>
-                              <code>{project.defaultBaseUrl}</code>
-                            </>
-                          )}
-                        </span>
-                      </span>
-                    </button>
+          {listError && <Notice title="Cannot remove project" tone="error">{listError}</Notice>}
 
-                    <div className={styles.projectActions}>
-                      <Link
-                        className={styles.actionPrimary}
-                        href={`/targets/detail/?new=1&project=${encodeURIComponent(project.namespace)}`}
-                      >
-                        <Icon name="plus" width={13} height={13} />Add service
-                      </Link>
-                      <button
-                        type="button"
-                        className={styles.actionBtn}
-                        aria-expanded={isConnecting}
-                        onClick={() => (isConnecting ? setConnectNs(null) : openConnect(project))}
-                      >
-                        <Icon name="lock" width={13} height={13} />
-                        {project.hasClusterConnection ? 'Cluster' : 'Connect cluster'}
-                      </button>
-                      <button type="button" className={styles.actionBtn} onClick={() => openEdit(project)}>
-                        Edit
-                      </button>
-                      {serviceCount === 0 && (
-                        confirmDeleteNs === project.namespace ? (
-                          <>
-                            <button
-                              type="button"
-                              className={styles.actionBtn}
-                              onClick={() => void deleteProject(project.namespace)}
-                            >
-                              Confirm remove
-                            </button>
-                            <button
-                              type="button"
-                              className={styles.actionBtn}
-                              onClick={() => setConfirmDeleteNs(null)}
-                            >
-                              Cancel
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            className={styles.actionBtn}
-                            onClick={() => { setListError(''); setConfirmDeleteNs(project.namespace); }}
-                          >
-                            Remove
-                          </button>
-                        )
-                      )}
-                    </div>
-                  </div>
+          {loading && projects.length === 0 ? (
+            <p role="status">Loading projects…</p>
+          ) : projects.length === 0 ? (
+            <section className={styles.emptyPanel}>
+              <h2>No projects yet</h2>
+              <div className={styles.formActions}>
+                <Button onClick={openCreate}>
+                  <Icon name="plus" width={15} height={15} />New project
+                </Button>
+              </div>
+            </section>
+          ) : (
+            <section className={styles.listPanel} aria-label="Projects list">
+              <div className={styles.filters}>
+                <label className={styles.search}>
+                  <Icon name="search" width={16} height={16} />
+                  <span className={styles.srOnly}>Search projects</span>
+                  <input
+                    type="search"
+                    value={query}
+                    onChange={event => setQuery(event.target.value)}
+                    placeholder="Search projects…"
+                  />
+                </label>
+                {query && (
+                  <button className={styles.clear} type="button" onClick={() => setQuery('')}>
+                    Clear
+                  </button>
+                )}
+                <div className={styles.extraControls}>
+                  <span className={styles.resultCount} role="status">
+                    {query
+                      ? `${filteredProjects.length} of ${projects.length}`
+                      : `${projects.length} ${projects.length === 1 ? 'project' : 'projects'}`}
+                  </span>
+                  <Button variant="secondary" disabled={loading} onClick={refresh} aria-label="Refresh projects">
+                    <Icon name="refresh" width={14} height={14} />Refresh
+                  </Button>
+                </div>
+              </div>
 
-                  {isConnecting && (
-                    <form
-                      className={styles.connectDrawer}
-                      onSubmit={event => void submitProjectConnection(event, project)}
-                      noValidate
-                      aria-busy={savingConn}
-                    >
-                      <div className={styles.connectHead}>
-                        <div>
-                          <strong>Cluster connection · {project.name}</strong>
-                          <p>Shared by all services in <code>{project.namespace}</code>.</p>
-                        </div>
-                        <div>
-                          <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={event => void onBundleFile(event)} />
-                          <Button variant="secondary" onClick={() => fileRef.current?.click()}>
-                            <Icon name="upload" width={13} height={13} />Import JSON bundle
-                          </Button>
-                        </div>
-                      </div>
+              {filteredProjects.length === 0 ? (
+                <div className={styles.noMatches}>
+                  <p>No projects match “{query}”.</p>
+                  <Button variant="secondary" onClick={() => setQuery('')}>Clear search</Button>
+                </div>
+              ) : (
+                <div className={styles.scroll} role="region" aria-label="Projects table" tabIndex={0}>
+                  <table className={styles.table}>
+                    <thead>
+                      <tr>
+                        <th scope="col">Project</th>
+                        <th scope="col" className={styles.context}>Services</th>
+                        <th scope="col" className={styles.context}>Connection</th>
+                        <th scope="col" className={styles.actionsHeader}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredProjects.map(project => {
+                        const active = selectedProjectNamespace === project.namespace;
+                        const serviceCount = project.services.length;
+                        const isConnecting = connectNs === project.namespace;
+                        const subtitle = project.defaultBaseUrl
+                          || (project.name !== project.namespace ? project.namespace : 'Kubernetes namespace');
 
-                      {connNotice && <Notice title="Bundle imported">{connNotice}</Notice>}
+                        return (
+                          <Fragment key={project.namespace}>
+                            <tr data-active={active || undefined}>
+                              <th scope="row">
+                                <Link
+                                  className={styles.identity}
+                                  href="/targets/"
+                                  onClick={() => setSelectedProjectNamespace(project.namespace)}
+                                >
+                                  <span className={styles.projectIcon}>
+                                    <Icon name="layers" width={18} height={18} />
+                                  </span>
+                                  <span>
+                                    <strong className={styles.projectTitleRow}>
+                                      <span>{project.name}</span>
+                                      {active && projects.length > 1 && <span className={styles.activeTag}>Active</span>}
+                                      {project.productionLocked && (
+                                        <span className={styles.lockTag}>Production lock</span>
+                                      )}
+                                    </strong>
+                                    <small>{subtitle}</small>
+                                  </span>
+                                </Link>
+                              </th>
 
-                      <div className={styles.formGrid}>
-                        <TextField
-                          id={`proj-kube-url-${project.namespace}`}
-                          label="Kubernetes API URL *"
-                          type="url"
-                          value={kubeUrl}
-                          placeholder="https://127.0.0.1:16443"
-                          onChange={event => setKubeUrl(event.target.value)}
-                        />
-                        <TextField
-                          id={`proj-kube-token-${project.namespace}`}
-                          label={project.hasClusterConnection ? 'Read-only token (leave blank to keep current)' : 'Read-only ServiceAccount token *'}
-                          type="password"
-                          autoComplete="off"
-                          value={kubeToken}
-                          placeholder="Paste bearer token"
-                          onChange={event => setKubeToken(event.target.value)}
-                        />
-                      </div>
+                              <td className={styles.context}>
+                                <Link
+                                  className={styles.servicesCell}
+                                  href="/targets/"
+                                  onClick={() => setSelectedProjectNamespace(project.namespace)}
+                                >
+                                  <span className={styles.workload}>
+                                    {serviceCount} {serviceCount === 1 ? 'service' : 'services'}
+                                  </span>
+                                  <small>{summarizeServices(project)}</small>
+                                </Link>
+                              </td>
 
-                      <label className={styles.lockRow}>
-                        <input type="checkbox" checked={readOnlyAck} onChange={event => setReadOnlyAck(event.target.checked)} />
-                        <span>Read-only inspection token scoped to {project.namespace}</span>
-                      </label>
+                              <td className={styles.context}>
+                                <span
+                                  className={styles.status}
+                                  data-tone={project.hasClusterConnection ? 'success' : 'neutral'}
+                                >
+                                  {project.hasClusterConnection ? 'Connected' : 'Not connected'}
+                                </span>
+                                <small>{summarizeConnection(project)}</small>
+                              </td>
 
-                      <details className={styles.inlineDetails} open={Boolean(kubeCa || promUrl || promCa)}>
-                        <summary>Optional: Custom CA &amp; Prometheus</summary>
-                        <div className={styles.detailsBody}>
-                          <label className={styles.textareaField}>
-                            <span>Cluster CA certificate (PEM)</span>
-                            <textarea
-                              rows={3}
-                              value={kubeCa}
-                              placeholder="-----BEGIN CERTIFICATE-----"
-                              onChange={event => setKubeCa(event.target.value)}
-                            />
-                          </label>
-                          <div className={styles.formGrid}>
-                            <TextField
-                              id={`proj-prom-url-${project.namespace}`}
-                              label="Prometheus URL (https)"
-                              type="url"
-                              value={promUrl}
-                              placeholder="https://127.0.0.1:19090"
-                              onChange={event => setPromUrl(event.target.value)}
-                            />
-                            <TextField
-                              id={`proj-prom-token-${project.namespace}`}
-                              label="Prometheus bearer token (optional)"
-                              type="password"
-                              autoComplete="off"
-                              value={promToken}
-                              onChange={event => setPromToken(event.target.value)}
-                            />
-                          </div>
-                          <label className={styles.textareaField}>
-                            <span>Prometheus CA certificate (PEM, optional)</span>
-                            <textarea
-                              rows={2}
-                              value={promCa}
-                              placeholder="-----BEGIN CERTIFICATE-----"
-                              onChange={event => setPromCa(event.target.value)}
-                            />
-                          </label>
-                        </div>
-                      </details>
+                              <td className={styles.actionsCell}>
+                                <div className={styles.rowActions}>
+                                  <Link
+                                    className={styles.actionBtn}
+                                    href={`/targets/detail/?new=1&project=${encodeURIComponent(project.namespace)}`}
+                                  >
+                                    <Icon name="plus" width={13} height={13} />Add service
+                                  </Link>
+                                  <button
+                                    type="button"
+                                    className={styles.actionBtn}
+                                    aria-expanded={isConnecting}
+                                    onClick={() => (isConnecting ? setConnectNs(null) : openConnect(project))}
+                                  >
+                                    <Icon name="lock" width={13} height={13} />
+                                    {project.hasClusterConnection ? 'Cluster' : 'Connect'}
+                                  </button>
+                                  <button type="button" className={styles.actionBtn} onClick={() => openEdit(project)}>
+                                    Edit
+                                  </button>
+                                  {serviceCount === 0 && (
+                                    confirmDeleteNs === project.namespace ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          className={styles.actionDanger}
+                                          onClick={() => void deleteProject(project.namespace)}
+                                        >
+                                          Confirm remove
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className={styles.actionBtn}
+                                          onClick={() => setConfirmDeleteNs(null)}
+                                        >
+                                          Cancel
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        className={styles.actionBtn}
+                                        onClick={() => { setListError(''); setConfirmDeleteNs(project.namespace); }}
+                                      >
+                                        Remove
+                                      </button>
+                                    )
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
 
-                      <details className={styles.inlineDetails} open={includeWorker} onToggle={event => setIncludeWorker(event.currentTarget.open)}>
-                        <summary>Optional: Shared k6 Worker credential</summary>
-                        <div className={styles.detailsBody}>
-                          <div className={styles.formGrid}>
-                            <TextField
-                              id={`proj-worker-url-${project.namespace}`}
-                              label="Worker Kubernetes API URL *"
-                              type="url"
-                              value={workerUrl}
-                              placeholder="https://127.0.0.1:16443"
-                              onChange={event => setWorkerUrl(event.target.value)}
-                            />
-                            <TextField
-                              id={`proj-worker-ns-${project.namespace}`}
-                              label="Runner namespace *"
-                              value={workerNs}
-                              placeholder="loadpilot-workers"
-                              onChange={event => setWorkerNs(event.target.value)}
-                            />
-                          </div>
-                          <TextField
-                            id={`proj-worker-token-${project.namespace}`}
-                            label="Worker ServiceAccount token *"
-                            type="password"
-                            autoComplete="off"
-                            value={workerToken}
-                            placeholder="Paste runner bearer token"
-                            onChange={event => setWorkerToken(event.target.value)}
-                          />
-                          <label className={styles.textareaField}>
-                            <span>Worker CA certificate (PEM, optional)</span>
-                            <textarea
-                              rows={2}
-                              value={workerCa}
-                              placeholder="-----BEGIN CERTIFICATE-----"
-                              onChange={event => setWorkerCa(event.target.value)}
-                            />
-                          </label>
-                          <label className={styles.lockRow}>
-                            <input type="checkbox" checked={workerAck} onChange={event => setWorkerAck(event.target.checked)} />
-                            <span>Runner token scoped to the approved runner namespace</span>
-                          </label>
-                        </div>
-                      </details>
+                            {isConnecting && (
+                              <tr className={styles.drawerRow}>
+                                <td colSpan={4}>
+                                  <form
+                                    className={styles.connectDrawer}
+                                    onSubmit={event => void submitProjectConnection(event, project)}
+                                    noValidate
+                                    aria-busy={savingConn}
+                                  >
+                                    <div className={styles.connectHead}>
+                                      <div>
+                                        <strong>Cluster connection · {project.name}</strong>
+                                        <p>Shared by all services in <code>{project.namespace}</code>.</p>
+                                      </div>
+                                      <div>
+                                        <input
+                                          ref={fileRef}
+                                          type="file"
+                                          accept=".json,application/json"
+                                          hidden
+                                          onChange={event => void onBundleFile(event)}
+                                        />
+                                        <Button variant="secondary" onClick={() => fileRef.current?.click()}>
+                                          <Icon name="upload" width={13} height={13} />Import JSON bundle
+                                        </Button>
+                                      </div>
+                                    </div>
 
-                      {connError && <p className={styles.errorText} role="alert">{connError}</p>}
+                                    {connNotice && <Notice title="Bundle imported">{connNotice}</Notice>}
 
-                      <div className={styles.formActions}>
-                        <Button type="submit" busy={savingConn}>Save cluster connection</Button>
-                        <Button variant="secondary" disabled={savingConn} onClick={() => setConnectNs(null)}>Cancel</Button>
-                      </div>
-                    </form>
-                  )}
+                                    <div className={styles.formGrid}>
+                                      <TextField
+                                        id={`proj-kube-url-${project.namespace}`}
+                                        label="Kubernetes API URL *"
+                                        type="url"
+                                        value={kubeUrl}
+                                        placeholder="https://127.0.0.1:16443"
+                                        onChange={event => setKubeUrl(event.target.value)}
+                                      />
+                                      <TextField
+                                        id={`proj-kube-token-${project.namespace}`}
+                                        label={project.hasClusterConnection ? 'Read-only token (leave blank to keep current)' : 'Read-only ServiceAccount token *'}
+                                        type="password"
+                                        autoComplete="off"
+                                        value={kubeToken}
+                                        placeholder="Paste bearer token"
+                                        onChange={event => setKubeToken(event.target.value)}
+                                      />
+                                    </div>
 
-                  {serviceCount > 0 && (
-                    <ul className={styles.serviceChips} aria-label={`Services in ${project.name}`}>
-                      {project.services.map(svc => (
-                        <li key={svc.id}>
-                          <Link href={`/targets/detail/?id=${encodeURIComponent(svc.id)}`} className={styles.serviceChip}>
-                            <Icon name="server" width={13} height={13} />
-                            <strong>{svc.name}</strong>
-                            <code>{svc.deployment}</code>
-                          </Link>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        </section>
+                                    <label className={styles.lockRow}>
+                                      <input type="checkbox" checked={readOnlyAck} onChange={event => setReadOnlyAck(event.target.checked)} />
+                                      <span>Read-only inspection token scoped to {project.namespace}</span>
+                                    </label>
+
+                                    <details className={styles.inlineDetails} open={Boolean(kubeCa || promUrl || promCa)}>
+                                      <summary>Optional: Custom CA &amp; Prometheus</summary>
+                                      <div className={styles.detailsBody}>
+                                        <label className={styles.textareaField}>
+                                          <span>Cluster CA certificate (PEM)</span>
+                                          <textarea
+                                            rows={3}
+                                            value={kubeCa}
+                                            placeholder="-----BEGIN CERTIFICATE-----"
+                                            onChange={event => setKubeCa(event.target.value)}
+                                          />
+                                        </label>
+                                        <div className={styles.formGrid}>
+                                          <TextField
+                                            id={`proj-prom-url-${project.namespace}`}
+                                            label="Prometheus URL (https)"
+                                            type="url"
+                                            value={promUrl}
+                                            placeholder="https://127.0.0.1:19090"
+                                            onChange={event => setPromUrl(event.target.value)}
+                                          />
+                                          <TextField
+                                            id={`proj-prom-token-${project.namespace}`}
+                                            label="Prometheus bearer token (optional)"
+                                            type="password"
+                                            autoComplete="off"
+                                            value={promToken}
+                                            onChange={event => setPromToken(event.target.value)}
+                                          />
+                                        </div>
+                                        <label className={styles.textareaField}>
+                                          <span>Prometheus CA certificate (PEM, optional)</span>
+                                          <textarea
+                                            rows={2}
+                                            value={promCa}
+                                            placeholder="-----BEGIN CERTIFICATE-----"
+                                            onChange={event => setPromCa(event.target.value)}
+                                          />
+                                        </label>
+                                      </div>
+                                    </details>
+
+                                    <details
+                                      className={styles.inlineDetails}
+                                      open={includeWorker}
+                                      onToggle={event => setIncludeWorker(event.currentTarget.open)}
+                                    >
+                                      <summary>Optional: Shared k6 Worker credential</summary>
+                                      <div className={styles.detailsBody}>
+                                        <div className={styles.formGrid}>
+                                          <TextField
+                                            id={`proj-worker-url-${project.namespace}`}
+                                            label="Worker Kubernetes API URL *"
+                                            type="url"
+                                            value={workerUrl}
+                                            placeholder="https://127.0.0.1:16443"
+                                            onChange={event => setWorkerUrl(event.target.value)}
+                                          />
+                                          <TextField
+                                            id={`proj-worker-ns-${project.namespace}`}
+                                            label="Runner namespace *"
+                                            value={workerNs}
+                                            placeholder="loadpilot-workers"
+                                            onChange={event => setWorkerNs(event.target.value)}
+                                          />
+                                        </div>
+                                        <TextField
+                                          id={`proj-worker-token-${project.namespace}`}
+                                          label="Worker ServiceAccount token *"
+                                          type="password"
+                                          autoComplete="off"
+                                          value={workerToken}
+                                          placeholder="Paste runner bearer token"
+                                          onChange={event => setWorkerToken(event.target.value)}
+                                        />
+                                        <label className={styles.textareaField}>
+                                          <span>Worker CA certificate (PEM, optional)</span>
+                                          <textarea
+                                            rows={2}
+                                            value={workerCa}
+                                            placeholder="-----BEGIN CERTIFICATE-----"
+                                            onChange={event => setWorkerCa(event.target.value)}
+                                          />
+                                        </label>
+                                        <label className={styles.lockRow}>
+                                          <input type="checkbox" checked={workerAck} onChange={event => setWorkerAck(event.target.checked)} />
+                                          <span>Runner token scoped to the approved runner namespace</span>
+                                        </label>
+                                      </div>
+                                    </details>
+
+                                    {connError && <p className={styles.errorText} role="alert">{connError}</p>}
+
+                                    <div className={styles.formActions}>
+                                      <Button type="submit" busy={savingConn}>Save cluster connection</Button>
+                                      <Button variant="secondary" disabled={savingConn} onClick={() => setConnectNs(null)}>Cancel</Button>
+                                    </div>
+                                  </form>
+                                </td>
+                              </tr>
+                            )}
+                          </Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
         </>
       )}
-    </div>
+    </>
   );
 }
