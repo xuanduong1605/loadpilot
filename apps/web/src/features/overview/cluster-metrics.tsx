@@ -2,7 +2,6 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Button } from '../../components/form-controls';
 import { Icon } from '../../components/icon';
 import { StatusBadge } from '../../components/console-ui';
 import { useSystemScope } from '../../components/system-scope';
@@ -15,7 +14,8 @@ import {
 import styles from './cluster-metrics.module.css';
 
 const MAX_AUTO_INSPECT = 6;
-const STALE_MS = 30_000;
+const POLL_INTERVAL_MS = 5_000;
+const STALE_MS = 20_000;
 
 function formatUtcTime(iso: string, subSecond = false) {
   const ms = Date.parse(iso);
@@ -31,12 +31,12 @@ function formatUtcTime(iso: string, subSecond = false) {
 }
 
 function niceCeiling(rawMax: number): number {
-  const target = Math.max(rawMax * 1.15, 3);
-  const rawStep = target / 3;
+  const target = Math.max(rawMax * 1.15, 2);
+  const rawStep = target / 2;
   const magnitude = 10 ** Math.floor(Math.log10(rawStep));
   const normalized = rawStep / magnitude;
-  const stepFactor = normalized <= 1 ? 1 : normalized <= 1.5 ? 1.5 : normalized <= 2 ? 2 : normalized <= 2.5 ? 2.5 : normalized <= 5 ? 5 : 10;
-  return stepFactor * magnitude * 3;
+  const stepFactor = normalized <= 1 ? 1 : normalized <= 1.5 ? 1.5 : normalized <= 2 ? 2 : normalized <= 2.5 ? 2.5 : normalized <= 3 ? 3 : normalized <= 5 ? 5 : 10;
+  return stepFactor * magnitude * 2;
 }
 
 type MetricKey = 'cpuMillicores' | 'memoryBytes' | 'diskBytes' | 'networkBytesPerSec';
@@ -72,13 +72,13 @@ function MetricGraph({
   const titleId = useId();
   const gradId = useId();
   const frame = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(520);
+  const [width, setWidth] = useState(260);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
 
   useEffect(() => {
     const element = frame.current;
     if (!element) return;
-    const resize = () => setWidth(Math.max(220, Math.floor(element.clientWidth)));
+    const resize = () => setWidth(Math.max(180, Math.floor(element.clientWidth)));
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(element);
@@ -107,14 +107,19 @@ function MetricGraph({
         ? 'var(--chart-network)'
         : 'var(--primary)';
 
-  const height = width < 380 ? 148 : 158;
-  const left = width < 380 ? 40 : 48;
-  const right = width - 12;
-  const top = 14;
-  const bottom = height - 26;
+  const formatTick = (v: number) =>
+    new Intl.NumberFormat(undefined, { maximumFractionDigits: v >= 100 ? 0 : 1 }).format(v);
 
   const maxObserved = Math.max(...validValues, refValue ?? 0, 1);
   const maximum = niceCeiling(maxObserved);
+  const yTicks = [0, maximum / 2, maximum];
+  const maxTickChars = Math.max(...yTicks.map(t => formatTick(t).length));
+
+  const height = 94;
+  const left = Math.max(30, maxTickChars * 7 + 10);
+  const right = width - 8;
+  const top = 12;
+  const bottom = height - 20;
 
   const first = history.length ? Date.parse(history[0].collectedAt) : 0;
   const last = history.length ? Date.parse(history.at(-1)!.collectedAt) : 0;
@@ -157,8 +162,6 @@ function MetricGraph({
   }
 
   const singleValue = validValues.length === 1 ? validValues[0] : null;
-  const formatTick = (v: number) =>
-    new Intl.NumberFormat(undefined, { maximumFractionDigits: v >= 100 ? 0 : 1 }).format(v);
 
   return (
     <div className={styles.graphPane}>
@@ -175,7 +178,7 @@ function MetricGraph({
           {activePoint ? (
             <span className={styles.graphMeta}>{formatUtcTime(activePoint.at, subSecond)} UTC</span>
           ) : refValue !== null ? (
-            <span className={styles.graphMeta}>/ {formatTick(refValue)} {unit} req</span>
+            <span className={styles.graphMeta}>/ {formatTick(refValue)} req</span>
           ) : secondaryMeta ? (
             <span className={styles.graphMeta}>{secondaryMeta}</span>
           ) : null}
@@ -197,7 +200,7 @@ function MetricGraph({
             onMouseLeave={() => setHoveredIndex(null)}
           >
             <title id={titleId}>
-              {title} in {unit}; {validValues.length} valid observation{validValues.length === 1 ? '' : 's'}
+              {title}: {displayValue !== null ? `${formatTick(displayValue)} ${unit}` : 'no data'}; {validValues.length} observation{validValues.length === 1 ? '' : 's'}
             </title>
             <defs>
               <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">
@@ -206,13 +209,12 @@ function MetricGraph({
               </linearGradient>
             </defs>
 
-            {[0, 1, 2, 3].map(step => {
-              const tick = (maximum * step) / 3;
+            {yTicks.map((tick, step) => {
               const py = y(tick);
               return (
                 <g key={step}>
                   <line x1={left} x2={right} y1={py} y2={py} className={styles.chartGrid} />
-                  <text x={left - 8} y={py + 3.5} textAnchor="end" className={styles.chartLabel}>
+                  <text x={left - 6} y={py + 3.5} textAnchor="end" className={styles.chartLabel}>
                     {formatTick(tick)}
                   </text>
                 </g>
@@ -254,13 +256,10 @@ function MetricGraph({
                   key={`${history[idx].collectedAt}-${idx}`}
                   cx={x(idx)}
                   cy={y(value)}
-                  r={hoveredIndex === idx ? 5 : 3.5}
+                  r={hoveredIndex === idx ? 4.5 : values.length > 10 ? 2.25 : 3}
                   fill={strokeVar}
                   className={styles.chartDot}
-                  tabIndex={0}
                   onMouseEnter={() => setHoveredIndex(idx)}
-                  onFocus={() => setHoveredIndex(idx)}
-                  onBlur={() => setHoveredIndex(null)}
                 >
                   <title>
                     {formatUtcTime(history[idx].collectedAt, subSecond)} UTC: {formatTick(value)} {unit}
@@ -271,14 +270,14 @@ function MetricGraph({
 
             <text
               x={singleInstant ? (left + right) / 2 : left}
-              y={height - 7}
+              y={height - 4}
               textAnchor={singleInstant ? 'middle' : 'start'}
               className={styles.chartLabel}
             >
               {formatUtcTime(history[0].collectedAt, subSecond)} UTC
             </text>
             {!singleInstant && (
-              <text x={right} y={height - 7} textAnchor="end" className={styles.chartLabel}>
+              <text x={right} y={height - 4} textAnchor="end" className={styles.chartLabel}>
                 {formatUtcTime(history.at(-1)!.collectedAt, subSecond)} UTC
               </text>
             )}
@@ -294,7 +293,6 @@ export function ClusterMetrics() {
   const { checks, inspect } = useConnectionChecks();
 
   const [selectedServiceId, setSelectedServiceId] = useState<string>('all');
-  const [auto, setAuto] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [history, setHistory] = useState<ResourcePoint[]>([]);
   const inspectedScopeRef = useRef<string>('');
@@ -362,29 +360,30 @@ export function ClusterMetrics() {
     return () => window.clearInterval(clock);
   }, []);
 
-  useEffect(() => {
-    if (!auto || monitoredTargets.length === 0) return;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refreshAll();
-    }, 15_000);
-    return () => window.clearInterval(timer);
-  }, [auto, monitoredTargets.length, refreshAll]);
+  const onlyUnconfigured = Boolean(
+    aggregate && aggregate.connectedServices === 0 && aggregate.unconfiguredServices > 0 && aggregate.pendingServices === 0,
+  );
 
   useEffect(() => {
-    if (auto && aggregate && aggregate.pendingServices === 0 && aggregate.connectedServices === 0) {
-      setAuto(false);
-    }
-  }, [auto, aggregate]);
+    if (monitoredTargets.length === 0 || onlyUnconfigured) return;
+    const poll = () => {
+      if (document.visibilityState === 'visible') void refreshAll();
+    };
+    const timer = window.setInterval(poll, POLL_INTERVAL_MS);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void refreshAll();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [monitoredTargets.length, onlyUnconfigured, refreshAll]);
 
   const anyPending = monitoredTargets.some(target => checks[target.id]?.pending);
   const stale = Boolean(aggregate?.collectedAt && now - Date.parse(aggregate.collectedAt) > STALE_MS);
   const capped = selectedServiceId === 'all' && activeTargets.length > MAX_AUTO_INSPECT;
 
-  const hasCoreSamples = history.some(pt => pt.cpuMillicores !== null || pt.memoryBytes !== null);
-  const hasTelemetrySamples = history.some(pt => pt.diskBytes != null || pt.networkBytesPerSec != null);
-  const onlyUnconfigured = Boolean(
-    aggregate && aggregate.connectedServices === 0 && aggregate.unconfiguredServices > 0 && aggregate.pendingServices === 0,
-  );
   const hasUnavailable = Boolean(aggregate && aggregate.unavailableServices > 0);
 
   const coverageBadge = (() => {
@@ -413,10 +412,10 @@ export function ClusterMetrics() {
   const coreEmptyDetail = anyPending
     ? 'Reading Kubernetes pod metrics from connected services.'
     : onlyUnconfigured
-      ? 'Connect a project or service cluster to plot live CPU and memory usage.'
+      ? 'Connect a project or service cluster to stream live CPU and memory usage.'
       : hasUnavailable
         ? 'One or more connected services could not report valid pod metrics.'
-        : 'Click Refresh to sample live usage.';
+        : 'Waiting for the next live cluster sample…';
 
   const telemetryEmptyTitle = anyPending
     ? 'Sampling Prometheus telemetry…'
@@ -497,38 +496,22 @@ export function ClusterMetrics() {
               <span className={styles.scopeNs}>· {singleTarget.namespace}</span>
             </Link>
           ) : null}
-          {coverageBadge && <StatusBadge tone={coverageBadge.tone}>{coverageBadge.label}</StatusBadge>}
-          {aggregate?.totalPods != null && (
-            <span className={styles.podsPill} title="Ready pods / total pods">
-              Pods <strong>{aggregate.readyPods}/{aggregate.totalPods}</strong>
-            </span>
-          )}
         </div>
 
-        {activeTargets.length > 0 && (
+        {(coverageBadge || aggregate?.totalPods != null || onlyUnconfigured || hasUnavailable) && (
           <div className={styles.headControls}>
-            <label className={styles.autoToggle}>
-              <input
-                type="checkbox"
-                checked={auto}
-                disabled={onlyUnconfigured}
-                onChange={event => {
-                  const next = event.target.checked;
-                  setAuto(next);
-                  if (next) void refreshAll();
-                }}
-              />
-              <span>Auto · 15s</span>
-            </label>
-            <Button
-              variant="secondary"
-              busy={anyPending}
-              onClick={() => void refreshAll()}
-              aria-label="Refresh cluster metrics"
-            >
-              <Icon name="refresh" width={14} height={14} />
-              Refresh
-            </Button>
+            {aggregate?.totalPods != null && (
+              <span className={styles.podsPill} title="Ready pods / total pods">
+                Pods <strong>{aggregate.readyPods}/{aggregate.totalPods}</strong>
+              </span>
+            )}
+            {coverageBadge && <StatusBadge tone={coverageBadge.tone}>{coverageBadge.label}</StatusBadge>}
+            {(onlyUnconfigured || hasUnavailable) && (
+              <Link className={styles.headLink} href={settingsHref}>
+                <span>{onlyUnconfigured ? 'Connect' : 'Inspect'}</span>
+                <Icon name="arrow" width={12} height={12} />
+              </Link>
+            )}
           </div>
         )}
       </div>
@@ -597,30 +580,6 @@ export function ClusterMetrics() {
               emptyTitle={telemetryEmptyTitle}
               emptyDetail={telemetryEmptyDetail}
             />
-          </div>
-
-          <div className={styles.panelFoot}>
-            <span className={styles.footHint}>
-              {hasCoreSamples && history.length === 1
-                ? `Sampled ${formatUtcTime(aggregate?.collectedAt ?? '')} UTC · ${hasTelemetrySamples ? 'Kubernetes PodMetrics + Prometheus cAdvisor' : 'Kubernetes PodMetrics'} · enable Auto (15s) or click Refresh to build a trend.`
-                : hasCoreSamples
-                  ? `${history.length} observations · last sample ${formatUtcTime(aggregate?.collectedAt ?? '')} UTC · ${hasTelemetrySamples ? 'Kubernetes PodMetrics + Prometheus cAdvisor' : 'Kubernetes PodMetrics'}.`
-                  : onlyUnconfigured
-                    ? 'Configure a read-only Kubernetes connection to stream live metrics.'
-                    : hasUnavailable
-                      ? 'Missing or invalid pod metrics remain blank gaps instead of zeros.'
-                      : 'Observations stay local to this browser session.'}
-              {aggregate && aggregate.unconfiguredServices > 0 && aggregate.connectedServices > 0
-                ? ` (${aggregate.unconfiguredServices} unconfigured service${aggregate.unconfiguredServices === 1 ? '' : 's'} excluded.)`
-                : ''}
-            </span>
-            <Link
-              className={styles.footLink}
-              href={onlyUnconfigured || hasUnavailable ? settingsHref : (singleTarget ? `/targets/detail/?id=${encodeURIComponent(singleTarget.id)}` : '/targets/')}
-            >
-              <span>{onlyUnconfigured ? 'Connect cluster' : hasUnavailable ? 'Inspect connection' : singleTarget ? 'Service metrics' : 'All services'}</span>
-              <Icon name="arrow" width={13} height={13} />
-            </Link>
           </div>
         </>
       )}
