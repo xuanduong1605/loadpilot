@@ -62,9 +62,7 @@
   padding: 14px 18px;
 }
 
-.prefRow + .prefRow,
-.prefRow + .toggleRow,
-.toggleRow + .prefRow {
+.prefRow + .prefRow {
   border-top: 1px solid var(--line-subtle);
 }
 
@@ -101,17 +99,27 @@
   border-color: var(--action);
 }
 
-.toggleRow {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 14px 18px;
+.compactControl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-control);
+  color: var(--muted);
   cursor: pointer;
 }
 
-.toggleRow:hover { background: var(--surface-hover); }
-.toggleRow input { margin-top: 2px; }
-.toggleRow strong { display: block; font-size: var(--text-control); font-weight: 600; color: var(--ink); }
+.projectTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-metadata);
+  font-weight: 500;
+  white-space: nowrap;
+}
 
 .cardFoot {
   padding: 10px 18px;

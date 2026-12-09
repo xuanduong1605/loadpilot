@@ -35,7 +35,7 @@ const staticNav: CommandItem[] = [
   { id: 'nav-systems', group: 'Navigation', label: 'Services', icon: 'server', href: '/targets/' },
   { id: 'nav-scripts', group: 'Navigation', label: 'Scripts', icon: 'scenarios', href: '/scenarios/' },
   { id: 'nav-experiments', group: 'Navigation', label: 'Experiments', icon: 'experiments', href: '/experiments/' },
-  { id: 'nav-compare', group: 'Navigation', label: 'Compare & export', icon: 'compare', href: '/comparisons/' },
+  { id: 'nav-compare', group: 'Navigation', label: 'Compare & Export', icon: 'compare', href: '/comparisons/' },
   { id: 'nav-assistant', group: 'Navigation', label: 'Assistant', icon: 'message', href: '/assistant/' },
   { id: 'nav-settings', group: 'Navigation', label: 'Settings', icon: 'settings', href: '/settings/' },
   { id: 'act-new-project', group: 'Quick actions', label: 'New project', icon: 'layers', href: '/projects/?new=1' },

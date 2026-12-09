@@ -83,12 +83,20 @@ export function SettingsWorkspace() {
                 </div>
               </div>
 
-              <label className={styles.toggleRow}>
-                <input type="checkbox" checked={compact} onChange={event => toggleCompact(event.target.checked)} />
-                <span>
-                  <strong>Compact layout</strong>
-                </span>
-              </label>
+              <div className={styles.prefRow}>
+                <div className={styles.prefCopy}>
+                  <label htmlFor="settings-compact-layout"><strong>Compact layout</strong></label>
+                </div>
+                <label className={styles.compactControl}>
+                  <input
+                    id="settings-compact-layout"
+                    type="checkbox"
+                    checked={compact}
+                    onChange={event => toggleCompact(event.target.checked)}
+                  />
+                  <span>{compact ? 'Enabled' : 'Standard'}</span>
+                </label>
+              </div>
             </div>
 
             {!storageAvailable && (
@@ -157,7 +165,7 @@ export function SettingsWorkspace() {
             <div className={styles.cardTitleRow}>
               <Icon name="server" width={16} height={16} />
               <h2 id="connection-settings-title">Service connections</h2>
-              {selectedProject && <StatusBadge tone="info">{selectedProject.name}</StatusBadge>}
+              {selectedProject && <span className={styles.projectTag}>{selectedProject.name}</span>}
             </div>
             <Link className={controls.textLink} href={selectedProject ? `/targets/detail/?new=1&project=${encodeURIComponent(selectedProject.namespace)}` : '/targets/detail/?new=1'}>
               <Icon name="plus" width={14} height={14} />Add service

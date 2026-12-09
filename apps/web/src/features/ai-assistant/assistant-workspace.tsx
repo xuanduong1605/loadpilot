@@ -99,8 +99,7 @@ export function AssistantWorkspace() {
 
           <div className={styles.railFooter}>
             <span className={styles.modelMeta} data-live={aiLive}>
-              {capabilities?.model ?? (aiLive ? 'Assistant' : 'Provider offline')}
-              {!aiLive ? ' · Offline' : ''}
+              {aiLive ? 'Assistant ready' : 'Provider offline'}
             </span>
           </div>
         </aside>

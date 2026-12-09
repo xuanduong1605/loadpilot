@@ -3,6 +3,15 @@ import styles from '../../components/console-ui.module.css';
 
 export type TelemetryPoint = { at: string; requested: number | null; actual: number | null };
 
+function niceCeiling(rawMax: number, steps: number): number {
+  const target = Math.max(rawMax * 1.15, steps);
+  const rawStep = target / steps;
+  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+  const normalized = rawStep / magnitude;
+  const stepFactor = normalized <= 1 ? 1 : normalized <= 1.5 ? 1.5 : normalized <= 2 ? 2 : normalized <= 2.5 ? 2.5 : normalized <= 5 ? 5 : 10;
+  return stepFactor * magnitude * steps;
+}
+
 export function TelemetryChart({ points, unit, requestedLabel = 'Requested', actualLabel = 'Achieved' }: {
   points: TelemetryPoint[];
   unit: string;
@@ -12,7 +21,7 @@ export function TelemetryChart({ points, unit, requestedLabel = 'Requested', act
   const gradId = useId();
   const valid = points.some(point => point.actual !== null || point.requested !== null);
   const values = points.flatMap(point => [point.requested, point.actual]).filter((value): value is number => value !== null && Number.isFinite(value) && value >= 0);
-  const max = Math.max(1, ...values) * 1.15;
+  const max = niceCeiling(Math.max(1, ...values), 2);
   const first = points.length ? Date.parse(points[0].at) : 0;
   const last = points.length ? Date.parse(points[points.length - 1].at) : 0;
   const x = (index: number) => last > first ? 48 + (Date.parse(points[index].at) - first) * 490 / (last - first) : 293;
@@ -35,7 +44,7 @@ export function TelemetryChart({ points, unit, requestedLabel = 'Requested', act
       ) : (
         <>
           <figcaption>
-            <span className={styles.actions}>
+            <span className={styles.legendGroup}>
               {requestedLabel && <span className={styles.legend}>{requestedLabel}</span>}
               <span className={styles.legend} data-series="actual">{actualLabel}</span>
             </span>
@@ -73,11 +82,11 @@ export function TelemetryChart({ points, unit, requestedLabel = 'Requested', act
               </g>
             ))}
             <text x={last > first ? 48 : 293} y="185" textAnchor={last > first ? 'start' : 'middle'} fill="var(--muted)" fontSize="11" fontFamily="var(--mono)">
-              {time(points[0].at)}
+              {time(points[0].at)} UTC
             </text>
             {last > first && (
               <text x="538" y="185" textAnchor="end" fill="var(--muted)" fontSize="11" fontFamily="var(--mono)">
-                {time(points[points.length - 1].at)}
+                {time(points[points.length - 1].at)} UTC
               </text>
             )}
           </svg>

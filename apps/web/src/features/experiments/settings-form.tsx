@@ -143,6 +143,7 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
   } = useSystemScope();
   const savedNames = useExperimentNames();
   const [step, setStep] = useState(0);
+  const [visitedSteps, setVisitedSteps] = useState<Set<number>>(() => new Set([0]));
   const [experimentName, setExperimentName] = useState('');
   const stepHeading = useRef<HTMLHeadingElement>(null);
   const form = useRef<HTMLFormElement>(null);
@@ -150,6 +151,7 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
 
   function goToStep(next: number) {
     setStep(next);
+    setVisitedSteps(prev => (prev.has(next) ? prev : new Set(prev).add(next)));
     requestAnimationFrame(() => { stepHeading.current?.focus(); stepHeading.current?.scrollIntoView({ block: 'nearest' }); });
   }
 
@@ -226,7 +228,7 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
 
   const stepDone = [
     Boolean(targetId && scenarioId && scenarioVersion),
-    Boolean(sloDone && loadDone && executionDone),
+    Boolean(sloDone && loadDone && executionDone && (visitedSteps.has(1) || draft)),
     Boolean(draft && !dirty),
   ];
 

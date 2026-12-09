@@ -144,7 +144,7 @@ export function ComparisonWorkspace() {
 
   return (
     <div className={styles.stack}>
-      <PageHeading title="Compare & export" />
+      <PageHeading title="Compare & Export" />
 
       <section className={styles.panel} aria-labelledby="compare-select-title">
         <div className={styles.panelHead}>

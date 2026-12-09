@@ -485,7 +485,7 @@ export function ProjectsWorkspace() {
                                 >
                                   {project.hasClusterConnection ? 'Connected' : 'Not connected'}
                                 </span>
-                                <small>{summarizeConnection(project)}</small>
+                                {project.hasClusterConnection && <small>{summarizeConnection(project)}</small>}
                               </td>
 
                               <td className={styles.actionsCell}>

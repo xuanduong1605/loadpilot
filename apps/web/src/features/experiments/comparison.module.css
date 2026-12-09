@@ -154,6 +154,7 @@
   font-size: var(--text-metadata);
   font-weight: 600;
   border-bottom: 1px solid var(--line);
+  vertical-align: top;
 }
 
 .colHeadSub {

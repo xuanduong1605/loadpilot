@@ -2,6 +2,15 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { ResourcePoint } from './resources';
 import styles from './system-detail.module.css';
 
+function niceCeiling(rawMax: number): number {
+  const target = Math.max(rawMax * 1.15, 3);
+  const rawStep = target / 3;
+  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+  const normalized = rawStep / magnitude;
+  const stepFactor = normalized <= 1 ? 1 : normalized <= 1.5 ? 1.5 : normalized <= 2 ? 2 : normalized <= 2.5 ? 2.5 : normalized <= 5 ? 5 : 10;
+  return stepFactor * magnitude * 3;
+}
+
 export function ResourceChart({ history, metric }: { history: ResourcePoint[]; metric: 'cpuMillicores' | 'memoryBytes' }) {
   const id = useId();
   const gradId = useId();
@@ -32,9 +41,14 @@ export function ResourceChart({ history, metric }: { history: ResourcePoint[]; m
     );
   }
 
-  const maximum = Math.max(...values.filter((value): value is number => value !== null), 1) * 1.2;
+  const maximum = niceCeiling(Math.max(...values.filter((value): value is number => value !== null), 1));
   const first = Date.parse(history[0].collectedAt);
   const last = Date.parse(history.at(-1)!.collectedAt);
+  const singleInstant = last === first;
+  const subSecond = !singleInstant && last - first < 1000;
+  const singleValue = values.filter((v): v is number => v !== null).length === 1
+    ? values.find((v): v is number => v !== null) ?? null
+    : null;
   const height = width < 500 ? 220 : 240;
   const left = width < 500 ? 44 : 62;
   const right = width - 14;
@@ -67,10 +81,10 @@ export function ResourceChart({ history, metric }: { history: ResourcePoint[]; m
     areaPaths.push(`M${areaCoords[0].x},${bottom} ${areaCoords.map(pt => `L${pt.x},${pt.y}`).join(' ')} L${areaCoords[areaCoords.length - 1].x},${bottom} Z`);
   }
 
-  const format = (value: number) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value);
+  const format = (value: number) => new Intl.NumberFormat(undefined, { maximumFractionDigits: value >= 100 ? 0 : 1 }).format(value);
   const time = (value: string) => new Date(value).toLocaleTimeString([], {
     timeZone: 'UTC', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-    fractionalSecondDigits: last - first < 1000 ? 3 : undefined,
+    fractionalSecondDigits: subSecond ? 3 : undefined,
   });
 
   return (
@@ -92,15 +106,18 @@ export function ResourceChart({ history, metric }: { history: ResourcePoint[]; m
             </g>
           );
         })}
+        {singleValue !== null && singleInstant && (
+          <line x1={left} x2={right} y1={y(singleValue)} y2={y(singleValue)} stroke="var(--primary)" strokeOpacity="0.35" strokeWidth="1.25" strokeDasharray="4 4" />
+        )}
         {areaPaths.map((area, index) => <path key={`area-${index}`} d={area} fill={`url(#${gradId})`} />)}
         {segments.map((path, index) => <path key={`line-${index}`} d={path} fill="none" className={styles.chartLine} />)}
         {values.map((value, index) => value === null ? null : (
           <circle key={history[index].collectedAt} cx={x(index)} cy={y(value)} r="3.5" className={styles.chartDot}>
-            <title>{time(history[index].collectedAt)}: {format(value)} {unit}</title>
+            <title>{time(history[index].collectedAt)} UTC: {format(value)} {unit}</title>
           </circle>
         ))}
-        <text x={last === first ? (left + right) / 2 : left} y={height - 12} textAnchor={last === first ? 'middle' : 'start'} className={styles.chartLabel}>{time(history[0].collectedAt)}</text>
-        {last !== first && <text x={right} y={height - 12} textAnchor="end" className={styles.chartLabel}>{time(history.at(-1)!.collectedAt)}</text>}
+        <text x={singleInstant ? (left + right) / 2 : left} y={height - 12} textAnchor={singleInstant ? 'middle' : 'start'} className={styles.chartLabel}>{time(history[0].collectedAt)} UTC</text>
+        {!singleInstant && <text x={right} y={height - 12} textAnchor="end" className={styles.chartLabel}>{time(history.at(-1)!.collectedAt)} UTC</text>}
       </svg>
     </div>
   );

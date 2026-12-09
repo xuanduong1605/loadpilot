@@ -20,7 +20,6 @@
   padding: 16px;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-top: 2px solid var(--primary);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
   min-width: 0;
@@ -119,7 +118,7 @@
   background: var(--primary-soft);
   color: var(--primary);
   border-radius: var(--radius-lg);
-  font-size: 20px;
+  font-size: 1.25rem;
 }
 
 .chartEmpty strong { color: var(--ink); font-size: var(--text-subheading); font-weight: 600; }
