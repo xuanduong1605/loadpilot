@@ -186,6 +186,21 @@
   background: var(--chart-network);
 }
 
+.graphSwatch[data-tone='networkOut'] {
+  background: var(--chart-network-out);
+}
+
+.seriesItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.seriesLabel {
+  font: 500 var(--text-micro)/1.2 var(--font-sans);
+  color: var(--muted);
+}
+
 .graphReading {
   display: inline-flex;
   align-items: baseline;
@@ -246,7 +261,14 @@
 }
 
 .chartLine {
-  stroke-width: 2.25;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.chartLineDashed {
+  stroke-width: 1.85;
+  stroke-dasharray: 4 2.5;
   stroke-linejoin: round;
   stroke-linecap: round;
 }

@@ -39,8 +39,68 @@ function niceCeiling(rawMax: number): number {
   return stepFactor * magnitude * 2;
 }
 
-type MetricKey = 'cpuMillicores' | 'memoryBytes' | 'diskBytes' | 'networkBytesPerSec';
-type MetricTone = 'primary' | 'success' | 'warning' | 'network';
+type MetricKey =
+  | 'cpuMillicores'
+  | 'memoryBytes'
+  | 'diskBytes'
+  | 'networkBytesPerSec'
+  | 'networkRxBytesPerSec'
+  | 'networkTxBytesPerSec';
+type MetricTone = 'primary' | 'success' | 'warning' | 'network' | 'networkOut';
+
+function toneColor(tone: MetricTone): string {
+  if (tone === 'success') return 'var(--success)';
+  if (tone === 'warning') return 'var(--warning)';
+  if (tone === 'network') return 'var(--chart-network)';
+  if (tone === 'networkOut') return 'var(--chart-network-out)';
+  return 'var(--primary)';
+}
+
+function buildSeriesPaths(
+  values: (number | null)[],
+  x: (idx: number) => number,
+  y: (val: number) => number,
+  bottom: number,
+  includeArea: boolean,
+) {
+  const segments: string[] = [];
+  const areaPaths: string[] = [];
+  let currentPath = '';
+  let coords: { x: number; y: number }[] = [];
+
+  values.forEach((value, index) => {
+    if (value === null) {
+      if (currentPath) segments.push(currentPath);
+      if (includeArea && coords.length >= 2) {
+        areaPaths.push(
+          `M${coords[0].x},${bottom} ${coords.map(pt => `L${pt.x},${pt.y}`).join(' ')} L${coords[coords.length - 1].x},${bottom} Z`,
+        );
+      }
+      currentPath = '';
+      coords = [];
+    } else {
+      const px = x(index);
+      const py = y(value);
+      currentPath += `${currentPath ? ' L' : 'M'}${px},${py}`;
+      coords.push({ x: px, y: py });
+    }
+  });
+  if (currentPath) segments.push(currentPath);
+  if (includeArea && coords.length >= 2) {
+    areaPaths.push(
+      `M${coords[0].x},${bottom} ${coords.map(pt => `L${pt.x},${pt.y}`).join(' ')} L${coords[coords.length - 1].x},${bottom} Z`,
+    );
+  }
+  return { segments, areaPaths };
+}
+
+type SecondarySeries = {
+  metric: MetricKey;
+  label: string;
+  tone: MetricTone;
+  currentValue: number | null;
+  dashed?: boolean;
+};
 
 function MetricGraph({
   title,
@@ -49,7 +109,9 @@ function MetricGraph({
   tone,
   history,
   metric,
+  primaryLabel,
   currentValue,
+  secondary,
   requestValue,
   secondaryMeta,
   divisor = 1,
@@ -62,7 +124,9 @@ function MetricGraph({
   tone: MetricTone;
   history: ResourcePoint[];
   metric: MetricKey;
+  primaryLabel?: string;
   currentValue: number | null;
+  secondary?: SecondarySeries;
   requestValue?: number | null;
   secondaryMeta?: string | null;
   divisor?: number;
@@ -89,28 +153,43 @@ function MetricGraph({
     const raw = point[metric];
     return raw == null ? null : raw / divisor;
   });
+  const secondaryValues = secondary
+    ? history.map(point => {
+      const raw = point[secondary.metric];
+      return raw == null ? null : raw / divisor;
+    })
+    : [];
+
   const validValues = values.filter((v): v is number => v !== null);
+  const validSecondaryValues = secondaryValues.filter((v): v is number => v !== null);
+  const hasAnyValid = validValues.length > 0 || validSecondaryValues.length > 0;
+  const observationCount = Math.max(validValues.length, validSecondaryValues.length);
+
   const refValue = requestValue != null && Number.isFinite(requestValue) && requestValue > 0
     ? requestValue / divisor
     : null;
 
-  const activePoint = hoveredIndex !== null && hoveredIndex < history.length && values[hoveredIndex] !== null
-    ? { value: values[hoveredIndex]!, at: history[hoveredIndex].collectedAt }
+  const activePoint = hoveredIndex !== null && hoveredIndex < history.length
+    && (values[hoveredIndex] !== null || (secondary && secondaryValues[hoveredIndex] !== null))
+    ? {
+      value: values[hoveredIndex],
+      secondaryValue: secondary ? secondaryValues[hoveredIndex] : null,
+      at: history[hoveredIndex].collectedAt,
+    }
     : null;
 
   const displayValue = activePoint ? activePoint.value : (currentValue !== null ? currentValue / divisor : null);
-  const strokeVar = tone === 'success'
-    ? 'var(--success)'
-    : tone === 'warning'
-      ? 'var(--warning)'
-      : tone === 'network'
-        ? 'var(--chart-network)'
-        : 'var(--primary)';
+  const displaySecondaryValue = secondary
+    ? (activePoint ? activePoint.secondaryValue : (secondary.currentValue !== null ? secondary.currentValue / divisor : null))
+    : null;
+
+  const strokeVar = toneColor(tone);
+  const secondaryStrokeVar = secondary ? toneColor(secondary.tone) : null;
 
   const formatTick = (v: number) =>
     new Intl.NumberFormat(undefined, { maximumFractionDigits: v >= 100 ? 0 : 1 }).format(v);
 
-  const maxObserved = Math.max(...validValues, refValue ?? 0, 1);
+  const maxObserved = Math.max(...validValues, ...validSecondaryValues, refValue ?? 0, 1);
   const maximum = niceCeiling(maxObserved);
   const yTicks = [0, maximum / 2, maximum];
   const maxTickChars = Math.max(...yTicks.map(t => formatTick(t).length));
@@ -132,61 +211,62 @@ function MetricGraph({
       : left + ((Date.parse(history[index].collectedAt) - first) / (last - first)) * (right - left);
   const y = (value: number) => bottom - (value / maximum) * (bottom - top);
 
-  const segments: string[] = [];
-  const areaPaths: string[] = [];
-  let currentPath = '';
-  let coords: { x: number; y: number }[] = [];
-
-  values.forEach((value, index) => {
-    if (value === null) {
-      if (currentPath) segments.push(currentPath);
-      if (coords.length >= 2) {
-        areaPaths.push(
-          `M${coords[0].x},${bottom} ${coords.map(pt => `L${pt.x},${pt.y}`).join(' ')} L${coords[coords.length - 1].x},${bottom} Z`,
-        );
-      }
-      currentPath = '';
-      coords = [];
-    } else {
-      const px = x(index);
-      const py = y(value);
-      currentPath += `${currentPath ? ' L' : 'M'}${px},${py}`;
-      coords.push({ x: px, y: py });
-    }
-  });
-  if (currentPath) segments.push(currentPath);
-  if (coords.length >= 2) {
-    areaPaths.push(
-      `M${coords[0].x},${bottom} ${coords.map(pt => `L${pt.x},${pt.y}`).join(' ')} L${coords[coords.length - 1].x},${bottom} Z`,
-    );
-  }
+  const primaryPaths = buildSeriesPaths(values, x, y, bottom, true);
+  const secondaryPaths = secondary
+    ? buildSeriesPaths(secondaryValues, x, y, bottom, false)
+    : { segments: [], areaPaths: [] };
 
   const singleValue = validValues.length === 1 ? validValues[0] : null;
+  const singleSecondaryValue = validSecondaryValues.length === 1 ? validSecondaryValues[0] : null;
 
   return (
     <div className={styles.graphPane}>
       <div className={styles.graphHeader}>
         <div className={styles.graphTitleRow}>
-          <span className={styles.graphSwatch} data-tone={tone} aria-hidden="true" />
+          {!secondary && <span className={styles.graphSwatch} data-tone={tone} aria-hidden="true" />}
           <h3>{title}</h3>
         </div>
         <div className={styles.graphReading}>
-          <strong className={styles.graphValue}>
-            {displayValue !== null ? formatTick(displayValue) : '—'}
-            {displayValue !== null && <span className={styles.graphUnit}>{unit}</span>}
-          </strong>
-          {activePoint ? (
-            <span className={styles.graphMeta}>{formatUtcTime(activePoint.at, subSecond)} UTC</span>
-          ) : refValue !== null ? (
-            <span className={styles.graphMeta}>/ {formatTick(refValue)} req</span>
-          ) : secondaryMeta ? (
-            <span className={styles.graphMeta}>{secondaryMeta}</span>
-          ) : null}
+          {secondary ? (
+            <>
+              <span className={styles.seriesItem}>
+                <span className={styles.graphSwatch} data-tone={tone} aria-hidden="true" />
+                {primaryLabel && <span className={styles.seriesLabel}>{primaryLabel}</span>}
+                <strong className={styles.graphValue}>
+                  {displayValue !== null ? formatTick(displayValue) : '—'}
+                </strong>
+              </span>
+              <span className={styles.seriesItem}>
+                <span className={styles.graphSwatch} data-tone={secondary.tone} aria-hidden="true" />
+                <span className={styles.seriesLabel}>{secondary.label}</span>
+                <strong className={styles.graphValue}>
+                  {displaySecondaryValue !== null ? formatTick(displaySecondaryValue) : '—'}
+                  {(displayValue !== null || displaySecondaryValue !== null) && (
+                    <span className={styles.graphUnit}>{unit}</span>
+                  )}
+                </strong>
+              </span>
+            </>
+          ) : (
+            <>
+              <strong className={styles.graphValue}>
+                {displayValue !== null ? formatTick(displayValue) : '—'}
+                {displayValue !== null && <span className={styles.graphUnit}>{unit}</span>}
+              </strong>
+              {activePoint ? (
+                <span className={styles.graphMeta}>{formatUtcTime(activePoint.at, subSecond)} UTC</span>
+              ) : refValue !== null ? (
+                <span className={styles.graphMeta}>/ {formatTick(refValue)} req</span>
+              ) : secondaryMeta ? (
+                <span className={styles.graphMeta}>{secondaryMeta}</span>
+              ) : null}
+            </>
+          )}
         </div>
       </div>
 
       <div ref={frame} className={styles.chartFrame}>
-        {validValues.length === 0 ? (
+        {!hasAnyValid ? (
           <div className={styles.chartEmpty}>
             <Icon name={icon} width={16} height={16} />
             <strong>{emptyTitle}</strong>
@@ -200,11 +280,13 @@ function MetricGraph({
             onMouseLeave={() => setHoveredIndex(null)}
           >
             <title id={titleId}>
-              {title}: {displayValue !== null ? `${formatTick(displayValue)} ${unit}` : 'no data'}; {validValues.length} observation{validValues.length === 1 ? '' : 's'}
+              {secondary
+                ? `${title}: ${primaryLabel ?? 'In'} ${displayValue !== null ? formatTick(displayValue) : '—'} ${unit}, ${secondary.label} ${displaySecondaryValue !== null ? formatTick(displaySecondaryValue) : '—'} ${unit}; ${observationCount} observation${observationCount === 1 ? '' : 's'}`
+                : `${title}: ${displayValue !== null ? `${formatTick(displayValue)} ${unit}` : 'no data'}; ${observationCount} observation${observationCount === 1 ? '' : 's'}`}
             </title>
             <defs>
               <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">
-                <stop offset="0%" stopColor={strokeVar} stopOpacity="0.24" />
+                <stop offset="0%" stopColor={strokeVar} stopOpacity={secondary ? '0.16' : '0.24'} />
                 <stop offset="100%" stopColor={strokeVar} stopOpacity="0.01" />
               </linearGradient>
             </defs>
@@ -242,12 +324,33 @@ function MetricGraph({
                 strokeDasharray="4 4"
               />
             )}
+            {singleSecondaryValue !== null && singleInstant && secondaryStrokeVar && (
+              <line
+                x1={left}
+                x2={right}
+                y1={y(singleSecondaryValue)}
+                y2={y(singleSecondaryValue)}
+                stroke={secondaryStrokeVar}
+                strokeOpacity="0.4"
+                strokeWidth="1.25"
+                strokeDasharray="3 3"
+              />
+            )}
 
-            {areaPaths.map((area, idx) => (
+            {primaryPaths.areaPaths.map((area, idx) => (
               <path key={`area-${idx}`} d={area} fill={`url(#${gradId})`} />
             ))}
-            {segments.map((seg, idx) => (
+            {primaryPaths.segments.map((seg, idx) => (
               <path key={`line-${idx}`} d={seg} fill="none" stroke={strokeVar} className={styles.chartLine} />
+            ))}
+            {secondary && secondaryStrokeVar && secondaryPaths.segments.map((seg, idx) => (
+              <path
+                key={`sec-line-${idx}`}
+                d={seg}
+                fill="none"
+                stroke={secondaryStrokeVar}
+                className={secondary.dashed ? styles.chartLineDashed : styles.chartLine}
+              />
             ))}
 
             {values.map((value, idx) =>
@@ -262,7 +365,26 @@ function MetricGraph({
                   onMouseEnter={() => setHoveredIndex(idx)}
                 >
                   <title>
-                    {formatUtcTime(history[idx].collectedAt, subSecond)} UTC: {formatTick(value)} {unit}
+                    {secondary
+                      ? `${formatUtcTime(history[idx].collectedAt, subSecond)} UTC — ${primaryLabel ?? 'In'}: ${formatTick(value)} ${unit}${secondaryValues[idx] != null ? `, ${secondary.label}: ${formatTick(secondaryValues[idx]!)} ${unit}` : ''}`
+                      : `${formatUtcTime(history[idx].collectedAt, subSecond)} UTC: ${formatTick(value)} ${unit}`}
+                  </title>
+                </circle>
+              ),
+            )}
+            {secondary && secondaryStrokeVar && secondaryValues.map((value, idx) =>
+              value === null ? null : (
+                <circle
+                  key={`sec-${history[idx].collectedAt}-${idx}`}
+                  cx={x(idx)}
+                  cy={y(value)}
+                  r={hoveredIndex === idx ? 4.5 : secondaryValues.length > 10 ? 2.25 : 3}
+                  fill={secondaryStrokeVar}
+                  className={styles.chartDot}
+                  onMouseEnter={() => setHoveredIndex(idx)}
+                >
+                  <title>
+                    {formatUtcTime(history[idx].collectedAt, subSecond)} UTC — {secondary.label}: {formatTick(value)} {unit}{values[idx] != null ? `, ${primaryLabel ?? 'In'}: ${formatTick(values[idx]!)} ${unit}` : ''}
                   </title>
                 </circle>
               ),
@@ -442,19 +564,13 @@ export function ClusterMetrics() {
   const diskUnit = diskInGiB ? 'GiB' : 'MiB';
 
   const maxNetBytes = Math.max(
-    aggregate?.networkBytesPerSec ?? 0,
-    ...history.map(p => p.networkBytesPerSec ?? 0),
+    aggregate?.networkRxBytesPerSec ?? 0,
+    aggregate?.networkTxBytesPerSec ?? 0,
+    ...history.map(p => Math.max(p.networkRxBytesPerSec ?? 0, p.networkTxBytesPerSec ?? 0)),
   );
   const netInMiB = maxNetBytes >= 1048576;
   const netDivisor = netInMiB ? 1048576 : 1024;
   const netUnit = netInMiB ? 'MiB/s' : 'KiB/s';
-
-  const fmtRate = (v: number) =>
-    new Intl.NumberFormat(undefined, { maximumFractionDigits: v >= 100 ? 0 : 1 }).format(v / netDivisor);
-
-  const networkBreakdown = aggregate?.networkRxBytesPerSec != null && aggregate?.networkTxBytesPerSec != null
-    ? `RX ${fmtRate(aggregate.networkRxBytesPerSec)} · TX ${fmtRate(aggregate.networkTxBytesPerSec)}`
-    : null;
 
   const addServiceHref = selectedProject
     ? `/targets/detail/?new=1&project=${encodeURIComponent(selectedProject.namespace)}`
@@ -573,10 +689,17 @@ export function ClusterMetrics() {
               unit={netUnit}
               tone="network"
               history={history}
-              metric="networkBytesPerSec"
+              metric="networkRxBytesPerSec"
+              primaryLabel="In"
+              currentValue={aggregate?.networkRxBytesPerSec ?? null}
+              secondary={{
+                metric: 'networkTxBytesPerSec',
+                label: 'Out',
+                tone: 'networkOut',
+                currentValue: aggregate?.networkTxBytesPerSec ?? null,
+                dashed: true,
+              }}
               divisor={netDivisor}
-              currentValue={aggregate?.networkBytesPerSec ?? null}
-              secondaryMeta={networkBreakdown}
               emptyTitle={telemetryEmptyTitle}
               emptyDetail={telemetryEmptyDetail}
             />
