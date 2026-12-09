@@ -22,6 +22,13 @@
 
 .avatar:disabled { opacity: 0.6; cursor: wait; }
 
+@media (max-width: 760px) {
+  .avatar {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 .accountMenu {
   position: absolute;
   z-index: 30;

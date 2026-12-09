@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { AssistantChat } from '../features/ai-assistant/assistant-chat';
 import {
   formatRelativeAge,
@@ -98,9 +98,30 @@ export function AssistantDockPanel() {
       setDragging(false);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
+  }
+
+  function handleResizeKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const step = event.shiftKey ? 40 : 16;
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      setWidth(Math.min(MAX_DOCK_WIDTH, width + step));
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      setWidth(Math.max(MIN_DOCK_WIDTH, width - step));
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      setWidth(MIN_DOCK_WIDTH);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      setWidth(MAX_DOCK_WIDTH);
+    }
   }
 
   function handleSaved(conversation: Conversation, first: boolean) {
@@ -124,11 +145,18 @@ export function AssistantDockPanel() {
         <div
           className={styles.resizeHandle}
           role="separator"
+          tabIndex={0}
           aria-orientation="vertical"
           aria-label="Resize AI Assistant panel"
+          aria-valuenow={Math.round(width)}
+          aria-valuemin={MIN_DOCK_WIDTH}
+          aria-valuemax={MAX_DOCK_WIDTH}
+          aria-valuetext={`${Math.round(width)} pixels`}
           onPointerDown={beginResize}
+          onKeyDown={handleResizeKeyDown}
         />
 
+        <div className={styles.dockInner}>
         <header className={styles.header}>
           <div className={styles.headerLeft}>
             {pageBridge ? (
@@ -271,6 +299,7 @@ export function AssistantDockPanel() {
               onSaved={handleSaved}
             />
           </div>
+        </div>
         </div>
       </aside>
     </>

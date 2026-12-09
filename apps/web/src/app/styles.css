@@ -9,8 +9,10 @@
   --text-body: 0.875rem;
   --text-control: 0.8125rem;
   --text-metadata: 0.75rem;
+  --text-micro: 0.6875rem;
   --text-code: 0.8125rem;
   --text-metric: 1.5rem;
+  --topbar-height: 48px;
 
   --canvas: #0d1117;
   --chrome: #090d13;
@@ -30,6 +32,7 @@
   --primary: #3898ff;
   --primary-hover: #5eb0ff;
   --primary-soft: rgba(56, 152, 255, 0.14);
+  --info-ink: #6bb3ff;
 
   --action: #1a73e8;
   --action-hover: #1557b0;
@@ -54,6 +57,12 @@
   --syntax-number: #f2cc60;
   --syntax-fn: #d2a8ff;
   --syntax-comment: #8b949e;
+
+  --chart-network: #a78bfa;
+  --scrim: rgba(5, 8, 14, 0.52);
+  --scrim-strong: rgba(5, 8, 14, 0.65);
+  --scrim-subtle: rgba(0, 0, 0, 0.22);
+  --highlight-inset: rgba(255, 255, 255, 0.22);
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.42);
@@ -85,9 +94,10 @@
   --line-control: #94a3b8;
   --line-strong: #64748b;
 
-  --primary: #1a73e8;
-  --primary-hover: #1557b0;
+  --primary: #1557b0;
+  --primary-hover: #0f4490;
   --primary-soft: #e8f0fe;
+  --info-ink: #1557b0;
 
   --action: #1a73e8;
   --action-hover: #1557b0;
@@ -112,6 +122,12 @@
   --syntax-number: #953800;
   --syntax-fn: #6639ba;
   --syntax-comment: #57606a;
+
+  --chart-network: #6d28d9;
+  --scrim: rgba(15, 23, 42, 0.42);
+  --scrim-strong: rgba(15, 23, 42, 0.56);
+  --scrim-subtle: rgba(0, 0, 0, 0.22);
+  --highlight-inset: rgba(255, 255, 255, 0.22);
 
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
   --shadow-md: 0 4px 14px rgba(15, 23, 42, 0.08);
@@ -208,6 +224,10 @@ h3 {
   font-weight: 600;
 }
 
+@media (max-width: 760px) {
+  :root { --topbar-height: 52px; }
+}
+
 @media (max-width: 600px) {
   :root { --text-page-title: 1.25rem; }
 }
@@ -249,9 +269,8 @@ input:disabled, select:disabled, textarea:disabled {
 .skip-link:focus { transform: translateY(0); }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+  html { scroll-behavior: auto; }
+  button, a, input, select, textarea, svg {
+    transition: none;
   }
 }

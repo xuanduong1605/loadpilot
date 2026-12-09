@@ -473,7 +473,7 @@
   box-shadow: var(--shadow-md);
 }
 
-.helpBody h3 { margin: 0 0 8px; font-size: var(--text-metadata); font-weight: 600; color: var(--ink); }
+.helpBody h2 { margin: 0 0 8px; font-size: var(--text-metadata); font-weight: 600; color: var(--ink); }
 .helpBody dl { display: grid; grid-template-columns: 1fr auto; gap: 5px 8px; margin: 0; font-size: var(--text-metadata); color: var(--muted); }
 .helpBody dd { margin: 0; text-align: end; color: var(--ink); }
 .helpBody kbd { font-family: var(--mono); }
@@ -529,7 +529,7 @@
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--muted);
-  font-size: 16px;
+  font-size: 1rem;
   line-height: 1;
   cursor: pointer;
 }
@@ -621,7 +621,7 @@
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--primary);
-  font-size: 11px;
+  font-size: var(--text-micro);
   font-weight: 500;
 }
 

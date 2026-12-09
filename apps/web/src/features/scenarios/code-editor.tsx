@@ -165,7 +165,7 @@ export default function CodeEditor({
               <Icon name="help" width={15} height={15} />
             </summary>
             <div className={styles.helpBody}>
-              <h3>Keyboard shortcuts</h3>
+              <h2>Keyboard shortcuts</h2>
               <dl>
                 <dt>Find / replace</dt><dd><kbd>Ctrl/Cmd+F</kbd></dd>
                 <dt>Completions</dt><dd><kbd>Ctrl+Space</kbd></dd>

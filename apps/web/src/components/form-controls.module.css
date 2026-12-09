@@ -13,8 +13,16 @@
   font-weight: 500;
   cursor: pointer;
   box-shadow: var(--shadow-sm);
+  max-width: 100%;
   white-space: nowrap;
   text-decoration: none;
+}
+
+@media (max-width: 600px) {
+  .button {
+    white-space: normal;
+    text-align: center;
+  }
 }
 
 .button:hover:not(:disabled) {

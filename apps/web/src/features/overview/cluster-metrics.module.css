@@ -1,15 +1,10 @@
 .clusterPanel {
-  --chart-network: #a78bfa;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
   box-shadow: var(--shadow-sm);
   overflow: hidden;
   min-width: 0;
-}
-
-:global([data-theme='light']) .clusterPanel {
-  --chart-network: #6d28d9;
 }
 
 .panelHead {

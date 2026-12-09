@@ -5,15 +5,22 @@
 }
 
 .dock {
-  position: sticky;
-  top: 48px;
-  height: calc(100dvh - 48px);
-  display: flex;
-  flex-direction: column;
+  position: relative;
+  align-self: stretch;
+  min-height: calc(100dvh - var(--topbar-height, 48px));
   min-width: 0;
   border-inline-start: 1px solid var(--line);
   background: var(--canvas);
   z-index: 15;
+}
+
+.dockInner {
+  position: sticky;
+  top: var(--topbar-height, 48px);
+  height: calc(100dvh - var(--topbar-height, 48px));
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 :global(:root[data-theme='light']) .dock {
@@ -31,12 +38,19 @@
   left: -3px;
   width: 6px;
   cursor: col-resize;
+  touch-action: none;
   z-index: 2;
 }
 
 .resizeHandle:hover,
 .dock[data-dragging='true'] .resizeHandle {
   background: var(--primary-soft);
+}
+
+.resizeHandle:focus-visible {
+  background: var(--primary);
+  outline: 2px solid var(--primary);
+  outline-offset: 0;
 }
 
 .header {
@@ -224,20 +238,26 @@
   .mobileScrim {
     display: block;
     position: fixed;
-    inset: 48px 0 0 0;
-    background: rgba(5, 8, 14, 0.45);
+    inset: var(--topbar-height, 48px) 0 0 0;
+    background: var(--scrim);
     z-index: 22;
   }
 
   .dock {
     position: fixed;
-    top: 48px;
+    top: var(--topbar-height, 48px);
     right: 0;
     bottom: 0;
     width: min(400px, 92vw);
+    min-height: 0;
     height: auto;
     z-index: 24;
     box-shadow: var(--shadow-lg);
+  }
+
+  .dockInner {
+    position: static;
+    height: 100%;
   }
 
   .resizeHandle {

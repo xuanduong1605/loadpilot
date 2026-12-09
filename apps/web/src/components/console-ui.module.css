@@ -128,7 +128,7 @@
 .badge[data-tone='info'] {
   background: var(--primary-soft);
   border-color: var(--primary);
-  color: var(--primary);
+  color: var(--info-ink);
 }
 
 .chart { margin: 0; padding: 14px 16px; }
@@ -143,6 +143,7 @@
   font-size: var(--text-metadata);
 }
 
+.legendGroup { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 14px; }
 .legend { display: inline-flex; align-items: center; gap: 6px; }
 .legend::before { content: ''; width: 14px; height: 2px; background: var(--primary); }
 .legend[data-series='actual']::before { background: var(--success); }
