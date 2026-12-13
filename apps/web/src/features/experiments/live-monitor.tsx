@@ -21,6 +21,8 @@ type Run = {
   revision: number;
   targetId: string;
   snapshotId: string;
+  displayName?: string | null;
+  repeatOfRunId?: string | null;
   attemptId: string;
   shardId: string;
   workerName: string;
@@ -30,7 +32,18 @@ type Run = {
   deadlineAt: string;
   operations: { id: string; kind: string; status: string }[];
 };
-type Monitoring = { enabled: boolean; monitor: { runId: string; outcome: string; finished: boolean; cleanupVerified: boolean } };
+type Monitoring = {
+  enabled: boolean;
+  reconcilingAutomatically?: boolean;
+  monitor: {
+    runId: string;
+    outcome: string;
+    finished: boolean;
+    cleanupVerified: boolean;
+    lastObservationReason?: string | null;
+    lastObservedAt?: string | null;
+  };
+};
 type StartWorkflow = { runId: string; reason: string };
 type Metric = {
   runId: string;
@@ -53,9 +66,11 @@ type Metric = {
 };
 type RunSnapshot = {
   id: string;
+  displayName?: string | null;
   inputs: {
     draftId?: string;
     draftRevision?: number;
+    displayName?: string | null;
     mode: string;
     loadUnit: string;
     measurementRate?: number;
@@ -212,13 +227,55 @@ export function LiveMonitor() {
   const isFinished = run ? terminal(run.status) : false;
 
   const sloThreshold = snapshot?.inputs.sloPolicy?.latencyThresholdMs ?? snapshot?.inputs.settings.p95LatencyMs;
-  const sloPercentile = snapshot?.inputs.sloPolicy?.latencyPercentile ?? 'P95';
+  const sloPercentile = (snapshot?.inputs.sloPolicy?.latencyPercentile ?? 'P95').toUpperCase();
   const sloMaxError = snapshot?.inputs.sloPolicy?.maximumErrorRatio ?? snapshot?.inputs.settings.maximumErrorRatio;
   const requestedRate = snapshot?.inputs.measurementRate ?? metrics?.requestedMeasurementRate ?? null;
+  const requestedUnitLabel = formatLoadUnit(metrics?.requestedLoadUnit ?? snapshot?.inputs.loadUnit);
 
-  const headlineP95 = savedSummary?.wholeP95Ms ?? savedSummary?.partialP95Ms ?? (httpReady ? metrics?.http.p95LatencyMs ?? null : null);
-  const headlineRps = (httpReady ? metrics?.http.requestsPerSecond : null) ?? savedSummary?.partialRps ?? null;
-  const headlineError = savedSummary?.wholeErrorRatio ?? savedSummary?.partialErrorRatio ?? (httpReady ? metrics?.http.errorRatio ?? null : null);
+  const wholeMatchingLatency = sloPercentile === 'P90'
+    ? savedSummary?.wholeP90Ms ?? null
+    : sloPercentile === 'P99'
+      ? savedSummary?.wholeP99Ms ?? null
+      : savedSummary?.wholeP95Ms ?? null;
+  const verdictMatchesPercentile = savedSummary?.verdictLatencyMs != null
+    && (savedSummary.verdictLatencyPercentile ?? '').toUpperCase() === sloPercentile;
+  const liveOrPartialP95 = sloPercentile === 'P95'
+    ? (savedSummary?.partialP95Ms ?? (httpReady ? metrics?.http.p95LatencyMs ?? null : null))
+    : null;
+
+  const headlineLatency = verdictMatchesPercentile
+    ? savedSummary!.verdictLatencyMs!
+    : wholeMatchingLatency ?? liveOrPartialP95;
+  const latencyScope = verdictMatchesPercentile
+    ? (savedSummary?.verdictWarmupExcluded ? 'Measurement window' : 'Evaluated whole run')
+    : wholeMatchingLatency != null
+      ? 'Whole run (incl. warm-up)'
+      : liveOrPartialP95 != null
+        ? 'Partial / live sample'
+        : `Awaiting ${sloPercentile.toLowerCase()}`;
+
+  const headlineRps = savedSummary?.verdictThroughputRps
+    ?? (httpReady ? metrics?.http.requestsPerSecond : null)
+    ?? savedSummary?.wholeRps
+    ?? savedSummary?.partialRps
+    ?? null;
+  const rpsScope = savedSummary?.verdictThroughputRps != null
+    ? 'Measurement window'
+    : httpReady && metrics?.http.requestsPerSecond != null
+      ? 'Live sample'
+      : savedSummary?.wholeRps != null
+        ? 'Whole-run average'
+        : savedSummary?.partialRps != null
+          ? 'Partial sample'
+          : null;
+
+  const headlineError = savedSummary?.verdictErrorRatio
+    ?? savedSummary?.wholeErrorRatio
+    ?? savedSummary?.partialErrorRatio
+    ?? (httpReady ? metrics?.http.errorRatio ?? null : null);
+  const effectiveVerdict = savedSummary?.verdictOutcome && savedSummary.verdictOutcome !== 'UNEVALUATED'
+    ? savedSummary.verdictOutcome
+    : run?.verdict;
   const cpuMillicores = cpuReady ? metrics?.resources.cpuMillicores ?? null : null;
   const cpuRequestSum = cpuReady && metrics?.resources.pods.length && metrics.resources.pods.every(p => p.cpuRequestMillicores != null)
     ? metrics.resources.pods.reduce((s, p) => s + (p.cpuRequestMillicores ?? 0), 0)
@@ -241,6 +298,7 @@ export function LiveMonitor() {
     ? resolveRunResultName(
         {
           id: runId,
+          displayName: run?.displayName ?? snapshot.displayName ?? snapshot.inputs.displayName,
           draftId: snapshot.inputs.draftId,
           targetName: snapshot.inputs.target.name,
           scriptName: snapshot.inputs.scenario.script.name,
@@ -248,7 +306,9 @@ export function LiveMonitor() {
         },
         names,
       )
-    : null;
+    : run?.displayName
+      ? { title: run.displayName, sourceName: run.displayName, isCustom: true }
+      : null;
 
   const title = runDisplay ? runDisplay.title : 'Run result';
   const subtitle = snapshot
@@ -269,6 +329,16 @@ export function LiveMonitor() {
         ]}
         actions={
           <>
+            {run && isFinished && (
+              <Link className={controls.button} href={`/experiments/review/?snapshot=${encodeURIComponent(run.snapshotId)}&repeat=1`}>
+                <Icon name="refresh" width={14} height={14} />Run again
+              </Link>
+            )}
+            {run && isFinished && snapshot?.inputs.draftId && (
+              <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
+                Use as starting point
+              </Link>
+            )}
             {run && (
               <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/review/?snapshot=${encodeURIComponent(run.snapshotId)}`}>
                 <Icon name="fileText" width={14} height={14} />Saved inputs
@@ -309,8 +379,24 @@ export function LiveMonitor() {
                 Ask the deployment operator to check the run ID in the service journal for the failed preflight or admission step. After it is resolved, save and finalize a fresh draft revision to try again.
               </Notice>
             )}
-            {startReason === 'RECONCILIATION_REQUIRED' && (
-              <Notice title="Worker recovery is pending" tone="error">
+            {run.status === 'RECOVERY_REQUIRED' && (
+              <Notice
+                title={monitoring?.reconcilingAutomatically ? 'Reconciling worker state automatically' : 'Worker recovery needs attention'}
+                tone={monitoring?.reconcilingAutomatically ? 'info' : 'error'}
+              >
+                {monitoring?.reconcilingAutomatically
+                  ? 'The platform is retrying worker observation and cleanup in the background. No manual action is needed unless this persists.'
+                  : 'Automatic reconciliation is paused or blocked. Check the worker connection and cluster namespace before retrying.'}
+                {monitoring?.monitor.lastObservationReason && (
+                  <> Last observation: {monitoring.monitor.lastObservationReason}</>
+                )}
+                {monitoring?.monitor.lastObservedAt && (
+                  <> ({new Date(monitoring.monitor.lastObservedAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC)</>
+                )}
+              </Notice>
+            )}
+            {startReason === 'RECONCILIATION_REQUIRED' && run.status !== 'RECOVERY_REQUIRED' && (
+              <Notice title="Worker recovery is pending" tone="info">
                 The platform is checking whether resources were created. Keep this run open to follow recovery before trying again.
               </Notice>
             )}
@@ -319,9 +405,10 @@ export function LiveMonitor() {
                 Ask the deployment operator to restore monitoring so the platform can observe the worker and verify cleanup.
               </Notice>
             )}
-            {monitoring?.enabled && monitoring.monitor.outcome === 'UNAVAILABLE' && (
-              <Notice title="Worker monitoring or cleanup is unavailable">
-                The platform will retry. Ask the deployment operator to check the worker connection if this persists.
+            {monitoring?.enabled && monitoring.monitor.outcome === 'UNAVAILABLE' && run.status !== 'RECOVERY_REQUIRED' && (
+              <Notice title="Worker monitoring or cleanup is temporarily unavailable">
+                The platform will retry automatically. Ask the deployment operator to check the worker connection if this persists.
+                {monitoring.monitor.lastObservationReason && <> ({monitoring.monitor.lastObservationReason})</>}
               </Notice>
             )}
             {!isFinished && stale && <Notice title="HTTP observations are stale">A current measurement is unavailable.</Notice>}
@@ -334,16 +421,16 @@ export function LiveMonitor() {
                 </span>
                 <span className={runStyles.statePair}>
                   <strong>SLO verdict</strong>
-                  <StatusBadge tone={verdictTone(run.verdict)}>{humanize(run.verdict)}</StatusBadge>
+                  <StatusBadge tone={verdictTone(effectiveVerdict)}>{humanize(effectiveVerdict ?? 'UNEVALUATED')}</StatusBadge>
                 </span>
                 <span className={runStyles.statePair}>
-                  <strong>Restoration</strong>
+                  <strong>Worker cleanup</strong>
                   <StatusBadge tone={cleanupTone}>{cleanupLabel}</StatusBadge>
-                  <span className={runStyles.stateDetail}>Workload restoration unverified</span>
+                  <span className={runStyles.stateDetail}>Workload restoration: Not applicable (read-only run)</span>
                 </span>
               </div>
               <div className={runStyles.contextChip}>
-                <span>{fmtNum(requestedRate)} {formatLoadUnit(metrics?.requestedLoadUnit ?? snapshot?.inputs.loadUnit)}</span>
+                <span>Scheduled {fmtNum(requestedRate)} {requestedUnitLabel}</span>
                 {showWorkerInStrip && (
                   <>
                     <span className={runStyles.contextSep} aria-hidden="true">·</span>
@@ -355,23 +442,25 @@ export function LiveMonitor() {
 
             <dl className={runStyles.kpiGrid} aria-label="Test results and target telemetry summary">
               <div className={runStyles.kpiCard}>
-                <dt className={runStyles.kpiLabel}><Icon name="clock" width={14} height={14} />p95 Latency</dt>
+                <dt className={runStyles.kpiLabel}><Icon name="clock" width={14} height={14} />{sloPercentile.toLowerCase()} Latency</dt>
                 <dd className={runStyles.kpiValue}>
-                  {headlineP95 != null ? <>{fmtNum(headlineP95)}<span className={runStyles.kpiUnit}>ms</span></> : '—'}
+                  {headlineLatency != null ? <>{fmtNum(headlineLatency)}<span className={runStyles.kpiUnit}>ms</span></> : '—'}
                 </dd>
                 <span className={runStyles.kpiSub}>
                   {sloThreshold != null ? `Target ${sloPercentile.toLowerCase()} ≤ ${fmtNum(sloThreshold)} ms` : 'Target unavailable'}
+                  {' · '}
+                  {latencyScope}
                 </span>
               </div>
               <div className={runStyles.kpiCard}>
-                <dt className={runStyles.kpiLabel}><Icon name="activity" width={14} height={14} />Throughput</dt>
+                <dt className={runStyles.kpiLabel}><Icon name="activity" width={14} height={14} />Achieved Throughput</dt>
                 <dd className={runStyles.kpiValue}>
                   {headlineRps != null ? <>{fmtNum(headlineRps)}<span className={runStyles.kpiUnit}>req/s</span></> : '—'}
                 </dd>
                 <span className={runStyles.kpiSub}>
                   {savedSummary?.wholeRequests != null
-                    ? `${savedSummary.wholeRequests.toLocaleString('en')} total requests`
-                    : requestedRate != null ? `Requested ${fmtNum(requestedRate)}/s` : 'Awaiting samples'}
+                    ? `${savedSummary.wholeRequests.toLocaleString('en')} requests${rpsScope ? ` · ${rpsScope}` : ''}`
+                    : requestedRate != null ? `Scheduled ${fmtNum(requestedRate)} ${requestedUnitLabel}` : 'Awaiting samples'}
                 </span>
               </div>
               <div className={runStyles.kpiCard}>

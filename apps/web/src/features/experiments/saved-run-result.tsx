@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAssistantDock } from '../../components/assistant-dock';
 import { api, mutate } from '../../lib/api';
 import { humanize, UUID_PATTERN } from '../../lib/format';
@@ -11,23 +12,62 @@ import { Icon } from '../../components/icon';
 import controls from '../../components/form-controls.module.css';
 import type { Sent } from '../ai-assistant/assistant-data';
 import { recordLabel, useRunComparisonRecords } from './experiment-records';
-import { SloVerdictCard } from './slo-verdict-card';
+import { SloVerdictCard, type VerdictView } from './slo-verdict-card';
 import runStyles from './run-monitor.module.css';
 
 type Window = { windowFrom: string; windowUntil: string; requestsPerSecond: number; p95LatencyMs: number; errorRatio: number; requestCount: number };
-type Result = { runId: string; resultState: string; result: { evidence: {
-  startedAt: string; finishedAt: string; summary: { httpRequests: number; k6HttpFailureRate: number; httpDurationMs: { p95: number } } | null;
-} } | null; partialHttp: Window | null };
+type DurationMs = { min?: number | null; max?: number | null; avg?: number | null; med?: number | null; p90?: number | null; p95: number; p99?: number | null };
+type Summary = {
+  durationMs?: number | null;
+  httpRequests: number;
+  k6HttpFailureRate: number;
+  iterations?: number | null;
+  droppedIterations?: number | null;
+  httpDurationMs: DurationMs;
+};
+type Result = {
+  runId: string;
+  resultState: string;
+  result: { evidence: { startedAt: string; finishedAt: string; summary: Summary | null } } | null;
+  partialHttp: Window | null;
+};
+type AssistantCapabilities = {
+  providerAvailable: boolean;
+  providerName?: string;
+  storedInPlatform?: boolean;
+  analysisFields?: string[];
+};
+type IneligibleRun = {
+  id: string;
+  targetName: string | null;
+  scriptName: string | null;
+  scriptVersion: number | null;
+  listedAt: string;
+  reasons: string[];
+};
 
 export type SavedResultSnapshot = {
   resultState: string;
   wholeRequests: number | null;
+  wholeDurationMs: number | null;
+  wholeRps: number | null;
+  wholeP90Ms: number | null;
   wholeP95Ms: number | null;
+  wholeP99Ms: number | null;
   wholeErrorRatio: number | null;
+  wholeIterations: number | null;
+  wholeDroppedIterations: number | null;
   partialRequests: number | null;
   partialRps: number | null;
   partialP95Ms: number | null;
   partialErrorRatio: number | null;
+  verdictOutcome?: VerdictView['outcome'];
+  verdictLatencyPercentile?: string | null;
+  verdictLatencyMs?: number | null;
+  verdictThroughputRps?: number | null;
+  verdictErrorRatio?: number | null;
+  verdictWarmupExcluded?: boolean | null;
+  verdictScope?: string | null;
 };
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
@@ -54,6 +94,8 @@ export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
 }) {
   const dock = useAssistantDock();
   const [result, setResult] = useState<Result>();
+  const [verdict, setVerdict] = useState<VerdictView>();
+  const [capabilities, setCapabilities] = useState<AssistantCapabilities>();
   const [error, setError] = useState('');
   const [analysisError, setAnalysisError] = useState<{ comparisonRunId?: string; message: string }>();
   const [analyzing, setAnalyzing] = useState<'single' | 'comparison'>();
@@ -67,24 +109,30 @@ export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
+    void api<AssistantCapabilities>('/api/assistant/capabilities', { signal: controller.signal })
+      .then(value => { if (active) setCapabilities(value); })
+      .catch(() => {});
+    return () => { active = false; controller.abort(); };
+  }, []);
+
+  const handleVerdict = useCallback((next: VerdictView | undefined) => {
+    setVerdict(next);
+  }, []);
+
+  useEffect(() => {
+    setResult(undefined);
+    setVerdict(undefined);
+  }, [runId]);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
     setError('');
     void api<Result>(`/api/experiments/runs/${runId}/result`, { signal: controller.signal })
       .then(value => {
         if (value.runId !== runId) throw new Error('The saved result could not be matched to this run.');
         if (!active) return;
         setResult(value);
-        const w = value.resultState === 'AVAILABLE' ? value.result?.evidence?.summary : undefined;
-        const p = value.partialHttp;
-        onSnapshot?.({
-          resultState: value.resultState,
-          wholeRequests: w?.httpRequests ?? null,
-          wholeP95Ms: w?.httpDurationMs.p95 ?? null,
-          wholeErrorRatio: w?.k6HttpFailureRate ?? null,
-          partialRequests: p?.requestCount ?? null,
-          partialRps: p?.requestsPerSecond ?? null,
-          partialP95Ms: p?.p95LatencyMs ?? null,
-          partialErrorRatio: p?.errorRatio ?? null,
-        });
       })
       .catch(reason => {
         if (active && !controller.signal.aborted) {
@@ -94,6 +142,37 @@ export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
       });
     return () => { active = false; controller.abort(); };
   }, [runId, refreshKey, onSnapshot]);
+
+  useEffect(() => {
+    if (!result) return;
+    const w = result.resultState === 'AVAILABLE' ? result.result?.evidence?.summary : undefined;
+    const p = result.partialHttp;
+    const wholeDurationMs = w?.durationMs != null && w.durationMs > 0 ? w.durationMs : null;
+    const wholeRps = w && wholeDurationMs != null ? w.httpRequests / (wholeDurationMs / 1000) : null;
+    onSnapshot?.({
+      resultState: result.resultState,
+      wholeRequests: w?.httpRequests ?? null,
+      wholeDurationMs,
+      wholeRps,
+      wholeP90Ms: w?.httpDurationMs.p90 ?? null,
+      wholeP95Ms: w?.httpDurationMs.p95 ?? null,
+      wholeP99Ms: w?.httpDurationMs.p99 ?? null,
+      wholeErrorRatio: w?.k6HttpFailureRate ?? null,
+      wholeIterations: w?.iterations ?? null,
+      wholeDroppedIterations: w?.droppedIterations ?? null,
+      partialRequests: p?.requestCount ?? null,
+      partialRps: p?.requestsPerSecond ?? null,
+      partialP95Ms: p?.p95LatencyMs ?? null,
+      partialErrorRatio: p?.errorRatio ?? null,
+      verdictOutcome: verdict?.outcome,
+      verdictLatencyPercentile: verdict?.evaluation?.selectedLatencyPercentile ?? null,
+      verdictLatencyMs: verdict?.evaluation?.selectedLatencyMs ?? null,
+      verdictThroughputRps: verdict?.evaluation?.totalThroughputRps ?? null,
+      verdictErrorRatio: verdict?.evaluation?.errorRatio ?? null,
+      verdictWarmupExcluded: verdict?.evidence?.warmupExcluded ?? null,
+      verdictScope: verdict?.evidence?.scope ?? null,
+    });
+  }, [result, verdict, onSnapshot]);
 
   async function analyze(comparisonRunId?: string) {
     if (sending.current) return;
@@ -154,6 +233,14 @@ export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
   const whole = result.resultState === 'AVAILABLE' ? result.result?.evidence : undefined;
   const partial = result.partialHttp;
   const canAnalyze = (whole?.summary?.httpRequests ?? 0) > 0 || (partial?.requestCount ?? 0) > 0;
+  const wholeSummary = whole?.summary ?? null;
+  const wholeRps = wholeSummary && wholeSummary.durationMs && wholeSummary.durationMs > 0
+    ? wholeSummary.httpRequests / (wholeSummary.durationMs / 1000)
+    : null;
+  const providerName = capabilities?.providerName ?? 'Configured AI provider';
+  const analysisFields = capabilities?.analysisFields?.length
+    ? capabilities.analysisFields.join(', ')
+    : 'configured SLO thresholds, planned warm-up/measurement window, HTTP counts, p90/p95/p99 latency, error ratio, and achieved req/s';
 
   return (
     <div className={runStyles.resultsStack}>
@@ -164,10 +251,10 @@ export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
               <Icon name="checkCircle" width={15} height={15} />
               <h2 id="saved-run-result-title">Whole-run k6 summary</h2>
             </div>
-            <StatusBadge tone={whole?.summary ? 'success' : 'neutral'}>{humanize(result.resultState)}</StatusBadge>
+            <StatusBadge tone={wholeSummary ? 'success' : 'neutral'}>{humanize(result.resultState)}</StatusBadge>
           </div>
           <div className={runStyles.cardBody}>
-            {whole?.summary ? <>
+            {whole && wholeSummary ? <>
               <dl className={partial ? runStyles.kvGrid : runStyles.kvGridWide}>
                 <div className={partial ? `${runStyles.kvItem} ${runStyles.kvItemWide}` : runStyles.kvItem}>
                   <dt>Execution window</dt>
@@ -175,15 +262,33 @@ export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
                 </div>
                 <div className={runStyles.kvItem}>
                   <dt>HTTP requests</dt>
-                  <dd>{number.format(whole.summary.httpRequests)}</dd>
+                  <dd>{number.format(wholeSummary.httpRequests)}</dd>
                 </div>
                 <div className={runStyles.kvItem}>
-                  <dt>p95 duration</dt>
-                  <dd>{number.format(whole.summary.httpDurationMs.p95)} ms</dd>
+                  <dt>Whole-run rate</dt>
+                  <dd>{wholeRps != null ? `${number.format(wholeRps)} req/s` : 'Not reported'}</dd>
+                </div>
+                <div className={runStyles.kvItem}>
+                  <dt>p90 / p95 / p99</dt>
+                  <dd>
+                    {wholeSummary.httpDurationMs.p90 != null ? number.format(wholeSummary.httpDurationMs.p90) : '—'}
+                    {' / '}
+                    {number.format(wholeSummary.httpDurationMs.p95)}
+                    {' / '}
+                    {wholeSummary.httpDurationMs.p99 != null ? number.format(wholeSummary.httpDurationMs.p99) : '—'} ms
+                  </dd>
                 </div>
                 <div className={runStyles.kvItem}>
                   <dt>Failure rate</dt>
-                  <dd>{percent.format(whole.summary.k6HttpFailureRate)}</dd>
+                  <dd>{percent.format(wholeSummary.k6HttpFailureRate)}</dd>
+                </div>
+                <div className={runStyles.kvItem}>
+                  <dt>Iterations / dropped</dt>
+                  <dd>
+                    {wholeSummary.iterations != null ? number.format(wholeSummary.iterations) : 'Not reported'}
+                    {' / '}
+                    {wholeSummary.droppedIterations != null ? number.format(wholeSummary.droppedIterations) : 'Not reported'}
+                  </dd>
                 </div>
               </dl>
               <p className={runStyles.cardNote}>Includes warm-up; measurement window owns the SLO verdict.</p>
@@ -230,7 +335,12 @@ export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
         )}
       </div>
 
-      <SloVerdictCard runId={runId} refreshKey={refreshKey} canEvaluate={completed && Boolean(whole?.summary)} />
+      <SloVerdictCard
+        runId={runId}
+        refreshKey={refreshKey}
+        canEvaluate={completed && Boolean(wholeSummary)}
+        onVerdict={handleVerdict}
+      />
 
       {canAnalyze && (
         <section className={runStyles.card} aria-labelledby="ai-analysis-title">
@@ -238,14 +348,14 @@ export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
             <div className={runStyles.aiBarLead}>
               <Icon name="sparkles" width={15} height={15} />
               <h2 id="ai-analysis-title">AI evidence analysis</h2>
-              <span id="run-analysis-disclosure" className={runStyles.cardNote}>Advisory only · cannot alter SLO verdicts</span>
+              <span className={runStyles.cardNote}>Advisory only · cannot alter SLO verdicts</span>
             </div>
             <div className={runStyles.aiBarActions}>
               <Button busy={analyzing === 'single'} disabled={analyzing === 'comparison'}
                 aria-describedby="run-analysis-disclosure" onClick={() => void analyze()}>
                 {analyzing === 'single' ? 'Analyzing…' : analysisError && !analysisError.comparisonRunId ? 'Retry analysis' : 'Analyze with AI'}
               </Button>
-              {completed && (whole?.summary?.httpRequests ?? 0) > 0 && (
+              {completed && (wholeSummary?.httpRequests ?? 0) > 0 && (
                 <Button variant="secondary" disabled={Boolean(analyzing)} onClick={() => setShowCompare(open => !open)}>
                   {showCompare ? 'Hide compare' : 'Compare run'}
                 </Button>
@@ -253,30 +363,43 @@ export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
             </div>
           </div>
 
-          {(analysisError && !analysisError.comparisonRunId) || showCompare ? (
-            <div className={runStyles.cardBody}>
-              {analysisError && !analysisError.comparisonRunId && (
-                <Notice title="Cannot open run analysis" tone="error">{analysisError.message}</Notice>
-              )}
-              {showCompare && completed && (whole?.summary?.httpRequests ?? 0) > 0 && (
-                <RunComparisonPicker key={runId} baseline={runId} busy={analyzing === 'comparison'}
-                  disabled={Boolean(analyzing)} error={analysisError?.comparisonRunId ? analysisError : undefined}
-                  analyze={id => void analyze(id)} />
-              )}
-            </div>
-          ) : null}
+          <div className={runStyles.cardBody}>
+            <p id="run-analysis-disclosure" className={runStyles.cardNote}>
+              Provider: <strong>{providerName}</strong>. Sends redacted run evidence ({analysisFields}) — no tokens, credentials, or raw request payloads. Results are saved in Loadpilot conversation history.
+            </p>
+            {analysisError && !analysisError.comparisonRunId && (
+              <Notice title="Cannot open run analysis" tone="error">{analysisError.message}</Notice>
+            )}
+            {showCompare && completed && (wholeSummary?.httpRequests ?? 0) > 0 && (
+              <RunComparisonPicker key={runId} baseline={runId} providerName={providerName} busy={analyzing === 'comparison'}
+                disabled={Boolean(analyzing)} error={analysisError?.comparisonRunId ? analysisError : undefined}
+                analyze={id => void analyze(id)} />
+            )}
+          </div>
         </section>
       )}
     </div>
   );
 }
 
-function RunComparisonPicker({ baseline, busy, disabled, error, analyze }: {
-  baseline: string; busy: boolean; disabled: boolean; error?: { comparisonRunId?: string; message: string }; analyze: (id: string) => void;
+function RunComparisonPicker({ baseline, providerName, busy, disabled, error, analyze }: {
+  baseline: string; providerName: string; busy: boolean; disabled: boolean; error?: { comparisonRunId?: string; message: string }; analyze: (id: string) => void;
 }) {
   const runs = useRunComparisonRecords(baseline);
   const [selected, setSelected] = useState('');
+  const [mismatches, setMismatches] = useState<IneligibleRun[]>();
   const currentError = selected && error?.comparisonRunId === selected ? error.message : '';
+
+  useEffect(() => {
+    if (runs.loading || runs.error || runs.items.length > 0) return;
+    let active = true;
+    const controller = new AbortController();
+    void api<IneligibleRun[]>(`/api/assistant/runs/${encodeURIComponent(baseline)}/comparison-mismatches`, { signal: controller.signal })
+      .then(items => { if (active) setMismatches(items); })
+      .catch(() => { if (active) setMismatches([]); });
+    return () => { active = false; controller.abort(); };
+  }, [baseline, runs.loading, runs.error, runs.items.length]);
+
   return <div className={controls.field}>
     {runs.items.length > 0 && <>
       <label htmlFor="analysis-comparison-run">Comparison run</label>
@@ -284,7 +407,7 @@ function RunComparisonPicker({ baseline, busy, disabled, error, analyze }: {
         aria-describedby="run-comparison-disclosure" onChange={event => setSelected(event.target.value)}>
         <option value="">Choose a compatible run</option>
         {runs.items.map(run => <option key={run.id} value={run.id}>
-          {run.targetName ?? 'Unnamed service'} · {recordLabel(run)} · {new Date(run.listedAt).toLocaleString()}
+          {run.targetName ?? 'Unnamed service'} · {run.displayName ?? recordLabel(run)} · {new Date(run.listedAt).toLocaleString()}
         </option>)}
       </select>
     </>}
@@ -297,11 +420,25 @@ function RunComparisonPicker({ baseline, busy, disabled, error, analyze }: {
       <div><Button variant="secondary" onClick={runs.more}>Load older runs</Button></div>
     )}
     {!runs.loading && !runs.error && !runs.items.length && (
-      <p>{runs.hasMore
-        ? 'No compatible runs on this page. Load older runs to keep looking.'
-        : 'No completed runs share these inputs and have a usable whole-run summary.'}</p>
+      <>
+        <p>{runs.hasMore
+          ? 'No compatible runs on this page. Load older runs to keep looking.'
+          : 'No completed runs share these exact inputs (same service, script version, load profile, and requested rate) with a usable whole-run summary.'}</p>
+        {mismatches && mismatches.length > 0 && (
+          <ul className={runStyles.cardNote}>
+            {mismatches.slice(0, 3).map(item => (
+              <li key={item.id}>
+                <strong>{item.scriptName ?? 'Run'}</strong> ({new Date(item.listedAt).toLocaleString()}): {item.reasons.join(' ')}
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className={runStyles.cardNote}>
+          Want to inspect runs side by side anyway? <Link href="/comparisons/">Open manual comparisons</Link>.
+        </p>
+      </>
     )}
-    <p id="run-comparison-disclosure">Sends both whole-run HTTP summaries and the shared requested rate to AI.</p>
+    <p id="run-comparison-disclosure">Sends both redacted whole-run HTTP summaries and shared requested load to {providerName} and saves the comparison in Loadpilot history.</p>
     {runs.items.length > 0 && (
       <div>
         <Button variant="secondary" busy={busy} disabled={!selected || disabled} aria-describedby="run-comparison-disclosure"

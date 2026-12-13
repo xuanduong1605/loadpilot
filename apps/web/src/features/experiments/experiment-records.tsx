@@ -22,6 +22,7 @@ import styles from './experiment-records.module.css';
 type Kind = 'DRAFTS' | 'SNAPSHOTS' | 'RUNS';
 export type Entry = {
   id: string;
+  displayName?: string | null;
   targetName: string | null;
   scriptName: string | null;
   scriptVersion: number | null;
@@ -138,7 +139,7 @@ function RecordRow({
   const defaultTitle = defaultExperimentName(entry);
   const experimentTitle = kind === 'RUNS'
     ? runDisplay!.title
-    : (names[entry.id]?.trim() || (entry.draftId ? names[entry.draftId]?.trim() : undefined) || matchedDraftName || defaultTitle);
+    : (entry.displayName?.trim() || names[entry.id]?.trim() || (entry.draftId ? names[entry.draftId]?.trim() : undefined) || matchedDraftName || defaultTitle);
   const hasCustomDraftTitle = kind !== 'RUNS' && experimentTitle !== defaultTitle;
   const href = route[kind] + encodeURIComponent(entry.id);
 

@@ -24,7 +24,7 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState<{ revision: number; renewed: boolean }>();
-  const [check, setCheck] = useState<{ state: string; message: string }>();
+  const [check, setCheck] = useState<{ state: string; message: string; tokenExpiresAt?: string | null; expiringSoon?: boolean }>();
   const [checking, setChecking] = useState(false);
 
   useEffect(() => setSecure(window.isSecureContext), []);
@@ -73,7 +73,7 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
     setChecking(true);
     setCheck(undefined);
     try {
-      setCheck(await mutate<{ state: string; message: string }>(
+      setCheck(await mutate<{ state: string; message: string; tokenExpiresAt?: string | null; expiringSoon?: boolean }>(
         `/api/integrations/targets/${target.id}/execution-credential/check`, 'POST', {}));
     } catch (reason) {
       setCheck({ state: 'UNAVAILABLE', message: reason instanceof Error ? reason.message : 'Cannot complete the worker connection check.' });
@@ -116,8 +116,19 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
         {saved.renewed ? `The verified account and worker revision ${saved.revision} remain in use.`
           : `Bind the execution grant to worker revision ${saved.revision}, then renew signed runtime evidence.`}
       </Notice>}
-      {check && <Notice title={check.state === 'READY' ? 'Worker connection verified' : 'Worker connection needs attention'}
-        tone={check.state === 'READY' ? 'info' : 'error'}>{check.message}</Notice>}
+      {check && (
+        <Notice
+          title={check.state === 'READY'
+            ? (check.expiringSoon ? 'Worker connection verified (token expires soon)' : 'Worker connection verified')
+            : 'Worker connection needs attention'}
+          tone={check.state === 'READY' ? 'info' : 'error'}
+        >
+          {check.message}
+          {check.tokenExpiresAt && (
+            <> Token expiry: {new Date(check.tokenExpiresAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC.</>
+          )}
+        </Notice>
+      )}
       {secure === false && <Notice title="Use a secure connection" tone="error">Open Loadpilot over HTTPS before entering the worker token.</Notice>}
       {!encryptionAvailable && <Notice title="Credential storage unavailable" tone="error">Ask the platform operator to configure connection encryption.</Notice>}
 

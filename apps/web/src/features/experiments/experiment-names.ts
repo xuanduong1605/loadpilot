@@ -83,6 +83,7 @@ export function setCustomRecordName(id: string, name: string): boolean {
 
 export type NameableRecord = {
   id: string;
+  displayName?: string | null;
   draftId?: string | null;
   targetName?: string | null;
   scriptName?: string | null;
@@ -97,7 +98,7 @@ export function defaultExperimentName(entry: Pick<NameableRecord, 'targetName' |
 }
 
 export function resolveExperimentName(entry: NameableRecord, names: NameMap): string {
-  return names[entry.id] || (entry.draftId ? names[entry.draftId] : '') || defaultExperimentName(entry);
+  return entry.displayName?.trim() || names[entry.id] || (entry.draftId ? names[entry.draftId] : '') || defaultExperimentName(entry);
 }
 
 export function resolveRunResultName(
@@ -105,12 +106,17 @@ export function resolveRunResultName(
   names: NameMap,
   sourceExperimentName?: string,
 ): { title: string; sourceName: string; isCustom: boolean } {
+  const serverName = run.displayName?.trim();
   const sourceName = sourceExperimentName
+    || serverName
     || (run.draftId && names[run.draftId])
     || defaultExperimentName(run);
   const custom = names[run.id];
   if (custom) {
     return { title: custom, sourceName, isCustom: true };
+  }
+  if (serverName) {
+    return { title: serverName, sourceName: serverName, isCustom: true };
   }
   return { title: `Result of ${sourceName}`, sourceName, isCustom: false };
 }

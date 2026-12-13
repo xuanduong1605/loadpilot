@@ -129,7 +129,13 @@ type Review = { valid: boolean; errors: string[]; maximumAttemptSeconds: number;
 type ScenarioPage = { items: { id: string; name: string; latestVersion: number }[]; total: number };
 type ScriptVersion = { scenarioId: string; name: string; version: number; sha256: string; approved: boolean };
 
-export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: string) => void }) {
+export function ExperimentSettingsForm({
+  clone = false,
+  onFinalized,
+}: {
+  clone?: boolean;
+  onFinalized: (id: string) => void;
+}) {
   const searchParams = useSearchParams();
   const initialDraftId = searchParams.get('draft');
   const {
@@ -167,7 +173,11 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
   const [targetId, setTargetId] = useState('');
   const [selectedTarget, setSelectedTarget] = useState<Target>();
   const [reviewPreviewOpen, setReviewPreviewOpen] = useState(false);
+  const [clonedFromName, setClonedFromName] = useState('');
   const preselectedTarget = useRef(false);
+  const measurementCustomRef = useRef(false);
+  const draftIdRef = useRef<string | undefined>(undefined);
+  draftIdRef.current = draft?.id;
 
   const visibleTargets = selectedProject && scopedSystems.length > 0 ? scopedSystems : systems;
 
@@ -203,6 +213,9 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
   const warmup = values.warmupSeconds !== undefined && values.warmupSeconds !== '' ? Number(values.warmupSeconds) : undefined;
   const measurement = profile.measurementSeconds ? Number(profile.measurementSeconds) : undefined;
   const windowOverflow = duration !== undefined && warmup !== undefined && measurement !== undefined && warmup + measurement > duration;
+  const unmeasuredTail = duration !== undefined && warmup !== undefined && measurement !== undefined && warmup + measurement < duration
+    ? duration - (warmup + measurement)
+    : 0;
 
   const canPlot = profile.mode === 'SINGLE_RUN' && !!profile.shape && profile.startRate !== ''
     && duration !== undefined && warmup !== undefined && measurement !== undefined
@@ -280,30 +293,60 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
 
   useEffect(() => {
     if (!initialDraftId) return;
+    if (!clone && draftIdRef.current === initialDraftId) return;
     let active = true;
     const controller = new AbortController();
     setBusy(true);
     void api<Draft>(`/api/experiments/drafts/${encodeURIComponent(initialDraftId)}`, { signal: controller.signal })
       .then(value => {
         if (!active) return;
-        setDraft(value); setTargetId(value.targetId);
-        if (savedNames[value.id]) setExperimentName(savedNames[value.id]);
-        setScenarioId(value.scenarioId ?? ''); setScenarioVersion(value.scenarioVersion ? String(value.scenarioVersion) : ''); setDirty(false);
+        const resolvedName = value.displayName?.trim() || savedNames[value.id] || '';
+        if (clone) {
+          setDraft(undefined);
+          setClonedFromName(resolvedName || `Draft ${value.id.slice(0, 8)}`);
+          setExperimentName(resolvedName ? `${resolvedName} (copy)` : '');
+          setDirty(true);
+        } else {
+          setDraft(value);
+          setClonedFromName('');
+          if (resolvedName) setExperimentName(resolvedName);
+          setDirty(false);
+        }
+        setTargetId(value.targetId);
+        setScenarioId(value.scenarioId ?? ''); setScenarioVersion(value.scenarioVersion ? String(value.scenarioVersion) : '');
         setValues(Object.fromEntries(Object.entries(value.settings).map(([key, number]) => [key, String(number)])));
         setExecutionValues(Object.fromEntries(Object.entries(value.executionBounds ?? {}).map(([key, number]) => [key, number == null ? '' : String(number)])));
-        setProfile(profileValues(value.loadProfile));
+        const nextProfile = profileValues(value.loadProfile);
+        setProfile(nextProfile);
+        const dur = Number(value.settings.durationSeconds);
+        const warm = Number(value.settings.warmupSeconds);
+        const meas = Number(nextProfile.measurementSeconds);
+        measurementCustomRef.current = Number.isFinite(dur) && Number.isFinite(warm) && Number.isFinite(meas) && meas !== dur - warm;
         setSlo(sloValues(value.sloPolicy));
       })
       .catch(reason => { if (active && !controller.signal.aborted) setError(reason.message); })
       .finally(() => { if (active) setBusy(false); });
     return () => { active = false; controller.abort(); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialDraftId]);
+  }, [initialDraftId, clone]);
+
+  function syncMeasurementForTiming(nextDurationRaw: string | undefined, nextWarmupRaw: string | undefined) {
+    if (measurementCustomRef.current) return;
+    const nextDuration = nextDurationRaw ? Number(nextDurationRaw) : NaN;
+    const nextWarmup = nextWarmupRaw !== undefined && nextWarmupRaw !== '' ? Number(nextWarmupRaw) : NaN;
+    if (Number.isFinite(nextDuration) && Number.isFinite(nextWarmup) && nextDuration > nextWarmup) {
+      setProfile(previous => ({ ...previous, measurementSeconds: String(Math.max(1, nextDuration - nextWarmup)) }));
+    }
+  }
 
   function applyPreset(preset: Preset) {
     setValues({ ...preset.values });
     setExecutionValues({ ...preset.executionValues });
     setProfile({ ...preset.profile, stages: preset.profile.stages.map(s => ({ ...s })) });
+    const dur = Number(preset.values.durationSeconds);
+    const warm = Number(preset.values.warmupSeconds);
+    const meas = Number(preset.profile.measurementSeconds);
+    measurementCustomRef.current = Number.isFinite(dur) && Number.isFinite(warm) && Number.isFinite(meas) && meas !== dur - warm;
     setSlo({ ...preset.slo });
     setActivePreset(preset.id);
     setDirty(true); setSaved(false); setReview(undefined); setError('');
@@ -343,10 +386,20 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
       const field = key === 'p95LatencyMs' ? 'latencyThresholdMs' : key;
       return Object.hasOwn(proposed, field) ? [[key, proposed[field]]] : [];
     }));
-    setValues(previous => ({ ...previous, ...selected(fields) }));
+    const nextValues = { ...values, ...selected(fields) };
+    setValues(nextValues);
     setExecutionValues(previous => ({ ...previous, ...selected(executionFields) }));
-    if (loadProfile) setProfile(profileValues(loadProfile));
-    else if (proposed.measurementSeconds) setProfile(previous => ({ ...previous, measurementSeconds: proposed.measurementSeconds }));
+    if (loadProfile) {
+      setProfile(profileValues(loadProfile));
+      const dur = Number(nextValues.durationSeconds);
+      const warm = Number(nextValues.warmupSeconds);
+      measurementCustomRef.current = Number.isFinite(dur) && Number.isFinite(warm) && loadProfile.measurementSeconds !== dur - warm;
+    } else if (proposed.measurementSeconds) {
+      setProfile(previous => ({ ...previous, measurementSeconds: proposed.measurementSeconds }));
+      const dur = Number(nextValues.durationSeconds);
+      const warm = Number(nextValues.warmupSeconds);
+      measurementCustomRef.current = Number.isFinite(dur) && Number.isFinite(warm) && Number(proposed.measurementSeconds) !== dur - warm;
+    }
     if (proposed.latencyPercentile) setSlo(previous => ({ ...previous, latencyPercentile: `P${proposed.latencyPercentile}` }));
     setActivePreset('');
     setDirty(true); setSaved(false); setReview(undefined); setError('');
@@ -384,11 +437,13 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
     setBusy(true); setError(''); setReview(undefined); setSaved(false);
     try {
       if (save) {
+        const cleanedName = experimentName.trim() || null;
         const value = await mutate<Draft>(draft ? `/api/experiments/drafts/${draft.id}` : '/api/experiments/drafts', draft ? 'PUT' : 'POST',
-          { targetId, ...effective, revision: draft?.revision, scenarioId: scenarioId || null, scenarioVersion: scenarioVersion ? Number(scenarioVersion) : null });
-        if (experimentName.trim()) setCustomRecordName(value.id, experimentName.trim());
+          { targetId, displayName: cleanedName, ...effective, revision: draft?.revision, scenarioId: scenarioId || null, scenarioVersion: scenarioVersion ? Number(scenarioVersion) : null });
+        if (cleanedName) setCustomRecordName(value.id, cleanedName);
         else if (draft?.id) setCustomRecordName(value.id, '');
-        setDraft(value); setSaved(true); setDirty(false);
+        draftIdRef.current = value.id;
+        setDraft(value); setClonedFromName(''); setSaved(true); setDirty(false);
         window.history.replaceState(null, '', `/experiments/new/?draft=${encodeURIComponent(value.id)}`);
       } else {
         setReview(await mutate<Review>('/api/experiments/settings/validate-effective', 'POST', effective));
@@ -446,6 +501,11 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
 
     <div className={showAside ? styles.builderGrid : styles.builderSingle}>
       <div className={styles.builderMain}>
+        {clonedFromName && !draft && (
+          <Notice title="Starting from saved settings">
+            Loaded values from {clonedFromName} into a new unsaved draft. Historical runs and snapshots will keep their original settings and names.
+          </Notice>
+        )}
         {step === 1 && (
           <section className={styles.presetBar} aria-label="Editable starter presets">
             <div className={styles.presetHeader}>
@@ -585,8 +645,19 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
 
                   <LoadProfileEditor value={profile}
                     durationSeconds={duration}
-                    onSyncDuration={seconds => { setValues(previous => ({ ...previous, durationSeconds: String(seconds) })); setDirty(true); setSaved(false); setReview(undefined); }}
-                    onChange={value => { setProfile(value); setDirty(true); setSaved(false); setReview(undefined); }} />
+                    onSyncDuration={seconds => {
+                      const nextDur = String(seconds);
+                      setValues(previous => ({ ...previous, durationSeconds: nextDur }));
+                      syncMeasurementForTiming(nextDur, values.warmupSeconds);
+                      setDirty(true); setSaved(false); setReview(undefined);
+                    }}
+                    onChange={value => {
+                      if (value.measurementSeconds !== profile.measurementSeconds) {
+                        const expected = duration !== undefined && warmup !== undefined ? duration - warmup : undefined;
+                        measurementCustomRef.current = expected === undefined || Number(value.measurementSeconds) !== expected;
+                      }
+                      setProfile(value); setDirty(true); setSaved(false); setReview(undefined);
+                    }} />
                   {draft && !draft.loadProfile && (
                     <Notice title="Load profile needed">Choose and save an explicit load profile before reviewing this draft.</Notice>
                   )}
@@ -594,17 +665,24 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
                   <div className={styles.subGroupHead}>
                     <h3>Timing{profile.mode === 'ADAPTIVE_LOAD' ? ' & search bounds' : ''}</h3>
                     {duration !== undefined && warmup !== undefined && measurement !== undefined && (
-                      <span className={styles.mathPill} data-tone={windowOverflow ? 'danger' : 'success'}>
+                      <span className={styles.mathPill} data-tone={windowOverflow ? 'danger' : unmeasuredTail > 0 ? 'warning' : 'success'}>
                         {windowOverflow
                           ? `Warm-up (${warmup} s) + window (${measurement} s) exceeds duration (${duration} s)`
-                          : `Measurement window: ${warmup}–${warmup + measurement} s of ${duration} s`}
+                          : unmeasuredTail > 0
+                            ? `Measured: ${warmup}–${warmup + measurement} s of ${duration} s · ${unmeasuredTail} s unmeasured tail`
+                            : `Measurement window: ${warmup}–${warmup + measurement} s of ${duration} s`}
                       </span>
                     )}
                   </div>
                   <div className={styles.boundFields}>
                     {fields.filter(([key]) => primaryFieldKeys.has(key)).map(([key, label, min, max, fieldStep]) => (
                       <TextField key={key} id={key} name={key} label={label} type="number" required min={min} max={max} step={fieldStep}
-                        value={values[key] ?? ''} onChange={event => setValues(previous => ({ ...previous, [key]: event.target.value }))} />
+                        value={values[key] ?? ''} onChange={event => {
+                          const nextVal = event.target.value;
+                          setValues(previous => ({ ...previous, [key]: nextVal }));
+                          if (key === 'durationSeconds') syncMeasurementForTiming(nextVal, values.warmupSeconds);
+                          if (key === 'warmupSeconds') syncMeasurementForTiming(values.durationSeconds, nextVal);
+                        }} />
                     ))}
                     {profile.mode === 'ADAPTIVE_LOAD' && (
                       <TextField id="precisionIterationsPerSecond" name="precisionIterationsPerSecond" label="Search precision (iter/s)"
@@ -678,7 +756,9 @@ export function ExperimentSettingsForm({ onFinalized }: { onFinalized: (id: stri
                         ['Starting rate', profile.mode === 'ADAPTIVE_LOAD' ? 'Selected per trial' : profile.startRate ? `${profile.startRate} iter/s` : 'Not entered'],
                         ['Load bounds', values.minimumRate && values.maximumRate ? `${values.minimumRate}–${values.maximumRate} iter/s` : 'Not entered'],
                         ['Duration / warm-up', duration !== undefined && warmup !== undefined ? `${duration} s total / ${warmup} s warm-up` : 'Not entered'],
-                        ['Measurement window', measurement !== undefined && warmup !== undefined ? `${warmup}–${warmup + measurement} s (${measurement} s)` : 'Not entered'],
+                        ['Measurement window', measurement !== undefined && warmup !== undefined
+                          ? `${warmup}–${warmup + measurement} s (${measurement} s)${unmeasuredTail > 0 ? ` · ${unmeasuredTail} s unmeasured tail` : ''}`
+                          : 'Not entered'],
                       ]} />
 
                     <section className={summary.section} aria-label="Service and script">

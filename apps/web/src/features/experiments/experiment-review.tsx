@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { ApiError, api, mutate } from '../../lib/api';
 import { formatLoadUnit, humanize, UUID_PATTERN } from '../../lib/format';
@@ -18,9 +18,9 @@ import { LoadSummary, SloSummary, SummaryRows } from './experiment-summary';
 import { resolveExperimentName, useExperimentNames } from './experiment-names';
 import summary from './experiment-summary.module.css';
 
-export type Draft = { id: string; targetId: string; settings: Record<string, number>; revision: number; updatedAt?: string; scenarioId: string | null; scenarioVersion: number | null; executionBounds: Record<string, number | null> | null; loadProfile: LoadProfile | null; sloPolicy: SloPolicy | null };
+export type Draft = { id: string; targetId: string; displayName?: string | null; settings: Record<string, number>; revision: number; updatedAt?: string; scenarioId: string | null; scenarioVersion: number | null; executionBounds: Record<string, number | null> | null; loadProfile: LoadProfile | null; sloPolicy: SloPolicy | null };
 type Inputs = {
-  schemaVersion: string; draftId: string; draftRevision: number; mode: string;
+  schemaVersion: string; draftId: string; draftRevision: number; displayName?: string | null; mode: string;
   target: Pick<Target, 'id' | 'name' | 'baseUrl' | 'environment' | 'namespace' | 'deployment' | 'container' | 'revision'>;
   scenario: { script: { scenarioId: string; name: string; version: number; sha256: string; source: string }; approvalId: string; approvedBy: string; approvedAt: string; policyVersion: string; parserVersion: string };
   settings: Record<string, number>; loadUnit: string; executor: string; measurementSeconds: number; sloOperator: string;
@@ -28,9 +28,16 @@ type Inputs = {
   sloPolicy?: SloPolicy;
 };
 type Preview = { inputs: Inputs; sha256: string };
-type Snapshot = Preview & { id: string; createdBy: string; createdAt: string; runtimeCheckRequired: boolean; executionAvailable: boolean };
-type StartReadiness = { gate: 'READY' | 'MONITOR_DISABLED' | 'RUNTIME_ADMISSION_UNCONFIGURED' | 'WORKER_CONNECTION_NOT_READY';
-  message: string; existingRunId: string | null };
+type Snapshot = Preview & { id: string; displayName?: string | null; createdBy: string; createdAt: string; runtimeCheckRequired: boolean; executionAvailable: boolean };
+type StartReadiness = {
+  gate: 'READY' | 'MONITOR_DISABLED' | 'RUNTIME_ADMISSION_UNCONFIGURED' | 'WORKER_CONNECTION_NOT_READY' | 'RUNTIME_EVIDENCE_MISSING';
+  message: string;
+  existingRunId: string | null;
+  workerTokenExpiresAt?: string | null;
+  workerTokenExpiringSoon?: boolean;
+  runtimeProfileSha256?: string | null;
+  runtimeEvidenceValidUntil?: string | null;
+};
 type StartResponse = { id: string; snapshotId: string; requestKey: string };
 
 function startRequestKey(snapshot: Snapshot) {
@@ -44,8 +51,9 @@ function startRequestKey(snapshot: Snapshot) {
   return generated;
 }
 
-function StartExperiment({ snapshot }: { snapshot: Snapshot }) {
+function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; initialRepeat?: boolean }) {
   const router = useRouter();
+  const [repeatMode, setRepeatMode] = useState(Boolean(initialRepeat));
   const [readiness, setReadiness] = useState<StartReadiness>();
   const [checkError, setCheckError] = useState<ApiError | Error>();
   const [retry, setRetry] = useState(0);
@@ -64,24 +72,38 @@ function StartExperiment({ snapshot }: { snapshot: Snapshot }) {
   useEffect(() => {
     const controller = new AbortController();
     const params = new URLSearchParams({ snapshotId: snapshot.id });
+    if (repeatMode) params.set('repeat', 'true');
     void api<StartReadiness>(`/api/experiments/runs/start-readiness?${params}`, { signal: controller.signal })
       .then(value => { if (!controller.signal.aborted) setReadiness(value); })
       .catch(reason => { if (!controller.signal.aborted) setCheckError(reason); });
     return () => controller.abort();
-  }, [snapshot.id, retry]);
+  }, [snapshot.id, repeatMode, retry]);
 
   function recheck() {
     setReadiness(undefined); setCheckError(undefined); setRetry(value => value + 1);
   }
 
+  function enterRepeatMode() {
+    requestKey.current = requestId();
+    setRepeatMode(true);
+    setAcknowledged(false);
+    setError('');
+    setReadiness(undefined);
+    setCheckError(undefined);
+  }
+
   async function start() {
-    if (!acknowledged || readiness?.gate !== 'READY' || readiness.existingRunId || pending.current) return;
+    if (!acknowledged || readiness?.gate !== 'READY' || (!repeatMode && readiness.existingRunId) || pending.current) return;
     pending.current = true;
     setStarting(true); setError('');
     try {
-      requestKey.current ??= startRequestKey(snapshot);
+      requestKey.current ??= repeatMode ? requestId() : startRequestKey(snapshot);
       const run = await mutate<StartResponse>('/api/experiments/runs', 'POST', {
-        snapshotId: snapshot.id, snapshotHash: snapshot.sha256, requestKey: requestKey.current, acknowledged,
+        snapshotId: snapshot.id,
+        snapshotHash: snapshot.sha256,
+        requestKey: requestKey.current,
+        acknowledged,
+        repeat: repeatMode,
       });
       if (!mounted.current) return;
       if (!run.id || run.snapshotId !== snapshot.id || run.requestKey !== requestKey.current) {
@@ -97,11 +119,11 @@ function StartExperiment({ snapshot }: { snapshot: Snapshot }) {
   }
 
   const needsReview = checkError instanceof ApiError && [400, 409].includes(checkError.status);
-  const startReady = readiness?.gate === 'READY' && !readiness.existingRunId;
+  const startReady = readiness?.gate === 'READY' && (repeatMode || !readiness.existingRunId);
 
   const badgeTone = !readiness && !checkError
     ? 'neutral'
-    : readiness?.existingRunId
+    : !repeatMode && readiness?.existingRunId
       ? 'info'
       : startReady
         ? 'success'
@@ -110,10 +132,10 @@ function StartExperiment({ snapshot }: { snapshot: Snapshot }) {
           : 'warning';
   const badgeLabel = !readiness && !checkError
     ? 'Checking readiness'
-    : readiness?.existingRunId
+    : !repeatMode && readiness?.existingRunId
       ? 'Run recorded'
       : startReady
-        ? 'Ready to start'
+        ? (repeatMode ? 'Ready to run again' : 'Ready to start')
         : needsReview
           ? 'Fresh review required'
           : 'Action needed';
@@ -150,19 +172,30 @@ function StartExperiment({ snapshot }: { snapshot: Snapshot }) {
           </div>
         )}
 
-        {readiness?.existingRunId && (
+        {!repeatMode && readiness?.existingRunId && (
           <div className={summary.actions}>
             <Link className={controls.button} href={`/experiments/monitor/?run=${encodeURIComponent(readiness.existingRunId)}`}>
               Open run <Icon name="arrow" width={14} height={14} />
             </Link>
+            <Button variant="secondary" onClick={enterRepeatMode}>
+              <Icon name="refresh" width={14} height={14} />Run again
+            </Button>
+            <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
+              Use as starting point
+            </Link>
           </div>
         )}
 
-        {readiness && !readiness.existingRunId && !startReady && (
+        {readiness && (repeatMode || !readiness.existingRunId) && !startReady && (
           <>
             <Notice title={readiness.gate === 'MONITOR_DISABLED' ? 'Execution monitoring is disabled'
-              : readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Worker connection needs attention' : 'Runtime admission is unavailable'}>
+              : readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Worker connection needs attention'
+              : readiness.gate === 'RUNTIME_EVIDENCE_MISSING' ? 'Signed runtime evidence required'
+              : 'Runtime admission is unavailable'}>
               {readiness.message}
+              {readiness.runtimeProfileSha256 && (
+                <> Profile hash: <code>{readiness.runtimeProfileSha256.slice(0, 12)}</code>.</>
+              )}
             </Notice>
             {readiness.gate === 'WORKER_CONNECTION_NOT_READY' && (
               <div className={summary.actions}>
@@ -176,6 +209,20 @@ function StartExperiment({ snapshot }: { snapshot: Snapshot }) {
 
         {startReady && (
           <>
+            {readiness?.workerTokenExpiringSoon && readiness.workerTokenExpiresAt && (
+              <Notice title="Worker token expires soon">
+                The saved worker token expires at {new Date(readiness.workerTokenExpiresAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC.{' '}
+                <Link href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
+                  Renew in service worker settings
+                </Link>{' '}
+                before starting a longer run.
+              </Notice>
+            )}
+            {repeatMode && (
+              <Notice title="Repeat run from immutable snapshot">
+                This creates a new run using the exact finalized service, script, and effective settings without modifying earlier runs.
+              </Notice>
+            )}
             {error && <Notice title="Start request could not be confirmed" tone="error">{error}</Notice>}
             <label className={summary.acknowledge}>
               <input type="checkbox" checked={acknowledged} disabled={starting} onChange={event => setAcknowledged(event.target.checked)} />
@@ -183,7 +230,7 @@ function StartExperiment({ snapshot }: { snapshot: Snapshot }) {
             </label>
             <div className={summary.actions}>
               <Button busy={starting} disabled={!acknowledged} onClick={() => void start()}>
-                {starting ? 'Queuing start…' : error ? 'Retry start' : 'Start experiment'}
+                {starting ? 'Queuing start…' : error ? 'Retry start' : repeatMode ? 'Start repeat run' : 'Start experiment'}
               </Button>
             </div>
           </>
@@ -372,6 +419,8 @@ export function ExperimentReview({
 }
 
 export function SavedExperimentInputs({ id }: { id: string }) {
+  const searchParams = useSearchParams();
+  const repeatRequested = searchParams.get('repeat') === '1';
   const names = useExperimentNames();
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [error, setError] = useState('');
@@ -390,6 +439,7 @@ export function SavedExperimentInputs({ id }: { id: string }) {
     ? resolveExperimentName(
         {
           id: snapshot.id,
+          displayName: snapshot.displayName ?? snapshot.inputs.displayName,
           draftId: snapshot.inputs.draftId,
           targetName: snapshot.inputs.target.name,
           scriptName: snapshot.inputs.scenario.script.name,
@@ -411,6 +461,9 @@ export function SavedExperimentInputs({ id }: { id: string }) {
       actions={snapshot && (
         <>
           <StatusBadge tone="success">Finalized</StatusBadge>
+          <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
+            Use as starting point
+          </Link>
           <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}`}>
             Edit draft
           </Link>
@@ -427,7 +480,7 @@ export function SavedExperimentInputs({ id }: { id: string }) {
       )}
       {snapshot?.id === id && (
         <>
-          <StartExperiment key={`${snapshot.id}:${snapshot.sha256}`} snapshot={snapshot} />
+          <StartExperiment key={`${snapshot.id}:${snapshot.sha256}:${repeatRequested ? 'repeat' : 'single'}`} snapshot={snapshot} initialRepeat={repeatRequested} />
           <InputDetails {...snapshot} />
         </>
       )}

@@ -15,7 +15,8 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
   const expiry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const redirect = useCallback(() => {
     setUsername(undefined);
-    window.location.replace(`/login/?next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
+    const next = window.location.pathname + window.location.search;
+    window.location.replace(`/login/?next=${encodeURIComponent(next)}&expired=1`);
   }, []);
   const check = useCallback(async () => {
     setError('');

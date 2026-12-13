@@ -15,12 +15,15 @@ export function LoginForm() {
   const [errors, setErrors] = useState<Errors>({});
   const [pending, setPending] = useState(false);
   const [feedback, setFeedback] = useState<{ message: string; invalidCredentials: boolean }>();
+  const [sessionExpired, setSessionExpired] = useState(false);
 
   useEffect(() => {
     setReady(true);
+    const params = new URLSearchParams(window.location.search);
+    setSessionExpired(params.get('expired') === '1');
     const controller = new AbortController();
     void api('/api/access/session', { signal: controller.signal }).then(() => {
-      window.location.replace(returnPath(new URLSearchParams(window.location.search).get('next')));
+      window.location.replace(returnPath(params.get('next')));
     }).catch(() => {});
     return () => controller.abort();
   }, []);
@@ -71,6 +74,9 @@ export function LoginForm() {
       {/* Unnamed inputs prevent accidental native GET submission when JavaScript is unavailable. */}
       <form className={styles.form} onSubmit={submit} noValidate aria-busy={pending}>
         <BrowserTransportNotice className={styles.accessHelp} />
+        {sessionExpired && !feedback && (
+          <Notice title="Session ended" tone="info">Your session expired or the service restarted. Sign in to return to the exact page you were viewing.</Notice>
+        )}
         {feedback && <Notice id="login-error" title="Unable to sign in" tone="error">{feedback.message}</Notice>}
         <TextField id="login-username" label="Username" required maxLength={128} disabled={pending}
           autoCapitalize="none" spellCheck={false} autoComplete="username" error={errors.username}

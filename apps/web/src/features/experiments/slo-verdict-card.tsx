@@ -74,10 +74,12 @@ export function SloVerdictCard({
   runId,
   refreshKey,
   canEvaluate,
+  onVerdict,
 }: {
   runId: string;
   refreshKey: string;
   canEvaluate: boolean;
+  onVerdict?: (verdict: VerdictView | undefined) => void;
 }) {
   const [view, setView] = useState<VerdictView>();
   const [busy, setBusy] = useState(false);
@@ -117,13 +119,19 @@ export function SloVerdictCard({
     const controller = new AbortController();
     void api<VerdictView>(`/api/experiments/runs/${runId}/verdict`, { signal: controller.signal })
       .then(data => {
-        if (active && data.runId === runId) setView(data);
+        if (active && data.runId === runId) {
+          setView(data);
+          onVerdict?.(data);
+        }
       })
       .catch(() => {
-        if (active) setView(undefined);
+        if (active) {
+          setView(undefined);
+          onVerdict?.(undefined);
+        }
       });
     return () => { active = false; controller.abort(); };
-  }, [runId, refreshKey]);
+  }, [runId, refreshKey, onVerdict]);
 
   async function runEvaluate() {
     if (busy) return;
@@ -131,7 +139,10 @@ export function SloVerdictCard({
     setEvalError('');
     try {
       const updated = await mutate<VerdictView>(`/api/experiments/runs/${runId}/verdict/evaluate`, 'POST', {});
-      if (mounted.current) setView(updated);
+      if (mounted.current) {
+        setView(updated);
+        onVerdict?.(updated);
+      }
     } catch (reason) {
       if (mounted.current) {
         setEvalError(reason instanceof Error ? reason.message : 'Could not evaluate SLO verdict.');

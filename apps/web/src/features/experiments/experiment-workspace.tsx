@@ -18,6 +18,7 @@ export function ExperimentWorkspace({ screen = 'history' }: { screen?: Experimen
   const router = useRouter();
   const snapshotId = query.get('snapshot');
   const draftId = query.get('draft');
+  const cloneDraft = query.get('clone') === '1';
   const runId = query.get('run');
   const current = query.get('view') === 'live' ? 'monitor' : snapshotId ? 'review' : draftId ? 'setup' : screen;
 
@@ -57,7 +58,7 @@ export function ExperimentWorkspace({ screen = 'history' }: { screen?: Experimen
     {current === 'review' && <ExperimentRecords kind="SNAPSHOTS" title="Finalized inputs" searchable />}
     {current === 'setup' && (
       <ExperimentSettingsForm
-        key={draftId ?? 'new'}
+        clone={cloneDraft}
         onFinalized={id => router.push(`/experiments/review/?snapshot=${encodeURIComponent(id)}`)}
       />
     )}
