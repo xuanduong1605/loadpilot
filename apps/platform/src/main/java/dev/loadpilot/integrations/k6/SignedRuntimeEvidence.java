@@ -64,6 +64,40 @@ public final class SignedRuntimeEvidence {
             return verifyEnvelope(plan,bytes,now);
         }catch(Exception invalid){throw denied();}
     }
+    /** Non-mutating preflight check for UI readiness before Start is enabled. */
+    public RuntimeAdmission.Preflight preflight(K6PlanEnvelope.Prepared plan, Instant now) {
+        if (!configured()) {
+            return new RuntimeAdmission.Preflight(false, "Runtime admission verifier is not configured.", null, null, null);
+        }
+        String profile;
+        try {
+            profile = profile(plan, json);
+        } catch (RuntimeException invalid) {
+            return new RuntimeAdmission.Preflight(false, "Execution plan could not be matched to a runtime admission profile.", null, null, null);
+        }
+        try {
+            Path root = directory.toRealPath();
+            Path file = root.resolve(profile + ".json");
+            if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || !file.toRealPath().getParent().equals(root)) {
+                return new RuntimeAdmission.Preflight(false,
+                        "Signed runtime probe receipt is missing for execution profile " + profile.substring(0, 12)
+                                + "…. Run and publish signed probes for this profile before starting.",
+                        profile, null, null);
+            }
+            byte[] bytes;
+            try (var input = Files.newInputStream(file)) { bytes = input.readNBytes(131073); }
+            var verified = verifyEnvelope(plan, bytes, now);
+            var report = verified.report();
+            return new RuntimeAdmission.Preflight(true,
+                    "Signed runtime evidence verified across " + report.nodes().size() + " node(s) until " + report.validUntil() + " UTC.",
+                    profile, report.validUntil(), report.nodes().size());
+        } catch (Exception invalid) {
+            return new RuntimeAdmission.Preflight(false,
+                    "Signed runtime probe receipt for execution profile " + profile.substring(0, 12)
+                            + "… is expired or failed signature/bounds verification. Publish fresh signed probes.",
+                    profile, null, null);
+        }
+    }
     /** Same consumer validation before an operator issuer atomically publishes a report. */
     public Verified verifyEnvelope(K6PlanEnvelope.Prepared plan,byte[] bytes,Instant now) {
         try {

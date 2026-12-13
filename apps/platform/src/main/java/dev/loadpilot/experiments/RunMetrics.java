@@ -50,8 +50,16 @@ public class RunMetrics {
     }
     private boolean collecting(RunIntents.Run run) {return run.status()==RunLifecycle.Status.RUNNING || run.status()==RunLifecycle.Status.STOPPING || run.status()==RunLifecycle.Status.RECOVERY_REQUIRED;}
     private View view(RunIntents.Run run,ExperimentSnapshots.Inputs input,Resources resources) {
-        return new View(run.id(),run.revision(),run.status(),"UNEVALUATED",run.status().terminal()?0:5,input.loadUnit(),input.measurementRate(),resources,
-                collecting(run)?http.read(run):K6LiveHttpMetrics.unavailable("UNAVAILABLE","Waiting for a running worker; no live HTTP metrics are collected.",Instant.now()));
+        K6LiveHttpMetrics.Snapshot httpSnapshot;
+        if (collecting(run)) {
+            httpSnapshot = http.read(run);
+        } else if (run.status().terminal()) {
+            httpSnapshot = K6LiveHttpMetrics.unavailable("RUN_ENDED", "Live polling has ended; inspect saved results and the SLO verdict below.", Instant.now());
+        } else {
+            httpSnapshot = K6LiveHttpMetrics.unavailable("UNAVAILABLE", "Waiting for a running worker; no live HTTP metrics are collected.", Instant.now());
+        }
+        return new View(run.id(), run.revision(), run.status(), run.verdict(), run.status().terminal() ? 0 : 5,
+                input.loadUnit(), input.measurementRate(), resources, httpSnapshot);
     }
     private Resources empty(ExperimentSnapshots.TargetInput target,String state,String message) {
         return new Resources(state,message,"Kubernetes PodMetrics","CURRENT_TARGET_SELECTED_CONTAINER",target.namespace(),target.deployment(),target.container(),null,target.revision(),0,Instant.now(),null,null,null,null,null,null,List.of());

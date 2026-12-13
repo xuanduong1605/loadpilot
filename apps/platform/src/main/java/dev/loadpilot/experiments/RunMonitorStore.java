@@ -12,7 +12,13 @@ public class RunMonitorStore {
     public enum Outcome { WAITING, UNAVAILABLE, RESULT_SAVED, NO_WORKER, CLEANED_NO_RESULT }
     public record Claim(UUID runId, UUID token) {}
     public record View(UUID runId, String stopReason, String outcome, long attempts, boolean finished,
-                       boolean processing, OffsetDateTime checkedAt, OffsetDateTime nextAt, boolean cleanupVerified) {}
+                       boolean processing, OffsetDateTime checkedAt, OffsetDateTime nextAt, boolean cleanupVerified,
+                       String lastObservationReason, OffsetDateTime lastObservedAt) {
+        public View(UUID runId, String stopReason, String outcome, long attempts, boolean finished,
+                    boolean processing, OffsetDateTime checkedAt, OffsetDateTime nextAt, boolean cleanupVerified) {
+            this(runId, stopReason, outcome, attempts, finished, processing, checkedAt, nextAt, cleanupVerified, null, null);
+        }
+    }
     private final JdbcTemplate db;
     private final RunIntents runs;
     public RunMonitorStore(JdbcTemplate db,RunIntents runs) {this.db=db;this.runs=runs;}
@@ -54,14 +60,18 @@ public class RunMonitorStore {
             """,outcome.name(),outcome==Outcome.RESULT_SAVED || outcome==Outcome.NO_WORKER || outcome==Outcome.CLEANED_NO_RESULT,
                 outcome==Outcome.UNAVAILABLE,outcome==Outcome.UNAVAILABLE,claim.runId(),claim.token())==1;
     }
+    @Transactional public void recordObservationNote(UUID runId, String reason) {
+        db.update("UPDATE experiment_run SET last_observation_reason = ?, last_observed_at = clock_timestamp() WHERE id = ?", reason, runId);
+    }
     @Transactional(readOnly=true) public View read(UUID runId) {
         runs.get(runId);
         return db.query("""
-            SELECT r.stop_reason,m.*,COALESCE(m.lease_until>clock_timestamp(),FALSE) processing,
+            SELECT r.stop_reason,r.last_observation_reason,r.last_observed_at,m.*,COALESCE(m.lease_until>clock_timestamp(),FALSE) processing,
                 (EXISTS (SELECT 1 FROM experiment_resource_recovery c WHERE c.run_id=r.id AND c.absence_verified_at IS NOT NULL)
                  AND NOT %s) cleanup_verified
             FROM experiment_run r LEFT JOIN experiment_run_monitor m ON m.run_id=r.id WHERE r.id=?
             """.formatted(WorkerRecoveryStore.UNVERIFIED_RESOURCES),(row,index)->new View(runId,row.getString("stop_reason"),row.getString("outcome")==null?"NOT_SCHEDULED":row.getString("outcome"),
-                row.getLong("attempts"),row.getBoolean("finished"),row.getBoolean("processing"),row.getObject("checked_at",OffsetDateTime.class),row.getObject("next_at",OffsetDateTime.class),row.getBoolean("cleanup_verified")),runId).getFirst();
+                row.getLong("attempts"),row.getBoolean("finished"),row.getBoolean("processing"),row.getObject("checked_at",OffsetDateTime.class),row.getObject("next_at",OffsetDateTime.class),row.getBoolean("cleanup_verified"),
+                row.getString("last_observation_reason"),row.getObject("last_observed_at",OffsetDateTime.class)),runId).getFirst();
     }
 }

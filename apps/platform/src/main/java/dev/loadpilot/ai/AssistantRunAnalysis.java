@@ -25,27 +25,43 @@ import org.springframework.web.server.ResponseStatusException;
 class AssistantRunAnalysis {
     private static final Pattern RESOURCE_TUNING = Pattern.compile("(?iu)\\b(?:cpus?|vcpus?|replicas?|mCPU|millicores?)\\b");
     enum Status { READY, INSUFFICIENT_DATA, PROVIDER_UNAVAILABLE }
-    enum EvidenceId { WHOLE_RUN, PARTIAL_HTTP, COMPARISON_WHOLE_RUN }
+    enum EvidenceId { WHOLE_RUN, PARTIAL_HTTP, COMPARISON_WHOLE_RUN, MEASUREMENT_WINDOW }
     enum SuggestedChange {
         CAPTURE_POST_WARMUP_WINDOW, ISOLATE_FAILING_REQUEST, REPEAT_MATCHED_RUN;
 
         boolean supportedBy(List<Observation> cited, boolean comparing) {
             return switch (this) {
-                case CAPTURE_POST_WARMUP_WINDOW -> !cited.isEmpty();
+                case CAPTURE_POST_WARMUP_WINDOW -> !cited.isEmpty() && cited.stream().noneMatch(o -> o.id() == EvidenceId.MEASUREMENT_WINDOW);
                 case ISOLATE_FAILING_REQUEST -> cited.stream().anyMatch(observation -> observation.httpFailureRatio() > 0);
                 case REPEAT_MATCHED_RUN -> comparing && cited.size() == 2;
             };
         }
     }
 
+    record SloContext(String latencyPercentile, int latencyThresholdMs, double maximumErrorRatio,
+                      int plannedWarmupSeconds, int plannedMeasurementSeconds,
+                      boolean measurementWindowCaptured, String coverageGapReason) {}
     record Observation(EvidenceId id, Instant from, Instant until, long httpRequests, double p95LatencyMs,
-                       double httpFailureRatio, Double httpRequestsPerSecond) {}
+                       double httpFailureRatio, Double httpRequestsPerSecond,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Double p90LatencyMs,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Double p99LatencyMs) {
+        Observation(EvidenceId id, Instant from, Instant until, long httpRequests, double p95LatencyMs,
+                    double httpFailureRatio, Double httpRequestsPerSecond) {
+            this(id, from, until, httpRequests, p95LatencyMs, httpFailureRatio, httpRequestsPerSecond, null, null);
+        }
+    }
     record Finding(String hypothesis, String suggestedCheck, List<EvidenceId> evidenceIds,
                    @JsonInclude(JsonInclude.Include.NON_NULL) SuggestedChange suggestedChange) {}
     record Comparison(UUID runId, String runStatus, String verdict, int requestedIterationsPerSecond) {}
     record Report(Status status, String runStatus, String verdict, List<Observation> observations, List<Finding> findings,
                   @JsonInclude(JsonInclude.Include.NON_NULL) Comparison comparison,
-                  @JsonInclude(JsonInclude.Include.NON_NULL) Issue providerIssue) {}
+                  @JsonInclude(JsonInclude.Include.NON_NULL) Issue providerIssue,
+                  @JsonInclude(JsonInclude.Include.NON_NULL) SloContext sloContext) {
+        Report(Status status, String runStatus, String verdict, List<Observation> observations, List<Finding> findings,
+               Comparison comparison, Issue providerIssue) {
+            this(status, runStatus, verdict, observations, findings, comparison, providerIssue, null);
+        }
+    }
 
     private final ObjectMapper json;
     private final AssistantSuggestions suggestions;
@@ -56,9 +72,14 @@ class AssistantRunAnalysis {
     }
 
     Report analyze(String operator, RunResults.View view) {
-        List<Observation> observations = observations(view);
-        if (observations.isEmpty()) return report(Status.INSUFFICIENT_DATA, view, observations, List.of(), null);
-        return askProvider(operator, view, observations, null);
+        return analyze(operator, view, null, null);
+    }
+
+    Report analyze(String operator, RunResults.View view, Inputs inputs, dev.loadpilot.measurements.MeasurementService.SavedVerdict savedVerdict) {
+        List<Observation> observations = observations(view, savedVerdict);
+        SloContext sloContext = buildSloContext(inputs, savedVerdict);
+        if (observations.isEmpty()) return report(Status.INSUFFICIENT_DATA, view, observations, List.of(), null, sloContext);
+        return askProvider(operator, view, observations, null, sloContext);
     }
 
     Report compare(String operator, RunResults.View baseline, RunResults.View candidate, Inputs first, Inputs second) {
@@ -69,10 +90,11 @@ class AssistantRunAnalysis {
         wholeObservation(baseline, EvidenceId.WHOLE_RUN).ifPresent(paired::add);
         wholeObservation(candidate, EvidenceId.COMPARISON_WHOLE_RUN).ifPresent(paired::add);
         var observations = List.copyOf(paired);
+        SloContext sloContext = buildSloContext(first, null);
         if (observations.size() != 2 || !"COMPLETED".equals(baseline.status()) || !"COMPLETED".equals(candidate.status())) {
-            return report(Status.INSUFFICIENT_DATA, baseline, observations, List.of(), comparison);
+            return report(Status.INSUFFICIENT_DATA, baseline, observations, List.of(), comparison, sloContext);
         }
-        return askProvider(operator, baseline, observations, comparison);
+        return askProvider(operator, baseline, observations, comparison, sloContext);
     }
 
     static boolean comparable(Inputs first, Inputs second) {
@@ -93,43 +115,83 @@ class AssistantRunAnalysis {
                 && input.loadProfile() != null && input.executionBounds() != null && input.sloPolicy() != null;
     }
 
-    private Report askProvider(String operator, RunResults.View view, List<Observation> observations, Comparison comparison) {
-        var evidence = evidence(observations, comparison);
+    private Report askProvider(String operator, RunResults.View view, List<Observation> observations, Comparison comparison, SloContext sloContext) {
+        var evidence = evidence(observations, comparison, sloContext);
         var reply = suggestions.analyzeRun(operator, evidence, schema(observations, comparison != null));
         Issue issue = reply.issue();
         if (issue == null) {
             try {
-                return report(Status.READY, view, observations, findings(reply.text(), observations, comparison != null), comparison);
+                return report(Status.READY, view, observations, findings(reply.text(), observations, comparison != null), comparison, sloContext);
             } catch (JsonProcessingException | IllegalArgumentException invalid) {
                 // Provider output is untrusted. Preserve the saved observations without its findings.
                 issue = Issue.INVALID_RESPONSE;
             }
         }
-        return new Report(Status.PROVIDER_UNAVAILABLE, view.status(), view.verdict(), observations, List.of(), comparison, issue);
+        return new Report(Status.PROVIDER_UNAVAILABLE, view.status(), view.verdict(), observations, List.of(), comparison, issue, sloContext);
     }
 
     ObjectNode followUp(Report report) {
-        var context = evidence(report.observations(), report.comparison());
+        var context = evidence(report.observations(), report.comparison(), report.sloContext());
         context.set("findings", json.valueToTree(report.findings()));
         return context;
     }
 
-    private ObjectNode evidence(List<Observation> observations, Comparison comparison) {
+    private ObjectNode evidence(List<Observation> observations, Comparison comparison, SloContext sloContext) {
         var evidence = json.createObjectNode();
         if (comparison != null) evidence.put("requestedIterationsPerSecond", comparison.requestedIterationsPerSecond());
+        if (sloContext != null) {
+            var sloNode = evidence.putObject("configuredSlo");
+            sloNode.put("latencyPercentile", sloContext.latencyPercentile());
+            sloNode.put("latencyThresholdMs", sloContext.latencyThresholdMs());
+            sloNode.put("maximumErrorRatio", sloContext.maximumErrorRatio());
+            sloNode.put("plannedWarmupSeconds", sloContext.plannedWarmupSeconds());
+            sloNode.put("plannedMeasurementSeconds", sloContext.plannedMeasurementSeconds());
+            sloNode.put("measurementWindowCaptured", sloContext.measurementWindowCaptured());
+            sloNode.put("coverageGapReason", sloContext.coverageGapReason());
+        }
         var metrics = evidence.putArray("observations");
         for (var item : observations) {
             var observation = metrics.addObject().put("id", item.id().name())
                     .put("windowSeconds", Duration.between(item.from(), item.until()).toMillis() / 1000.0)
                     .put("httpRequests", item.httpRequests()).put("p95LatencyMs", item.p95LatencyMs())
                     .put("httpFailureRatio", item.httpFailureRatio());
+            if (item.p90LatencyMs() != null) observation.put("p90LatencyMs", item.p90LatencyMs());
+            if (item.p99LatencyMs() != null) observation.put("p99LatencyMs", item.p99LatencyMs());
             if (item.httpRequestsPerSecond() != null) observation.put("httpRequestsPerSecond", item.httpRequestsPerSecond());
         }
         return evidence;
     }
 
-    private static List<Observation> observations(RunResults.View view) {
+    private static SloContext buildSloContext(Inputs inputs, dev.loadpilot.measurements.MeasurementService.SavedVerdict verdict) {
+        if (inputs == null || inputs.settings() == null) return null;
+        String pct = inputs.sloPolicy() != null && inputs.sloPolicy().latencyPercentile() != null
+                ? inputs.sloPolicy().latencyPercentile().name() : "P95";
+        int latMs = inputs.sloPolicy() != null && inputs.sloPolicy().latencyThresholdMs() != null
+                ? inputs.sloPolicy().latencyThresholdMs() : inputs.settings().p95LatencyMs();
+        double maxErr = inputs.sloPolicy() != null && inputs.sloPolicy().maximumErrorRatio() != null
+                ? inputs.sloPolicy().maximumErrorRatio() : inputs.settings().maximumErrorRatio();
+        int warmup = inputs.settings().warmupSeconds();
+        int measurement = inputs.measurementSeconds();
+        boolean captured = verdict != null && verdict.evidence() != null && verdict.evidence().warmupExcluded()
+                && verdict.evaluation() != null && verdict.evaluation().validity().valid();
+        String gap = captured
+                ? "Post-warm-up measurement window (" + measurement + " s) was captured and evaluated (" + verdict.outcome().name() + ")."
+                : "A " + measurement + " s post-warm-up window (after " + warmup + " s warm-up) was configured, but complete post-warm-up measurement-window evidence has not been persisted for this run.";
+        return new SloContext(pct, latMs, maxErr, warmup, measurement, captured, gap);
+    }
+
+    private static List<Observation> observations(RunResults.View view, dev.loadpilot.measurements.MeasurementService.SavedVerdict savedVerdict) {
         var observations = new ArrayList<Observation>();
+        if (savedVerdict != null && savedVerdict.evidence() != null) {
+            var ev = savedVerdict.evidence();
+            if (ev.warmupExcluded() && ev.totalRequests() != null && ev.totalRequests() > 0
+                    && nonnegative(ev.p95LatencyMs()) && ratio(ev.errorRatio())
+                    && validWindow(ev.windowStartAt(), ev.windowEndAt())) {
+                observations.add(new Observation(EvidenceId.MEASUREMENT_WINDOW, ev.windowStartAt(), ev.windowEndAt(),
+                        ev.totalRequests(), ev.p95LatencyMs(), ev.errorRatio(), ev.totalThroughputRps(),
+                        ev.p90LatencyMs(), ev.p99LatencyMs()));
+            }
+        }
         wholeObservation(view, EvidenceId.WHOLE_RUN).ifPresent(observations::add);
         var window = view.partialHttp();
         if (window != null && window.requestCount() > 0 && window.errorCount() >= 0 && window.errorCount() <= window.requestCount()
@@ -157,8 +219,12 @@ class AssistantRunAnalysis {
             if (summary != null && summary.httpRequests() != null && summary.httpRequests() > 0
                     && summary.httpDurationMs() != null && nonnegative(summary.httpDurationMs().p95())
                     && ratio(summary.k6HttpFailureRate()) && validWindow(evidence.startedAt(), evidence.finishedAt())) {
+                Double wholeRps = (summary.durationMs() != null && Double.isFinite(summary.durationMs()) && summary.durationMs() > 0)
+                        ? summary.httpRequests() / (summary.durationMs() / 1000.0)
+                        : null;
                 return Optional.of(new Observation(id, evidence.startedAt(), evidence.finishedAt(),
-                        summary.httpRequests(), summary.httpDurationMs().p95(), summary.k6HttpFailureRate(), null));
+                        summary.httpRequests(), summary.httpDurationMs().p95(), summary.k6HttpFailureRate(), wholeRps,
+                        summary.httpDurationMs().p90(), summary.httpDurationMs().p99()));
             }
         }
         return Optional.empty();
@@ -235,7 +301,7 @@ class AssistantRunAnalysis {
 
     private static IllegalArgumentException invalid() { return new IllegalArgumentException("Invalid run analysis response."); }
 
-    private static Report report(Status status, RunResults.View view, List<Observation> observations, List<Finding> findings, Comparison comparison) {
-        return new Report(status, view.status(), view.verdict(), observations, findings, comparison, null);
+    private static Report report(Status status, RunResults.View view, List<Observation> observations, List<Finding> findings, Comparison comparison, SloContext sloContext) {
+        return new Report(status, view.status(), view.verdict(), observations, findings, comparison, null, sloContext);
     }
 }

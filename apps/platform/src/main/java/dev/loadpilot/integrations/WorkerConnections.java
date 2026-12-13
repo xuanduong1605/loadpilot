@@ -68,12 +68,23 @@ public class WorkerConnections {
             var material = store.kubernetesMaterial(target);
             if (material == null || material.revision() != binding.connectionRevision()
                     || !material.url().equals(worker.url()) || !material.ca().equals(worker.ca())) return new Check(State.GRANT_STALE);
+            java.time.Instant tokenExp = JwtExpiry.extractExpiry(material.token());
+            java.time.Instant now = java.time.Instant.now();
+            if (tokenExp != null && !tokenExp.isAfter(now)) {
+                return new Check(State.AUTHENTICATION_FAILED,
+                        "The saved worker token expired at " + tokenExp + " UTC. Renew it in service worker settings.",
+                        tokenExp, false);
+            }
             var identity = verifier.verify(material.url(), material.ca(), material.token(), namespace, address);
             if (worker.accountUid() != null && (!identity.name().equals(worker.accountName()) || !identity.uid().equals(worker.accountUid())))
                 return new Check(State.IDENTITY_MISMATCH);
             if (rememberMigratedIdentity && worker.legacy() && worker.accountUid() == null)
                 store.recordMigratedWorkerIdentity(target, worker, namespace, identity);
-            return new Check(State.READY);
+            boolean expiringSoon = tokenExp != null && tokenExp.isBefore(now.plusSeconds(900));
+            String readyMessage = expiringSoon
+                    ? "Worker credential passed, but its token expires soon (" + tokenExp + " UTC). Renew it before starting a long run."
+                    : State.READY.message();
+            return new Check(State.READY, readyMessage, tokenExp, expiringSoon);
         } catch (ExecutionClusterClients.Problem failure) {
             return new Check(failure.status() == 409 ? State.GRANT_STALE
                     : failure.status() == 403 ? State.SCOPE_DENIED : State.NOT_CONFIGURED);

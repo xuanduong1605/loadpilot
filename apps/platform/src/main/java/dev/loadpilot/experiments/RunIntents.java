@@ -16,11 +16,24 @@ import org.springframework.transaction.annotation.Transactional;
 public class RunIntents {
     public record Start(@NotNull UUID snapshotId, @NotNull UUID requestKey,
                         @NotNull @Pattern(regexp="[0-9a-f]{64}") String snapshotHash,
-                        @NotNull @AssertTrue Boolean acknowledged) {}
+                        @NotNull @AssertTrue Boolean acknowledged,
+                        Boolean repeat, UUID repeatOfRunId, @Size(max = 120) String displayName) {
+        public Start(UUID snapshotId, UUID requestKey, String snapshotHash, Boolean acknowledged) {
+            this(snapshotId, requestKey, snapshotHash, acknowledged, null, null, null);
+        }
+    }
     public record Operation(UUID id, String kind, String status) {}
     public record Run(UUID id, UUID snapshotId, UUID targetId, UUID requestKey, RunLifecycle.Status status,
                       long revision, OffsetDateTime deadlineAt, UUID attemptId, UUID shardId, String workerName,
-                      int maximumSeconds, List<Operation> operations, String verdict, String workerUid, String workerState) {}
+                      int maximumSeconds, List<Operation> operations, String verdict, String workerUid, String workerState,
+                      String displayName, UUID repeatOfRunId) {
+        public Run(UUID id, UUID snapshotId, UUID targetId, UUID requestKey, RunLifecycle.Status status,
+                   long revision, OffsetDateTime deadlineAt, UUID attemptId, UUID shardId, String workerName,
+                   int maximumSeconds, List<Operation> operations, String verdict, String workerUid, String workerState) {
+            this(id, snapshotId, targetId, requestKey, status, revision, deadlineAt, attemptId, shardId, workerName,
+                    maximumSeconds, operations, verdict, workerUid, workerState, null, null);
+        }
+    }
     private final JdbcTemplate db;
     private final ExperimentSnapshots.Store snapshots;
     private final ScenarioStore scenarios;
@@ -30,16 +43,17 @@ public class RunIntents {
         this.db = db; this.snapshots = snapshots; this.scenarios = scenarios; this.targets = targets; this.validator=validator;
     }
     @Transactional(readOnly=true) public Run get(UUID id) {
-        var rows = db.query("SELECT r.*,a.id attempt_id,a.shard_id,a.worker_name,a.maximum_seconds,a.worker_uid,a.worker_state,COALESCE(v.outcome,'UNEVALUATED') AS verdict FROM experiment_run r JOIN experiment_attempt a ON a.run_id=r.id LEFT JOIN experiment_measurement_verdict v ON v.run_id=r.id WHERE r.id=? AND a.attempt_number=1",
+        var rows = db.query("SELECT r.*,a.id attempt_id,a.shard_id,a.worker_name,a.maximum_seconds,a.worker_uid,a.worker_state,COALESCE(v.outcome,'UNEVALUATED') AS verdict,COALESCE(r.display_name,s.display_name) AS effective_name FROM experiment_run r JOIN experiment_attempt a ON a.run_id=r.id JOIN experiment_input_snapshot s ON s.id=r.snapshot_id LEFT JOIN experiment_measurement_verdict v ON v.run_id=r.id WHERE r.id=? AND a.attempt_number=1",
                 (row, index) -> new Run(row.getObject("id", UUID.class), row.getObject("snapshot_id", UUID.class), row.getObject("target_id", UUID.class),
                         row.getObject("request_key", UUID.class), RunLifecycle.Status.valueOf(row.getString("status")), row.getLong("revision"),
                         row.getObject("deadline_at", OffsetDateTime.class), row.getObject("attempt_id", UUID.class), row.getObject("shard_id", UUID.class),
-                        row.getString("worker_name"), row.getInt("maximum_seconds"), List.of(), row.getString("verdict"), row.getString("worker_uid"), row.getString("worker_state")), id);
+                        row.getString("worker_name"), row.getInt("maximum_seconds"), List.of(), row.getString("verdict"), row.getString("worker_uid"), row.getString("worker_state"),
+                        row.getString("effective_name"), row.getObject("repeat_of_run_id", UUID.class)), id);
         if (rows.isEmpty()) throw new ExperimentDrafts.Problem(404, "Experiment run not found.");
         var run = rows.getFirst();
         var operations = db.query("SELECT * FROM experiment_operation WHERE attempt_id=? ORDER BY created_at,id",
                 (row, index) -> new Operation(row.getObject("id", UUID.class), row.getString("kind"), row.getString("status")), run.attemptId());
-        return new Run(run.id(), run.snapshotId(), run.targetId(), run.requestKey(), run.status(), run.revision(), run.deadlineAt(), run.attemptId(), run.shardId(), run.workerName(), run.maximumSeconds(), operations, run.verdict(), run.workerUid(), run.workerState());
+        return new Run(run.id(), run.snapshotId(), run.targetId(), run.requestKey(), run.status(), run.revision(), run.deadlineAt(), run.attemptId(), run.shardId(), run.workerName(), run.maximumSeconds(), operations, run.verdict(), run.workerUid(), run.workerState(), run.displayName(), run.repeatOfRunId());
     }
     /** Internal reservation for a future preflighted adapter. API cannot invoke it while no adapter exists. */
     @Transactional public Run reserve(Start request, String actor) {
@@ -64,13 +78,19 @@ public class RunIntents {
             throw new ExperimentDrafts.Problem(409, "Platform maintenance lock is active; new experiment starts are temporarily paused.");
         }
         db.queryForObject("SELECT id FROM registered_target WHERE id=? FOR UPDATE", UUID.class, input.target().id());
-        if (runForSnapshot(snapshot.id()) != null) throw new ExperimentDrafts.Problem(409, "This snapshot already has a run. Retry its original start key or review a new draft revision.");
+        UUID priorSnapshotRun = runForSnapshot(snapshot.id());
+        if (!Boolean.TRUE.equals(request.repeat()) && priorSnapshotRun != null)
+            throw new ExperimentDrafts.Problem(409, "This snapshot already has a run. Retry its original start key or review a new draft revision.");
         verifyScope(input);
         if(hasActiveOrUnresolvedRun(input.target().id()))
             throw new ExperimentDrafts.Problem(409, "This target already has an active or unresolved run.");
+        if (request.displayName() != null && request.displayName().codePoints().anyMatch(Character::isISOControl))
+            throw new ExperimentDrafts.Problem(400, "Remove control characters from the experiment name.");
+        String runLabel = request.displayName() != null && !request.displayName().isBlank() ? request.displayName().trim() : snapshot.displayName();
+        UUID linkedRepeatOf = request.repeatOfRunId() != null ? request.repeatOfRunId() : (Boolean.TRUE.equals(request.repeat()) ? priorSnapshotRun : null);
         UUID id=UUID.randomUUID(), attempt=UUID.randomUUID(), shard=UUID.randomUUID();
-        db.update("INSERT INTO experiment_run(id,snapshot_id,target_id,request_key,status,deadline_at,created_by) VALUES (?,?,?,?,'QUEUED',CURRENT_TIMESTAMP + ? * INTERVAL '1 second',?)",
-                id, snapshot.id(), input.target().id(), request.requestKey(), input.settings().totalBudgetSeconds(), actor);
+        db.update("INSERT INTO experiment_run(id,snapshot_id,target_id,request_key,status,deadline_at,display_name,repeat_of_run_id,created_by) VALUES (?,?,?,?,'QUEUED',CURRENT_TIMESTAMP + ? * INTERVAL '1 second',?,?,?)",
+                id, snapshot.id(), input.target().id(), request.requestKey(), input.settings().totalBudgetSeconds(), runLabel, linkedRepeatOf, actor);
         db.update("INSERT INTO experiment_attempt(id,run_id,attempt_number,shard_id,worker_name,maximum_seconds) VALUES (?,?,1,?,?,?)", attempt,id,shard,"lp-"+attempt,input.maximumAttemptSeconds());
         db.update("INSERT INTO experiment_operation(id,attempt_id,kind,status) VALUES (?,?,'SUBMIT','PENDING')", UUID.randomUUID(),attempt);
         audit(actor,"RUN_RESERVED",id);
@@ -90,13 +110,16 @@ public class RunIntents {
             """.formatted(WorkerRecoveryStore.UNVERIFIED_RESOURCES),Boolean.class,namespace));
     }
     private UUID runForSnapshot(UUID snapshotId) {
-        return db.queryForList("SELECT id FROM experiment_run WHERE snapshot_id=?", UUID.class, snapshotId).stream().findFirst().orElse(null);
+        return db.queryForList("SELECT id FROM experiment_run WHERE snapshot_id=? ORDER BY created_at DESC LIMIT 1", UUID.class, snapshotId).stream().findFirst().orElse(null);
     }
     /** Readiness can reopen historical runs. New starts still recheck scope under the reservation lock. */
     @Transactional public UUID checkStartInputs(UUID snapshotId) {
+        return checkStartInputs(snapshotId, false);
+    }
+    @Transactional public UUID checkStartInputs(UUID snapshotId, boolean repeat) {
         var snapshot = snapshots.get(snapshotId);
         var existing = runForSnapshot(snapshotId);
-        if (existing != null) return existing;
+        if (existing != null && !repeat) return existing;
         snapshot.inputs().requireCurrentSingleRun();
         verifyScope(snapshot.inputs());
         return null;

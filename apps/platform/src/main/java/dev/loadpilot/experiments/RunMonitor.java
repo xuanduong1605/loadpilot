@@ -61,10 +61,22 @@ public class RunMonitor {
                     else if(cleanup==WorkerRecoveryService.CleanupState.IN_PROGRESS)
                         outcome=WAITING;
                 }
-            } else outcome="UNREACHABLE".equals(run.workerState())?UNAVAILABLE:WAITING;
+                if (outcome == RESULT_SAVED || outcome == CLEANED_NO_RESULT || outcome == NO_WORKER) {
+                    queue.recordObservationNote(run.id(), null);
+                }
+            } else {
+                outcome="UNREACHABLE".equals(run.workerState())?UNAVAILABLE:WAITING;
+                if (run.status() == RunLifecycle.Status.RECOVERY_REQUIRED) {
+                    queue.recordObservationNote(run.id(), "Transient worker observation or reconciliation gap; background monitor is retrying automatically without starting a second run.");
+                } else if (outcome == WAITING) {
+                    queue.recordObservationNote(run.id(), null);
+                }
+            }
         } catch(RuntimeException unavailable) {
             // Keep only a fixed outcome. Secrets/URLs/SDK response bodies must not enter status or logs.
             // A durable stop intent survives denied credentials, offline APIs, stale revisions and restart.
+            try { queue.recordObservationNote(claim.runId(), "Worker inspection temporarily unavailable; background monitor will retry automatically."); }
+            catch (RuntimeException ignored) {}
         } finally {queue.finish(claim,outcome);}
         return true;
     }

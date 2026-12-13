@@ -17,9 +17,22 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/experiments/drafts")
 public class ExperimentDrafts {
     public record Input(@NotNull UUID targetId, @NotNull @Valid ExperimentSettingsApi.Settings settings,
-                        @Positive Long revision, UUID scenarioId, @Positive Integer scenarioVersion, @Valid ExecutionBounds executionBounds, @Valid LoadProfile loadProfile, @Valid SloPolicy sloPolicy) {}
+                        @Positive Long revision, UUID scenarioId, @Positive Integer scenarioVersion, @Valid ExecutionBounds executionBounds, @Valid LoadProfile loadProfile, @Valid SloPolicy sloPolicy,
+                        @Size(max = 120) String displayName) {
+        public Input(UUID targetId, ExperimentSettingsApi.Settings settings, Long revision, UUID scenarioId, Integer scenarioVersion,
+                     ExecutionBounds executionBounds, LoadProfile loadProfile, SloPolicy sloPolicy) {
+            this(targetId, settings, revision, scenarioId, scenarioVersion, executionBounds, loadProfile, sloPolicy, null);
+        }
+    }
     public record Draft(UUID id, UUID targetId, ExperimentSettingsApi.Settings settings, long revision,
-                        OffsetDateTime createdAt, OffsetDateTime updatedAt, UUID scenarioId, Integer scenarioVersion, ExecutionBounds executionBounds, LoadProfile loadProfile, SloPolicy sloPolicy) {}
+                        OffsetDateTime createdAt, OffsetDateTime updatedAt, UUID scenarioId, Integer scenarioVersion, ExecutionBounds executionBounds, LoadProfile loadProfile, SloPolicy sloPolicy,
+                        String displayName) {
+        public Draft(UUID id, UUID targetId, ExperimentSettingsApi.Settings settings, long revision,
+                     OffsetDateTime createdAt, OffsetDateTime updatedAt, UUID scenarioId, Integer scenarioVersion,
+                     ExecutionBounds executionBounds, LoadProfile loadProfile, SloPolicy sloPolicy) {
+            this(id, targetId, settings, revision, createdAt, updatedAt, scenarioId, scenarioVersion, executionBounds, loadProfile, sloPolicy, null);
+        }
+    }
     private final Store store;
     public ExperimentDrafts(Store store) { this.store = store; }
     @PostMapping public ResponseEntity<Draft> create(@Valid @RequestBody Input input, Principal actor) {
@@ -67,7 +80,10 @@ public class ExperimentDrafts {
         public Draft get(UUID id) {
             return db.query("SELECT * FROM experiment_draft WHERE id=?", (row, index) -> new Draft(
                     row.getObject("id", UUID.class), row.getObject("target_id", UUID.class), decode(row.getString("settings")),
-                    row.getLong("revision"), row.getObject("created_at", OffsetDateTime.class), row.getObject("updated_at", OffsetDateTime.class), row.getObject("scenario_id", UUID.class), (Integer) row.getObject("scenario_version"), bounds(row.getString("execution_bounds")), profile(row.getString("load_profile")), slo(row.getString("slo_policy"))), id)
+                    row.getLong("revision"), row.getObject("created_at", OffsetDateTime.class), row.getObject("updated_at", OffsetDateTime.class),
+                    row.getObject("scenario_id", UUID.class), (Integer) row.getObject("scenario_version"),
+                    bounds(row.getString("execution_bounds")), profile(row.getString("load_profile")), slo(row.getString("slo_policy")),
+                    row.getString("display_name")), id)
                     .stream().findFirst().orElseThrow(() -> new Problem(404, "Experiment draft not found."));
         }
         @Transactional public Draft save(UUID id, Input input, String actor) {
@@ -92,13 +108,17 @@ public class ExperimentDrafts {
             catch (JsonProcessingException error) { throw new IllegalStateException(error); }
             if (input.executionBounds() != null) try { bounds = json.writeValueAsString(input.executionBounds()); }
             catch (JsonProcessingException error) { throw new IllegalStateException(error); }
+            if (input.displayName() != null && input.displayName().codePoints().anyMatch(Character::isISOControl))
+                throw new Problem(400, "Remove control characters from the experiment name.");
+            String cleanName = input.displayName() == null || input.displayName().isBlank() ? null : input.displayName().trim();
             if (id == null) {
                 id = UUID.randomUUID();
-                db.update("INSERT INTO experiment_draft(id,target_id,settings,scenario_id,scenario_version,execution_bounds,load_profile,slo_policy,created_by) VALUES (?,?,?::jsonb,?,?,?::jsonb,?::jsonb,?::jsonb,?)", id, input.targetId(), settings, input.scenarioId(), input.scenarioVersion(), bounds, profile, slo, actor);
+                db.update("INSERT INTO experiment_draft(id,target_id,settings,scenario_id,scenario_version,execution_bounds,load_profile,slo_policy,display_name,created_by) VALUES (?,?,?::jsonb,?,?,?::jsonb,?::jsonb,?::jsonb,?,?)",
+                        id, input.targetId(), settings, input.scenarioId(), input.scenarioVersion(), bounds, profile, slo, cleanName, actor);
             } else {
                 if (input.revision() == null) throw new Problem(400, "Provide the draft revision.");
-                if (db.update("UPDATE experiment_draft SET target_id=?,settings=?::jsonb,scenario_id=?,scenario_version=?,execution_bounds=?::jsonb,load_profile=?::jsonb,slo_policy=?::jsonb,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=?",
-                        input.targetId(), settings, input.scenarioId(), input.scenarioVersion(), bounds, profile, slo, id, input.revision()) != 1) {
+                if (db.update("UPDATE experiment_draft SET target_id=?,settings=?::jsonb,scenario_id=?,scenario_version=?,execution_bounds=?::jsonb,load_profile=?::jsonb,slo_policy=?::jsonb,display_name=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=?",
+                        input.targetId(), settings, input.scenarioId(), input.scenarioVersion(), bounds, profile, slo, cleanName, id, input.revision()) != 1) {
                     get(id);
                     throw new Problem(409, "This draft changed. Reload it before saving again.");
                 }

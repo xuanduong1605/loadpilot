@@ -40,7 +40,15 @@ public class AssistantApi {
     public record History(List<Summary> items, boolean hasMore) {}
     public record Conversation(Summary summary, List<Turn> turns) {}
     public record Sent(Summary summary, Turn turn) {}
-    public record Capabilities(boolean providerAvailable) {}
+    public record Capabilities(boolean providerAvailable, String providerName, boolean storedInPlatform, List<String> analysisFields) {
+        public Capabilities(boolean providerAvailable) {
+            this(providerAvailable, providerAvailable ? "Google Gemini" : "Not configured", true,
+                    List.of("configured SLO percentile & threshold", "planned warm-up & measurement window",
+                            "measurement-window / whole-run / partial HTTP counts", "p90/p95/p99 latency, error ratio & achieved RPS"));
+        }
+    }
+    public record IneligibleRun(UUID id, String targetName, String scriptName, Integer scriptVersion,
+                                OffsetDateTime listedAt, List<String> reasons) {}
 
     private final AssistantHistory history;
     private final AssistantGuide guide;
@@ -48,15 +56,23 @@ public class AssistantApi {
     private final AssistantRunAnalysis runAnalysis;
     private final ExperimentLibrary library;
     private final RunResults results;
+    private final dev.loadpilot.measurements.MeasurementService measurements;
 
     public AssistantApi(AssistantHistory history, AssistantGuide guide, AssistantSuggestions suggestions, AssistantRunAnalysis runAnalysis,
                         ExperimentLibrary library, RunResults results) {
+        this(history, guide, suggestions, runAnalysis, library, results, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AssistantApi(AssistantHistory history, AssistantGuide guide, AssistantSuggestions suggestions, AssistantRunAnalysis runAnalysis,
+                        ExperimentLibrary library, RunResults results, dev.loadpilot.measurements.MeasurementService measurements) {
         this.history = history;
         this.guide = guide;
         this.suggestions = suggestions;
         this.runAnalysis = runAnalysis;
         this.library = library;
         this.results = results;
+        this.measurements = measurements;
     }
 
     @GetMapping("/capabilities")
@@ -116,6 +132,37 @@ public class AssistantApi {
         return new ExperimentLibrary.Page(List.copyOf(items), hasMore);
     }
 
+    @GetMapping("/runs/{id}/comparison-mismatches")
+    public List<IneligibleRun> comparisonMismatches(@PathVariable UUID id, Principal actor) {
+        String operator = actor.getName();
+        guide.ownedRunResult(id, operator);
+        var baseline = guide.runInputs(id);
+        var batch = library.recentSameTargetCompletedRuns(operator, id, baseline.target().id(), 10);
+        var out = new java.util.ArrayList<IneligibleRun>();
+        for (var candidate : batch) {
+            var candidateInputs = guide.snapshotInputs(candidate.snapshotId());
+            boolean inputsMatch = AssistantRunAnalysis.comparable(baseline, candidateInputs);
+            boolean hasUsableResult = AssistantRunAnalysis.usableWhole(results.saved(candidate.entry().id()));
+            if (inputsMatch && hasUsableResult) continue;
+            var reasons = new java.util.ArrayList<String>();
+            if (!inputsMatch) {
+                var compat = dev.loadpilot.reporting.RunCompatibility.check(id, baseline, candidate.entry().id(), candidateInputs);
+                if (compat.mismatches().isEmpty()) {
+                    reasons.add("Target revision, load profile, or execution bounds differ.");
+                } else {
+                    reasons.addAll(compat.mismatches());
+                }
+            }
+            if (!hasUsableResult) {
+                reasons.add("No usable whole-run HTTP summary recorded.");
+            }
+            out.add(new IneligibleRun(candidate.entry().id(), candidate.entry().targetName(),
+                    candidate.entry().scriptName(), candidate.entry().scriptVersion(),
+                    candidate.entry().listedAt(), List.copyOf(reasons)));
+        }
+        return List.copyOf(out);
+    }
+
     @PostMapping("/conversations/{id}/messages")
     public Sent send(@PathVariable UUID id, @Valid @RequestBody Message request, Principal actor) {
         if (request.text().codePoints().anyMatch(cp -> Character.isISOControl(cp) && cp != '\n' && cp != '\r' && cp != '\t'))
@@ -144,8 +191,19 @@ public class AssistantApi {
         var state = history.inspect(id, operator, request);
         if (state.replay() != null) return analysisReplay(state.replay(), comparisonId);
         var view = guide.ownedRunResult(input.runId(), operator);
+        dev.loadpilot.experiments.ExperimentSnapshots.Inputs runInputs = null;
+        if (comparing) {
+            runInputs = guide.runInputs(input.runId());
+        } else {
+            try {
+                runInputs = guide.runInputs(input.runId());
+            } catch (RuntimeException unavailable) {
+                runInputs = null;
+            }
+        }
+        var savedVerdict = measurements == null ? null : measurements.find(input.runId());
         var report = comparing ? runAnalysis.compare(operator, view, guide.ownedRunResult(comparisonId, operator),
-                guide.runInputs(input.runId()), guide.runInputs(comparisonId)) : runAnalysis.analyze(operator, view);
+                runInputs, guide.runInputs(comparisonId)) : runAnalysis.analyze(operator, view, runInputs, savedVerdict);
         var links = comparing ? List.of(new Link(Destination.RUN_EVIDENCE, input.runId(), null, "Open baseline evidence"),
                 new Link(Destination.RUN_EVIDENCE, comparisonId, null, "Open comparison evidence"))
                 : List.of(new Link(Destination.RUN_EVIDENCE, input.runId(), null, "Open run evidence"));

@@ -17,7 +17,8 @@ public class ExperimentLibrary {
             SELECT r.id, s.inputs_json::jsonb #>> '{target,name}' AS target_name,
                    s.inputs_json::jsonb #>> '{scenario,script,name}' AS script_name,
                    (s.inputs_json::jsonb #>> '{scenario,script,version}')::integer AS script_version,
-                   r.revision, r.status, r.created_at AS listed_at
+                   r.revision, r.status, r.created_at AS listed_at,
+                   COALESCE(r.display_name, s.display_name) AS display_name
             FROM experiment_run r
             JOIN experiment_input_snapshot s ON s.id = r.snapshot_id
             WHERE r.created_by = ?
@@ -26,7 +27,12 @@ public class ExperimentLibrary {
     public enum Kind { DRAFTS, SNAPSHOTS, RUNS }
 
     public record Entry(UUID id, String targetName, String scriptName, Integer scriptVersion,
-                        long revision, String status, OffsetDateTime listedAt) {}
+                        long revision, String status, OffsetDateTime listedAt, String displayName) {
+        public Entry(UUID id, String targetName, String scriptName, Integer scriptVersion,
+                     long revision, String status, OffsetDateTime listedAt) {
+            this(id, targetName, scriptName, scriptVersion, revision, status, listedAt, null);
+        }
+    }
     public record Page(List<Entry> items, boolean hasMore) {}
     public record ComparisonCandidate(Entry entry, UUID snapshotId) {}
 
@@ -42,7 +48,7 @@ public class ExperimentLibrary {
         String query = switch (kind) {
             case DRAFTS -> """
                 SELECT d.id, t.name AS target_name, sc.name AS script_name, d.scenario_version AS script_version,
-                       d.revision, 'DRAFT' AS status, d.updated_at AS listed_at
+                       d.revision, 'DRAFT' AS status, d.updated_at AS listed_at, d.display_name
                 FROM experiment_draft d
                 JOIN registered_target t ON t.id = d.target_id
                 LEFT JOIN scenario sc ON sc.id = d.scenario_id
@@ -54,7 +60,7 @@ public class ExperimentLibrary {
                 SELECT s.id, s.inputs_json::jsonb #>> '{target,name}' AS target_name,
                        s.inputs_json::jsonb #>> '{scenario,script,name}' AS script_name,
                        (s.inputs_json::jsonb #>> '{scenario,script,version}')::integer AS script_version,
-                       s.draft_revision AS revision, 'FINALIZED' AS status, s.created_at AS listed_at
+                       s.draft_revision AS revision, 'FINALIZED' AS status, s.created_at AS listed_at, s.display_name
                 FROM experiment_input_snapshot s
                 WHERE s.created_by = ?
                 ORDER BY s.created_at DESC, s.id DESC
@@ -72,7 +78,8 @@ public class ExperimentLibrary {
                 SELECT r.id, s.inputs_json::jsonb #>> '{target,name}' AS target_name,
                        s.inputs_json::jsonb #>> '{scenario,script,name}' AS script_name,
                        (s.inputs_json::jsonb #>> '{scenario,script,version}')::integer AS script_version,
-                       r.revision, r.status, r.created_at AS listed_at, r.snapshot_id
+                       r.revision, r.status, r.created_at AS listed_at,
+                       COALESCE(r.display_name, s.display_name) AS display_name, r.snapshot_id
                 FROM experiment_run r
                 JOIN experiment_input_snapshot s ON s.id = r.snapshot_id
                 WHERE r.created_by = ?
@@ -85,15 +92,42 @@ public class ExperimentLibrary {
                 """, (row, index) -> new ComparisonCandidate(
                 new Entry(row.getObject("id", UUID.class), row.getString("target_name"),
                         row.getString("script_name"), row.getObject("script_version", Integer.class),
-                        row.getLong("revision"), row.getString("status"), row.getObject("listed_at", OffsetDateTime.class)),
+                        row.getLong("revision"), row.getString("status"), row.getObject("listed_at", OffsetDateTime.class),
+                        row.getString("display_name")),
                 row.getObject("snapshot_id", UUID.class)),
                 operator, baseline, target, limit, offset);
+    }
+
+    /** Recent completed runs on the same target (including runs without a usable whole-run result) for mismatch diagnostics. */
+    public List<ComparisonCandidate> recentSameTargetCompletedRuns(String operator, UUID baseline, UUID target, int limit) {
+        return db.query("""
+                SELECT r.id, s.inputs_json::jsonb #>> '{target,name}' AS target_name,
+                       s.inputs_json::jsonb #>> '{scenario,script,name}' AS script_name,
+                       (s.inputs_json::jsonb #>> '{scenario,script,version}')::integer AS script_version,
+                       r.revision, r.status, r.created_at AS listed_at,
+                       COALESCE(r.display_name, s.display_name) AS display_name, r.snapshot_id
+                FROM experiment_run r
+                JOIN experiment_input_snapshot s ON s.id = r.snapshot_id
+                WHERE r.created_by = ?
+                  AND r.id <> ?
+                  AND r.target_id = ?
+                  AND r.status = 'COMPLETED'
+                ORDER BY r.created_at DESC, r.id DESC
+                LIMIT ?
+                """, (row, index) -> new ComparisonCandidate(
+                new Entry(row.getObject("id", UUID.class), row.getString("target_name"),
+                        row.getString("script_name"), row.getObject("script_version", Integer.class),
+                        row.getLong("revision"), row.getString("status"), row.getObject("listed_at", OffsetDateTime.class),
+                        row.getString("display_name")),
+                row.getObject("snapshot_id", UUID.class)),
+                operator, baseline, target, limit);
     }
 
     private Page page(String query, int limit, Object... parameters) {
         var entries = db.query(query, (row, index) -> new Entry(row.getObject("id", UUID.class),
                 row.getString("target_name"), row.getString("script_name"), row.getObject("script_version", Integer.class),
-                row.getLong("revision"), row.getString("status"), row.getObject("listed_at", OffsetDateTime.class)),
+                row.getLong("revision"), row.getString("status"), row.getObject("listed_at", OffsetDateTime.class),
+                row.getString("display_name")),
                 parameters);
         return new Page(entries.subList(0, Math.min(limit, entries.size())), entries.size() > limit);
     }

@@ -7,7 +7,11 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/experiments/runs")
 public class RunMonitorApi {
-    public record Status(boolean enabled,RunMonitorStore.View monitor) {}
+    public record Status(boolean enabled, RunMonitorStore.View monitor, boolean reconcilingAutomatically) {
+        public Status(boolean enabled, RunMonitorStore.View monitor) {
+            this(enabled, monitor, enabled && monitor != null && !monitor.finished());
+        }
+    }
     private final RunMonitorStore store;
     private final boolean enabled;
     public RunMonitorApi(RunMonitorStore store,@Value("${platform.execution.monitor-enabled:false}") boolean enabled) {this.store=store;this.enabled=enabled;}

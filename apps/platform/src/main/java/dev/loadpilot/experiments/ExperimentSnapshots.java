@@ -42,7 +42,13 @@ public class ExperimentSnapshots {
     public record Finalize(@NotNull @Positive Long revision, @NotNull @Pattern(regexp="[0-9a-f]{64}") String reviewHash,
                            @NotNull @AssertTrue Boolean acknowledged) {}
     public record Snapshot(UUID id, Inputs inputs, String sha256, String createdBy, OffsetDateTime createdAt,
-                           boolean runtimeCheckRequired, boolean executionAvailable) {}
+                           boolean runtimeCheckRequired, boolean executionAvailable,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String displayName) {
+        public Snapshot(UUID id, Inputs inputs, String sha256, String createdBy, OffsetDateTime createdAt,
+                        boolean runtimeCheckRequired, boolean executionAvailable) {
+            this(id, inputs, sha256, createdBy, createdAt, runtimeCheckRequired, executionAvailable, null);
+        }
+    }
     private final Store store;
     public ExperimentSnapshots(Store store) { this.store = store; }
     @GetMapping("/drafts/{id}/review") public Preview preview(@PathVariable UUID id) { return store.preview(id); }
@@ -114,7 +120,7 @@ public class ExperimentSnapshots {
                 String encoded = row.getString("inputs_json");
                 String sha256 = row.getString("sha256");
                 Inputs inputs = verifyInputs(encoded, sha256);
-                return new Snapshot(row.getObject("id", UUID.class), inputs, sha256, row.getString("created_by"), row.getObject("created_at", OffsetDateTime.class), true, false);
+                return new Snapshot(row.getObject("id", UUID.class), inputs, sha256, row.getString("created_by"), row.getObject("created_at", OffsetDateTime.class), true, false, row.getString("display_name"));
             };
         }
         public Snapshot get(UUID id) {
@@ -135,9 +141,10 @@ public class ExperimentSnapshots {
             var review = preview(id);
             if (review.inputs().draftRevision() != request.revision() || !review.sha256().equals(request.reviewHash()))
                 throw new ExperimentDrafts.Problem(409, "Draft, system or script approval changed. Reload and review the effective inputs again.");
+            var draft = drafts.get(id);
             UUID snapshotId = UUID.randomUUID();
-            db.update("INSERT INTO experiment_input_snapshot(id,draft_id,draft_revision,sha256,inputs_json,created_by) VALUES (?,?,?,?,?,?)",
-                    snapshotId, id, request.revision(), review.sha256(), encode(review.inputs()), actor);
+            db.update("INSERT INTO experiment_input_snapshot(id,draft_id,draft_revision,sha256,inputs_json,display_name,created_by) VALUES (?,?,?,?,?,?,?)",
+                    snapshotId, id, request.revision(), review.sha256(), encode(review.inputs()), draft.displayName(), actor);
             db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES (?,'EXPERIMENT_INPUTS_FINALIZED','EXPERIMENT',?,'SUCCESS')", actor, snapshotId);
             return get(snapshotId);
         }

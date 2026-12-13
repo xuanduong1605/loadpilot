@@ -22,8 +22,9 @@ public class RunApi {
         return ResponseEntity.status(503).body(Map.of("code","EXECUTION_UNAVAILABLE",
                 "reason",unavailable.gate().name(),"message",unavailable.getMessage()));}
     }
-    @GetMapping("/start-readiness") public RunStarts.Readiness readiness(@RequestParam UUID snapshotId) {
-        return starts.readiness(snapshotId);
+    @GetMapping("/start-readiness") public RunStarts.Readiness readiness(@RequestParam UUID snapshotId,
+                                                                         @RequestParam(defaultValue = "false") boolean repeat) {
+        return starts.readiness(snapshotId, repeat);
     }
     @GetMapping("/{id}/start-workflow") public StartWorkflows.View workflow(@PathVariable UUID id){return workflows.read(id);}
     @GetMapping("/{id}") public RunIntents.Run get(@PathVariable UUID id) { return runs.get(id); }

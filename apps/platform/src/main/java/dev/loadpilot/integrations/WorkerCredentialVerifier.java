@@ -32,8 +32,9 @@ public class WorkerCredentialVerifier {
         State(String message) { this.message = message; }
         public String message() { return message; }
     }
-    public record Check(State state, String message) {
-        public Check(State state) { this(state, state.message()); }
+    public record Check(State state, String message, java.time.Instant tokenExpiresAt, boolean expiringSoon) {
+        public Check(State state) { this(state, state.message(), null, false); }
+        public Check(State state, String message) { this(state, message, null, false); }
     }
     public static final class Failure extends RuntimeException {
         private final State state;

@@ -10,6 +10,11 @@ public final class SignedRuntimeAdmission implements RuntimeAdmission {
     private final Clock clock;
     public SignedRuntimeAdmission(SignedRuntimeEvidence evidence,KubernetesRuntimeState state,Clock clock){this.evidence=evidence;this.state=state;this.clock=clock;}
     public boolean available(){return evidence.configured() && state!=null;}
+    @Override public boolean checksProfileOnReadiness(){return true;}
+    @Override public Preflight preflight(K6PlanEnvelope.Prepared plan){
+        if(!available())return new Preflight(false,"Runtime admission is not configured.",null,null,null);
+        return evidence.preflight(plan,clock.instant());
+    }
     public Grant verify(K6PlanEnvelope.Prepared plan){
         if(!available())throw SignedRuntimeEvidence.denied();
         var verified=evidence.load(plan,clock.instant());var report=verified.report();
