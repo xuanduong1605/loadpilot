@@ -1,0 +1,341 @@
+{
+  "schemaVersion": "golden-slo-datasets-v1",
+  "description": "Independent deterministic test fixtures covering valid pass/fail, total vs successful throughput, zero requests, missing/stale/low-coverage telemetry, warm-up inclusion, generator saturation, and optional vs required target resource metrics.",
+  "cases": [
+    {
+      "id": "valid-pass-all-conditions",
+      "expectedOutcome": "PASS",
+      "policy": {
+        "latencyPercentile": "P95",
+        "latencyThresholdMs": 250,
+        "maximumErrorRatio": 0.01,
+        "throughputKind": "SUCCESSFUL",
+        "minimumThroughputRps": 95.0,
+        "resourceConditions": [
+          { "metric": "CPU_USAGE_MILLICORES", "threshold": 500.0 }
+        ]
+      },
+      "evidence": {
+        "warmupExcluded": true,
+        "windowDurationSeconds": 60.0,
+        "coverageRatio": 1.0,
+        "freshnessSeconds": 10,
+        "requestedLoadRate": 100.0,
+        "achievedLoadRate": 99.0,
+        "totalRequests": 6000,
+        "failedRequests": 30,
+        "iterations": 6000,
+        "droppedIterations": 0,
+        "generatorSaturated": false,
+        "p90LatencyMs": 140.0,
+        "p95LatencyMs": 185.0,
+        "p99LatencyMs": 240.0,
+        "cpuUsageMillicores": 410.0,
+        "memoryWorkingSetMiB": 256.0,
+        "resourceAvailable": true,
+        "resourceFresh": true
+      }
+    },
+    {
+      "id": "latency-threshold-violated",
+      "expectedOutcome": "FAIL",
+      "policy": {
+        "latencyPercentile": "P95",
+        "latencyThresholdMs": 200,
+        "maximumErrorRatio": 0.05
+      },
+      "evidence": {
+        "warmupExcluded": true,
+        "windowDurationSeconds": 60.0,
+        "coverageRatio": 0.98,
+        "freshnessSeconds": 15,
+        "requestedLoadRate": 50.0,
+        "achievedLoadRate": 49.5,
+        "totalRequests": 3000,
+        "failedRequests": 10,
+        "iterations": 3000,
+        "droppedIterations": 0,
+        "generatorSaturated": false,
+        "p90LatencyMs": 190.0,
+        "p95LatencyMs": 235.5,
+        "p99LatencyMs": 310.0,
+        "resourceAvailable": false,
+        "resourceFresh": false
+      }
+    },
+    {
+      "id": "error-ratio-violated-including-transport-errors",
+      "expectedOutcome": "FAIL",
+      "policy": {
+        "latencyPercentile": "P95",
+        "latencyThresholdMs": 500,
+        "maximumErrorRatio": 0.02
+      },
+      "evidence": {
+        "warmupExcluded": true,
+        "windowDurationSeconds": 30.0,
+        "coverageRatio": 1.0,
+        "freshnessSeconds": 5,
+        "requestedLoadRate": 20.0,
+        "achievedLoadRate": 20.0,
+        "totalRequests": 600,
+        "failedRequests": 18,
+        "iterations": 600,
+        "droppedIterations": 0,
+        "generatorSaturated": false,
+        "p90LatencyMs": 80.0,
+        "p95LatencyMs": 110.0,
+        "p99LatencyMs": 150.0,
+        "resourceAvailable": false,
+        "resourceFresh": false
+      }
+    },
+    {
+      "id": "successful-throughput-distinguished-from-total",
+      "expectedOutcome": "FAIL",
+      "policy": {
+        "latencyPercentile": "P95",
+        "latencyThresholdMs": 300,
+        "maximumErrorRatio": 0.25,
+        "throughputKind": "SUCCESSFUL",
+        "minimumThroughputRps": 90.0
+      },
+      "evidence": {
+        "warmupExcluded": true,
+        "windowDurationSeconds": 10.0,
+        "coverageRatio": 1.0,
+        "freshnessSeconds": 5,
+        "requestedLoadRate": 100.0,
+        "achievedLoadRate": 100.0,
+        "totalRequests": 1000,
+        "failedRequests": 200,
+        "iterations": 1000,
+        "droppedIterations": 0,
+        "generatorSaturated": false,
+        "p90LatencyMs": 90.0,
+        "p95LatencyMs": 120.0,
+        "p99LatencyMs": 180.0,
+        "resourceAvailable": false,
+        "resourceFresh": false
+      }
+    },
+    {
+      "id": "total-throughput-passes-same-counts",
+      "expectedOutcome": "PASS",
+      "policy": {
+        "latencyPercentile": "P95",
+        "latencyThresholdMs": 300,
+        "maximumErrorRatio": 0.25,
+        "throughputKind": "TOTAL",
+        "minimumThroughputRps": 90.0
+      },
+      "evidence": {
+        "warmupExcluded": true,
+        "windowDurationSeconds": 10.0,
+        "coverageRatio": 1.0,
+        "freshnessSeconds": 5,
+        "requestedLoadRate": 100.0,
+        "achievedLoadRate": 100.0,
+        "totalRequests": 1000,
+        "failedRequests": 200,
+        "iterations": 1000,
+        "droppedIterations": 0,
+        "generatorSaturated": false,
+        "p90LatencyMs": 90.0,
+        "p95LatencyMs": 120.0,
+        "p99LatencyMs": 180.0,
+        "resourceAvailable": false,
+        "resourceFresh": false
+      }
+    },
+    {
+      "id": "zero-requests-is-insufficient-data",
+      "expectedOutcome": "INSUFFICIENT_DATA",
+      "policy": {
+        "latencyPercentile": "P95",
+        "latencyThresholdMs": 300,
+        "maximumErrorRatio": 0.01
+      },
+      "evidence": {
+        "warmupExcluded": true,
+        "windowDurationSeconds": 30.0,
+        "coverageRatio": 1.0,
+        "freshnessSeconds": 5,
+        "requestedLoadRate": 10.0,
+        "achievedLoadRate": 0.0,
+        "totalRequests": 0,
+        "failedRequests": 0,
+        "iterations": 0,
+        "droppedIterations": 0,
+        "generatorSaturated": false,
+        "resourceAvailable": false,
+        "resourceFresh": false
+      }
+    },
+    {
+      "id": "stale-telemetry-overrides-latency-breach-to-insufficient",
+      "expectedOutcome": "INSUFFICIENT_DATA",
+      "policy": {
+        "latencyPercentile": "P95",
+        "latencyThresholdMs": 100,
+        "maximumErrorRatio": 0.01
+      },
+      "evidence": {
+        "warmupExcluded": true,
+        "windowDurationSeconds": 30.0,
+        "coverageRatio": 1.0,
+        "freshnessSeconds": 300,
+        "requestedLoadRate": 10.0,
+        "achievedLoadRate": 10.0,
+        "totalRequests": 300,
+        "failedRequests": 50,
+        "iterations": 300,
+        "droppedIterations": 0,
+        "generatorSaturated": false,
+        "p90LatencyMs": 400.0,
+        "p95LatencyMs": 900.0,
+        "p99LatencyMs": 1200.0,
+        "resourceAvailable": false,
+        "resourceFresh": false
+      }
+    },
+    {
+      "id": "missing-required-resource-yields-insufficient-even-with-http-breach",
+      "expectedOutcome": "INSUFFICIENT_DATA",
+      "policy": {
+        "latencyPercentile": "P95",
+        "latencyThresholdMs": 100,
+        "maximumErrorRatio": 0.01,
+        "resourceConditions": [
+          { "metric": "CPU_USAGE_MILLICORES", "threshold": 500.0 }
+        ]
+      },
+      "evidence": {
+        "warmupExcluded": true,
+        "windowDurationSeconds": 30.0,
+        "coverageRatio": 1.0,
+        "freshnessSeconds": 5,
+        "requestedLoadRate": 10.0,
+        "achievedLoadRate": 10.0,
+        "totalRequests": 300,
+        "failedRequests": 0,
+        "iterations": 300,
+        "droppedIterations": 0,
+        "generatorSaturated": false,
+        "p90LatencyMs": 200.0,
+        "p95LatencyMs": 500.0,
+        "p99LatencyMs": 800.0,
+        "resourceAvailable": false,
+        "resourceFresh": false
+      }
+    },
+    {
+      "id": "optional-resource-unavailable-does-not-invalidate-http-pass",
+      "expectedOutcome": "PASS",
+      "policy": {
+        "latencyPercentile": "P99",
+        "latencyThresholdMs": 400,
+        "maximumErrorRatio": 0.01
+      },
+      "evidence": {
+        "warmupExcluded": true,
+        "windowDurationSeconds": 30.0,
+        "coverageRatio": 0.95,
+        "freshnessSeconds": 20,
+        "requestedLoadRate": 20.0,
+        "achievedLoadRate": 19.8,
+        "totalRequests": 594,
+        "failedRequests": 2,
+        "iterations": 594,
+        "droppedIterations": 0,
+        "generatorSaturated": false,
+        "p90LatencyMs": 120.0,
+        "p95LatencyMs": 180.0,
+        "p99LatencyMs": 320.0,
+        "resourceAvailable": false,
+        "resourceFresh": false
+      }
+    },
+    {
+      "id": "generator-saturation-and-under-delivery-yields-insufficient",
+      "expectedOutcome": "INSUFFICIENT_DATA",
+      "policy": {
+        "latencyPercentile": "P95",
+        "latencyThresholdMs": 250,
+        "maximumErrorRatio": 0.02
+      },
+      "evidence": {
+        "warmupExcluded": true,
+        "windowDurationSeconds": 60.0,
+        "coverageRatio": 1.0,
+        "freshnessSeconds": 5,
+        "requestedLoadRate": 500.0,
+        "achievedLoadRate": 280.0,
+        "totalRequests": 16800,
+        "failedRequests": 10,
+        "iterations": 16800,
+        "droppedIterations": 13200,
+        "generatorSaturated": true,
+        "p90LatencyMs": 50.0,
+        "p95LatencyMs": 80.0,
+        "p99LatencyMs": 120.0,
+        "resourceAvailable": false,
+        "resourceFresh": false
+      }
+    },
+    {
+      "id": "warmup-not-excluded-yields-insufficient",
+      "expectedOutcome": "INSUFFICIENT_DATA",
+      "policy": {
+        "latencyPercentile": "P95",
+        "latencyThresholdMs": 250,
+        "maximumErrorRatio": 0.01
+      },
+      "evidence": {
+        "warmupExcluded": false,
+        "windowDurationSeconds": 60.0,
+        "coverageRatio": 1.0,
+        "freshnessSeconds": 5,
+        "requestedLoadRate": 50.0,
+        "achievedLoadRate": 50.0,
+        "totalRequests": 3000,
+        "failedRequests": 0,
+        "iterations": 3000,
+        "droppedIterations": 0,
+        "generatorSaturated": false,
+        "p90LatencyMs": 40.0,
+        "p95LatencyMs": 60.0,
+        "p99LatencyMs": 90.0,
+        "resourceAvailable": false,
+        "resourceFresh": false
+      }
+    },
+    {
+      "id": "low-coverage-yields-insufficient",
+      "expectedOutcome": "INSUFFICIENT_DATA",
+      "policy": {
+        "latencyPercentile": "P95",
+        "latencyThresholdMs": 250,
+        "maximumErrorRatio": 0.01
+      },
+      "evidence": {
+        "warmupExcluded": true,
+        "windowDurationSeconds": 60.0,
+        "coverageRatio": 0.45,
+        "freshnessSeconds": 5,
+        "requestedLoadRate": 50.0,
+        "achievedLoadRate": 50.0,
+        "totalRequests": 1350,
+        "failedRequests": 0,
+        "iterations": 1350,
+        "droppedIterations": 0,
+        "generatorSaturated": false,
+        "p90LatencyMs": 40.0,
+        "p95LatencyMs": 60.0,
+        "p99LatencyMs": 90.0,
+        "resourceAvailable": false,
+        "resourceFresh": false
+      }
+    }
+  ]
+}

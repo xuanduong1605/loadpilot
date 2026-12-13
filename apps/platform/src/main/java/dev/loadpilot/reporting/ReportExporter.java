@@ -1,0 +1,182 @@
+package dev.loadpilot.reporting;
+
+import com.fasterxml.jackson.databind.*;
+import dev.loadpilot.measurements.SloVerdict;
+import dev.loadpilot.reporting.ReportModels.ReportDocument;
+import java.util.List;
+import java.util.regex.Pattern;
+
+/**
+ * Pure deterministic exporter for immutable report snapshots in JSON, HTML, and CSV.
+ * Enforces strict HTML escaping, CSV formula-injection neutralization, and secret redaction.
+ */
+public final class ReportExporter {
+    private static final Pattern SECRET_PATTERN = Pattern.compile(
+            "(?i)(Bearer\\s+[A-Za-z0-9._\\-+/=]{8,}"
+                    + "|Basic\\s+[A-Za-z0-9+/=]{8,}"
+                    + "|Authorization\\s*:\\s*[^\\r\\n,;\"']{6,}"
+                    + "|-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----"
+                    + "|AIza[0-9A-Za-z\\-_]{20,}"
+                    + "|sk-[A-Za-z0-9_\\-]{16,}"
+                    + "|gh[pousr]_[A-Za-z0-9]{20,}"
+                    + "|xox[baprs]-[A-Za-z0-9\\-]{10,}"
+                    + "|(?:password|token|api[_-]?key|secret)\\s*[:=]\\s*[^\\s,;\"']{4,})");
+
+    private ReportExporter() {}
+
+    public static String redactSecrets(String raw) {
+        if (raw == null || raw.isEmpty()) return raw == null ? "" : raw;
+        return SECRET_PATTERN.matcher(raw).replaceAll("[REDACTED]");
+    }
+
+    public static String escapeHtml(String raw) {
+        String safe = redactSecrets(raw);
+        StringBuilder out = new StringBuilder(safe.length() + 16);
+        for (int i = 0; i < safe.length(); i++) {
+            char c = safe.charAt(i);
+            switch (c) {
+                case '&' -> out.append("&amp;");
+                case '<' -> out.append("&lt;");
+                case '>' -> out.append("&gt;");
+                case '"' -> out.append("&quot;");
+                case '\'' -> out.append("&#39;");
+                default -> out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
+    /** Neutralizes spreadsheet formula injection (=, +, -, @, tab, CR) and applies RFC 4180 quoting. */
+    public static String sanitizeCsvCell(String raw) {
+        String safe = redactSecrets(raw);
+        if (!safe.isEmpty()) {
+            char first = safe.charAt(0);
+            if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r') {
+                safe = "'" + safe;
+            }
+        }
+        boolean needsQuotes = safe.contains(",") || safe.contains("\"") || safe.contains("\n") || safe.contains("\r");
+        if (!needsQuotes) return safe;
+        return "\"" + safe.replace("\"", "\"\"") + "\"";
+    }
+
+    public static String toJson(ObjectMapper mapper, ReportDocument doc) {
+        try {
+            ObjectMapper canonical = mapper.copy()
+                    .setConfig(mapper.getSerializationConfig().with(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY))
+                    .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+                    .enable(SerializationFeature.INDENT_OUTPUT);
+            return redactSecrets(canonical.writeValueAsString(doc));
+        } catch (Exception e) {
+            throw new IllegalStateException("Cannot serialize report JSON.", e);
+        }
+    }
+
+    public static String toCsv(ReportDocument doc) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("section,field,value,unit,status,detail\n");
+        row(sb, "metadata", "report_id", str(doc.reportId()), "", "", "");
+        row(sb, "metadata", "schema_version", doc.schemaVersion(), "", "", "");
+        row(sb, "metadata", "run_id", str(doc.runId()), "", "", "");
+        row(sb, "metadata", "snapshot_sha256", doc.snapshotSha256(), "", "", "");
+        row(sb, "target", "name", doc.targetName(), "", "", doc.environment());
+        row(sb, "target", "workload", doc.namespace() + "/" + doc.deployment() + ":" + doc.container(), "", "", "");
+        row(sb, "script", "name_version", doc.scriptName() + " v" + doc.scriptVersion(), "", "", doc.scriptSha256());
+        row(sb, "outcomes", "execution_status", doc.executionStatus(), "", doc.executionStatus(), "");
+        row(sb, "outcomes", "slo_verdict", doc.sloVerdict(), "", doc.sloVerdict(), "");
+        row(sb, "outcomes", "restoration_outcome", doc.restorationOutcome(), "", doc.restorationOutcome(), "");
+        row(sb, "load", "requested_rate", num(doc.requestedLoadRate()), doc.loadUnit(), "", "");
+        row(sb, "load", "achieved_rate", num(doc.achievedLoadRate()), doc.loadUnit(), "", "");
+        row(sb, "metrics", "total_requests", num(doc.totalRequests()), "count", "", "");
+        row(sb, "metrics", "failed_requests", num(doc.failedRequests()), "count", "", "");
+        row(sb, "metrics", "total_throughput_rps", num(doc.totalThroughputRps()), "req/s", "", "");
+        row(sb, "metrics", "successful_throughput_rps", num(doc.successfulThroughputRps()), "req/s", "", "");
+        row(sb, "metrics", "p95_latency_ms", num(doc.p95LatencyMs()), "ms", "", "");
+        row(sb, "metrics", "error_ratio", num(doc.errorRatio()), "ratio", "", "");
+        if (doc.conditions() != null) {
+            for (SloVerdict.ConditionResult c : doc.conditions()) {
+                row(sb, "slo_condition", c.metric(), num(c.actualValue()), c.unit(), c.status().name(),
+                        c.operator() + " " + c.thresholdValue() + " (" + c.source() + ")");
+            }
+        }
+        if (doc.limitations() != null) {
+            for (int i = 0; i < doc.limitations().size(); i++) {
+                row(sb, "limitation", "limitation_" + (i + 1), doc.limitations().get(i), "", "", "");
+            }
+        }
+        return sb.toString();
+    }
+
+    public static String toHtml(ReportDocument doc) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\">");
+        sb.append("<title>Loadpilot Report — ").append(escapeHtml(doc.targetName())).append("</title>");
+        sb.append("<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:960px;margin:24px auto;padding:0 16px;color:#0f172a;line-height:1.5}");
+        sb.append("h1,h2{margin:0 0 8px}section{border:1px solid #cbd5e1;border-radius:8px;padding:16px;margin:16px 0}");
+        sb.append("table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:8px;text-align:left;border-bottom:1px solid #e2e8f0}");
+        sb.append("code{font-family:ui-monospace,monospace;font-size:12px}.badges{display:flex;gap:12px;flex-wrap:wrap;margin:8px 0}");
+        sb.append(".badge{padding:4px 10px;border-radius:999px;background:#f1f5f9;font-size:13px;font-weight:600}</style></head><body>");
+        sb.append("<h1>Loadpilot Immutable Experiment Report</h1>");
+        sb.append("<p>Generated ").append(escapeHtml(str(doc.generatedAt()))).append(" by ").append(escapeHtml(doc.generatedBy())).append("</p>");
+        sb.append("<div class=\"badges\">");
+        sb.append("<span class=\"badge\">Execution: ").append(escapeHtml(doc.executionStatus())).append("</span>");
+        sb.append("<span class=\"badge\">SLO Verdict: ").append(escapeHtml(doc.sloVerdict())).append("</span>");
+        sb.append("<span class=\"badge\">Restoration: ").append(escapeHtml(doc.restorationOutcome())).append("</span>");
+        sb.append("</div>");
+
+        sb.append("<section><h2>Scope &amp; Immutable Provenance</h2><table><tbody>");
+        htmlRow(sb, "Target", doc.targetName() + " (" + doc.environment() + ")");
+        htmlRow(sb, "Workload", doc.namespace() + " / " + doc.deployment() + " / " + doc.container());
+        htmlRow(sb, "Script", doc.scriptName() + " v" + doc.scriptVersion() + " (" + doc.scriptSha256() + ")");
+        htmlRow(sb, "Run / Snapshot", str(doc.runId()) + " / " + doc.snapshotSha256());
+        htmlRow(sb, "Load (Requested / Achieved)", num(doc.requestedLoadRate()) + " / " + num(doc.achievedLoadRate()) + " " + doc.loadUnit());
+        htmlRow(sb, "Window", "Warm-up " + doc.warmupSeconds() + " s · Measurement " + doc.measurementSeconds() + " s");
+        sb.append("</tbody></table></section>");
+
+        sb.append("<section><h2>Measured Metrics</h2><table><tbody>");
+        htmlRow(sb, "Total / Failed Requests", num(doc.totalRequests()) + " / " + num(doc.failedRequests()));
+        htmlRow(sb, "Total / Successful Throughput", num(doc.totalThroughputRps()) + " / " + num(doc.successfulThroughputRps()) + " req/s");
+        htmlRow(sb, "p95 Latency", num(doc.p95LatencyMs()) + " ms");
+        htmlRow(sb, "Error Ratio", num(doc.errorRatio()));
+        sb.append("</tbody></table></section>");
+
+        if (doc.conditions() != null && !doc.conditions().isEmpty()) {
+            sb.append("<section><h2>SLO Conditions</h2><table><thead><tr><th>Condition</th><th>Observed</th><th>Threshold</th><th>Source</th><th>Status</th></tr></thead><tbody>");
+            for (var c : doc.conditions()) {
+                sb.append("<tr><td>").append(escapeHtml(c.label())).append("</td><td>")
+                        .append(escapeHtml(c.actualValue() == null ? "Unavailable" : c.actualValue() + " " + c.unit()))
+                        .append("</td><td>").append(escapeHtml(c.operator() + " " + c.thresholdValue() + " " + c.unit()))
+                        .append("</td><td>").append(escapeHtml(c.source()))
+                        .append("</td><td>").append(escapeHtml(c.status().name())).append("</td></tr>");
+            }
+            sb.append("</tbody></table></section>");
+        }
+
+        List<String> notes = doc.limitations() == null ? List.of() : doc.limitations();
+        if (!notes.isEmpty()) {
+            sb.append("<section><h2>Limitations &amp; Caveats</h2><ul>");
+            for (String note : notes) {
+                sb.append("<li>").append(escapeHtml(note)).append("</li>");
+            }
+            sb.append("</ul></section>");
+        }
+        sb.append("</body></html>");
+        return sb.toString();
+    }
+
+    private static void row(StringBuilder sb, String... cells) {
+        for (int i = 0; i < cells.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(sanitizeCsvCell(cells[i]));
+        }
+        sb.append('\n');
+    }
+
+    private static void htmlRow(StringBuilder sb, String label, String value) {
+        sb.append("<tr><th>").append(escapeHtml(label)).append("</th><td>").append(escapeHtml(value)).append("</td></tr>");
+    }
+
+    private static String str(Object o) { return o == null ? "" : o.toString(); }
+
+    private static String num(Number n) { return n == null ? "N/A" : n.toString(); }
+}

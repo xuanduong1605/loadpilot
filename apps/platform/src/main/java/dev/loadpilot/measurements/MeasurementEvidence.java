@@ -1,0 +1,81 @@
+package dev.loadpilot.measurements;
+
+import java.time.Instant;
+import java.util.UUID;
+
+/**
+ * Immutable scoped measurement evidence with provenance, load delivery, and optional target resources.
+ * Never zero-fills missing values and never averages shard percentiles.
+ */
+public record MeasurementEvidence(
+        UUID runId,
+        UUID attemptId,
+        UUID shardId,
+        UUID snapshotId,
+        String source,
+        String scope,
+        Instant windowStartAt,
+        Instant windowEndAt,
+        Instant collectedAt,
+        boolean warmupExcluded,
+        Double windowDurationSeconds,
+        Double coverageRatio,
+        Long freshnessSeconds,
+        Double requestedLoadRate,
+        String requestedLoadUnit,
+        Double achievedLoadRate,
+        Long totalRequests,
+        Long failedRequests,
+        Long iterations,
+        Long droppedIterations,
+        boolean generatorSaturated,
+        Double generatorCpuUtilizationRatio,
+        Double generatorMemoryUtilizationRatio,
+        Double p90LatencyMs,
+        Double p95LatencyMs,
+        Double p99LatencyMs,
+        Double cpuUsageMillicores,
+        Double memoryWorkingSetMiB,
+        String resourceSource,
+        boolean resourceAvailable,
+        boolean resourceFresh
+) {
+    /** Total throughput N / T for T > 0, counting successful and failed requests including transport errors. */
+    public Double totalThroughputRps() {
+        if (totalRequests == null || totalRequests < 0 || windowDurationSeconds == null
+                || !Double.isFinite(windowDurationSeconds) || windowDurationSeconds <= 0.0) {
+            return null;
+        }
+        return totalRequests / windowDurationSeconds;
+    }
+
+    /** Successful throughput (N - E) / T for T > 0, explicitly distinct from total throughput. */
+    public Double successfulThroughputRps() {
+        if (totalRequests == null || failedRequests == null || totalRequests < 0
+                || failedRequests < 0 || failedRequests > totalRequests
+                || windowDurationSeconds == null || !Double.isFinite(windowDurationSeconds)
+                || windowDurationSeconds <= 0.0) {
+            return null;
+        }
+        return (totalRequests - failedRequests) / windowDurationSeconds;
+    }
+
+    /** Error ratio E / N defined strictly for N > 0. Zero requests yields null (never 0.0). */
+    public Double errorRatio() {
+        if (totalRequests == null || totalRequests <= 0 || failedRequests == null
+                || failedRequests < 0 || failedRequests > totalRequests) {
+            return null;
+        }
+        return (double) failedRequests / totalRequests;
+    }
+
+    /** Achieved-to-requested load ratio when both are positive finite values. */
+    public Double achievedToRequestedRatio() {
+        if (requestedLoadRate == null || achievedLoadRate == null
+                || !Double.isFinite(requestedLoadRate) || !Double.isFinite(achievedLoadRate)
+                || requestedLoadRate <= 0.0 || achievedLoadRate < 0.0) {
+            return null;
+        }
+        return achievedLoadRate / requestedLoadRate;
+    }
+}

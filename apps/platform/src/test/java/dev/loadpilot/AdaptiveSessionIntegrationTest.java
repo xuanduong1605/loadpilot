@@ -1,0 +1,124 @@
+package dev.loadpilot;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.loadpilot.experiments.*;
+import dev.loadpilot.loadtesting.*;
+import dev.loadpilot.measurements.SloVerdict;
+import dev.loadpilot.scenarios.ScenarioApi;
+import dev.loadpilot.scenarios.ScenarioStore;
+import dev.loadpilot.targets.*;
+import java.util.*;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.test.context.support.WithMockUser;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.annotation.Transactional;
+import static org.assertj.core.api.Assertions.*;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest(properties = {
+        "platform.username=admin", "platform.password=integration-test-password-123",
+        "spring.datasource.url=${TEST_DATABASE_URL:jdbc:postgresql://127.0.0.1:5432/loadpilot_test}",
+        "spring.datasource.username=${TEST_DATABASE_USER:loadpilot_test}",
+        "spring.datasource.password=${TEST_DATABASE_PASSWORD}"
+})
+@AutoConfigureMockMvc
+@WithMockUser(username = "admin", roles = "OPERATOR")
+@Transactional
+class AdaptiveSessionIntegrationTest {
+    @Autowired MockMvc mvc;
+    @Autowired JdbcTemplate db;
+    @Autowired TargetStore targets;
+    @Autowired ScenarioStore scenarios;
+    @Autowired ExperimentDrafts.Store drafts;
+    @Autowired ExperimentSnapshots.Store snapshots;
+    @Autowired AdaptiveSessionStore adaptive;
+    @Autowired ObjectMapper json;
+
+    @Test
+    void persistsBoundedAdaptiveSessionReplaysDecisionsAndSupportsIdempotentStop() throws Exception {
+        var snap = createAdaptiveSnapshot();
+
+        var createdResp = mvc.perform(post("/api/experiments/adaptive").with(csrf())
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(new AdaptiveSessionStore.CreateRequest(snap.id()))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.summary.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.summary.nextProposedRate").value(10))
+                .andExpect(jsonPath("$.replayVerified").value(true))
+                .andReturn();
+        UUID sessionId = UUID.fromString(json.readTree(createdResp.getResponse().getContentAsString()).path("summary").path("id").asText());
+
+        // Record trial at 10 (PASS) -> proposes 20
+        var after10 = adaptive.recordTrial(sessionId, new AdaptiveSessionStore.RecordTrialRequest(
+                null, 10, 9.9, SloVerdict.Outcome.PASS, UUID.randomUUID(), 45, false, "passed"), "admin");
+        assertThat(after10.summary().nextProposedRate()).isEqualTo(20);
+        assertThat(after10.summary().highestValidPassRate()).isEqualTo(10);
+        assertThat(after10.replayVerified()).isTrue();
+
+        // Wrong rate rejected
+        assertThatThrownBy(() -> adaptive.recordTrial(sessionId, new AdaptiveSessionStore.RecordTrialRequest(
+                null, 50, 50.0, SloVerdict.Outcome.PASS, UUID.randomUUID(), 45, false, null), "admin"))
+                .isInstanceOf(ExperimentDrafts.Problem.class);
+
+        // Record trial at 20 (FAIL) -> bracket [10, 20), precision 5 -> proposes midpoint 15
+        var after20 = adaptive.recordTrial(sessionId, new AdaptiveSessionStore.RecordTrialRequest(
+                null, 20, 19.8, SloVerdict.Outcome.FAIL, UUID.randomUUID(), 45, false, "latency breach"), "admin");
+        assertThat(after20.summary().nextProposedRate()).isEqualTo(15);
+
+        // Record trial at 15 (PASS) -> bracket [15, 20) width 5 <= precision 5 -> BRACKETED_INTERVAL
+        var done = adaptive.recordTrial(sessionId, new AdaptiveSessionStore.RecordTrialRequest(
+                null, 15, 14.9, SloVerdict.Outcome.PASS, UUID.randomUUID(), 45, false, "passed"), "admin");
+        assertThat(done.summary().status()).isEqualTo("COMPLETED");
+        assertThat(done.summary().conclusion()).isEqualTo(AdaptiveModels.Conclusion.BRACKETED_INTERVAL);
+        assertThat(done.summary().highestValidPassRate()).isEqualTo(15);
+        assertThat(done.summary().lowestValidFailRate()).isEqualTo(20);
+        assertThat(done.replayVerified()).isTrue();
+        assertThat(done.decisions()).hasSize(4);
+
+        // Second session stopped cleanly via REST API
+        var second = adaptive.create(snap.id(), "admin");
+        mvc.perform(post("/api/experiments/adaptive/" + second.summary().id() + "/stop").with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.summary.conclusion").value("CANCELLED"));
+        // Idempotent second stop
+        mvc.perform(post("/api/experiments/adaptive/" + second.summary().id() + "/stop").with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.status").value("CANCELLED"));
+        // No further trial allowed after stop
+        assertThatThrownBy(() -> adaptive.recordTrial(second.summary().id(), new AdaptiveSessionStore.RecordTrialRequest(
+                null, 10, 10.0, SloVerdict.Outcome.PASS, UUID.randomUUID(), 30, false, null), "admin"))
+                .isInstanceOf(ExperimentDrafts.Problem.class);
+    }
+
+    private ExperimentSnapshots.Snapshot createAdaptiveSnapshot() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        var target = targets.create(new TargetInput(
+                "AdaptSvc " + suffix, "http://adapt-" + suffix + ".local:8080", "STAGING",
+                "ns-" + suffix, "adapt-" + suffix, "app", "cred-ref", "prom-ref", null), "admin");
+        var scenario = scenarios.save(null, new ScenarioApi.Input(
+                "AdaptScript " + suffix, "import http from 'k6/http'; export default function() { http.get('http://adapt.local/health', { timeout: '2s', redirects: 0 }); }", null), "admin");
+        UUID valId = UUID.randomUUID();
+        db.update("INSERT INTO scenario_validation(id, scenario_id, version, sha256, syntax_valid, policy_accepted, policy_version, parser_version, findings, created_by) VALUES (?,?,?,?, true, true, 'static-review-v1', '8.19.0', '[]'::jsonb, 'admin')",
+                valId, scenario.scenarioId(), scenario.version(), scenario.sha256());
+        db.update("INSERT INTO scenario_approval(id, scenario_id, version, sha256, validation_id, policy_version, parser_version, approved_by) VALUES (?,?,?,?,?, 'static-review-v1', '8.19.0', 'admin')",
+                UUID.randomUUID(), scenario.scenarioId(), scenario.version(), scenario.sha256(), valId);
+
+        var settings = new ExperimentSettingsApi.Settings(10, 50, 30, 5, 250, 0.02, 1, 10, 600);
+        var bounds = new ExecutionBounds(5, 50, 50, 1, 250, 256, 2000, 15, 10, 2);
+        var profile = new LoadProfile(LoadProfile.Mode.ADAPTIVE_LOAD, LoadProfile.Shape.STEADY, null, List.of(), 25);
+        var slo = new SloPolicy(SloPolicy.Percentile.P95, 250, 0.02,
+                SloPolicy.SuccessDefinition.HTTP_200_399_WITHOUT_TRANSPORT_ERROR, null, null, null, List.of());
+
+        var draft = drafts.save(null, new ExperimentDrafts.Input(
+                target.id(), settings, null, scenario.scenarioId(), scenario.version(), bounds, profile, slo), "admin");
+        var preview = snapshots.preview(draft.id());
+        return snapshots.finalizeInputs(draft.id(), new ExperimentSnapshots.Finalize(draft.revision(), preview.sha256(), true), "admin");
+    }
+}
