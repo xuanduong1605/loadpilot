@@ -8,6 +8,7 @@ import { LiveMonitor } from './live-monitor';
 import { PageHeading } from '../../components/console-ui';
 import { Icon } from '../../components/icon';
 import { ExperimentHub, ExperimentRecords } from './experiment-records';
+import { EnginesOverview } from './engines-overview';
 import controls from '../../components/form-controls.module.css';
 
 export type ExperimentScreen = 'history' | 'setup' | 'review' | 'monitor';
@@ -48,7 +49,10 @@ export function ExperimentWorkspace({ screen = 'history' }: { screen?: Experimen
         }
       />
     )}
-    {current === 'history' && <ExperimentHub />}
+    {current === 'history' && <>
+      <ExperimentHub />
+      <EnginesOverview />
+    </>}
     {current === 'monitor' && <LiveMonitor />}
     {current === 'review' && <ExperimentRecords kind="SNAPSHOTS" title="Finalized inputs" searchable />}
     {current === 'setup' && (

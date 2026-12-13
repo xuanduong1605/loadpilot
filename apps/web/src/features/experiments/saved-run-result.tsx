@@ -11,6 +11,7 @@ import { Icon } from '../../components/icon';
 import controls from '../../components/form-controls.module.css';
 import type { Sent } from '../ai-assistant/assistant-data';
 import { recordLabel, useRunComparisonRecords } from './experiment-records';
+import { SloVerdictCard } from './slo-verdict-card';
 import runStyles from './run-monitor.module.css';
 
 type Window = { windowFrom: string; windowUntil: string; requestsPerSecond: number; p95LatencyMs: number; errorRatio: number; requestCount: number };
@@ -228,6 +229,8 @@ export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
           </section>
         )}
       </div>
+
+      <SloVerdictCard runId={runId} refreshKey={refreshKey} canEvaluate={completed && Boolean(whole?.summary)} />
 
       {canAnalyze && (
         <section className={runStyles.card} aria-labelledby="ai-analysis-title">

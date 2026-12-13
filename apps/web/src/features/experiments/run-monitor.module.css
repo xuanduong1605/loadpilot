@@ -303,6 +303,32 @@
 .provenanceBody { padding: 16px 18px; border-top: 1px solid var(--line-subtle); display: grid; gap: 16px; }
 .provenanceActions { display: flex; justify-content: flex-end; }
 
+.verdictBody { display: grid; gap: 14px; }
+.contextLink {
+  font-size: var(--text-metadata);
+  font-weight: 500;
+  color: var(--action);
+  text-decoration: none;
+}
+.contextLink:hover { text-decoration: underline; }
+.tableWrap { overflow-x: auto; }
+.verdictTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-metadata);
+}
+.verdictTable th, .verdictTable td {
+  padding: 8px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--line-subtle);
+}
+.verdictTable th {
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.verdictTable tr:last-child td { border-bottom: none; }
+
 @media (max-width: 1180px) {
   .kpiGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

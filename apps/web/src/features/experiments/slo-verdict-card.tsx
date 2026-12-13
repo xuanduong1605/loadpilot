@@ -1,0 +1,256 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { api, mutate } from '../../lib/api';
+import { humanize } from '../../lib/format';
+import { Button, Notice } from '../../components/form-controls';
+import { StatusBadge } from '../../components/console-ui';
+import { Icon } from '../../components/icon';
+import runStyles from './run-monitor.module.css';
+
+export type VerdictCondition = {
+  metric: string;
+  label: string;
+  actualValue: number | null;
+  thresholdValue: number;
+  operator: string;
+  unit: string;
+  status: 'PASS' | 'FAIL' | 'INSUFFICIENT_DATA';
+  source: string;
+  reason: string;
+};
+
+export type VerdictView = {
+  runId: string;
+  executionStatus: string;
+  outcome: 'PASS' | 'FAIL' | 'INSUFFICIENT_DATA' | 'UNEVALUATED';
+  algorithmVersion: string;
+  evidence: {
+    source: string;
+    scope: string;
+    warmupExcluded: boolean;
+    requestedLoadRate: number | null;
+    requestedLoadUnit: string | null;
+    achievedLoadRate: number | null;
+    coverageRatio: number | null;
+    freshnessSeconds: number | null;
+    generatorSaturated: boolean;
+  } | null;
+  evaluation: {
+    outcome: string;
+    totalThroughputRps: number | null;
+    successfulThroughputRps: number | null;
+    errorRatio: number | null;
+    selectedLatencyPercentile: string;
+    selectedLatencyMs: number | null;
+    validity: {
+      valid: boolean;
+      reasons: string[];
+      sampleCount: number | null;
+      coverageRatio: number | null;
+      freshnessSeconds: number | null;
+      generatorSaturated: boolean;
+      achievedToRequestedRatio: number | null;
+    };
+    conditions: VerdictCondition[];
+    summary: string;
+  } | null;
+  sha256: string | null;
+  evaluatedAt: string | null;
+  grafanaUrl: string | null;
+};
+
+const fmtNum = (value: number | null | undefined, digits = 2) =>
+  value == null || !Number.isFinite(value) ? '—' : value.toLocaleString('en', { maximumFractionDigits: digits });
+
+function outcomeTone(outcome?: string): 'neutral' | 'success' | 'danger' | 'warning' {
+  if (outcome === 'PASS') return 'success';
+  if (outcome === 'FAIL') return 'danger';
+  if (outcome === 'INSUFFICIENT_DATA') return 'warning';
+  return 'neutral';
+}
+
+export function SloVerdictCard({
+  runId,
+  refreshKey,
+  canEvaluate,
+}: {
+  runId: string;
+  refreshKey: string;
+  canEvaluate: boolean;
+}) {
+  const [view, setView] = useState<VerdictView>();
+  const [busy, setBusy] = useState(false);
+  const [evalError, setEvalError] = useState('');
+  const [exporting, setExporting] = useState<'html' | 'json' | 'csv'>();
+  const [exportError, setExportError] = useState('');
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  async function exportReport(format: 'html' | 'json' | 'csv') {
+    if (exporting) return;
+    setExporting(format);
+    setExportError('');
+    try {
+      const created = await mutate<{ id: string }>(`/api/reports/runs/${runId}`, 'POST', {});
+      const link = document.createElement('a');
+      link.href = `/api/reports/${encodeURIComponent(created.id)}/export?format=${format}`;
+      link.download = `loadpilot-report-${created.id}.${format}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } catch (reason) {
+      if (mounted.current) {
+        setExportError(reason instanceof Error ? reason.message : 'Could not export immutable report.');
+      }
+    } finally {
+      if (mounted.current) setExporting(undefined);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    void api<VerdictView>(`/api/experiments/runs/${runId}/verdict`, { signal: controller.signal })
+      .then(data => {
+        if (active && data.runId === runId) setView(data);
+      })
+      .catch(() => {
+        if (active) setView(undefined);
+      });
+    return () => { active = false; controller.abort(); };
+  }, [runId, refreshKey]);
+
+  async function runEvaluate() {
+    if (busy) return;
+    setBusy(true);
+    setEvalError('');
+    try {
+      const updated = await mutate<VerdictView>(`/api/experiments/runs/${runId}/verdict/evaluate`, 'POST', {});
+      if (mounted.current) setView(updated);
+    } catch (reason) {
+      if (mounted.current) {
+        setEvalError(reason instanceof Error ? reason.message : 'Could not evaluate SLO verdict.');
+      }
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  if (!view) return null;
+
+  const evalData = view.evaluation;
+  const ev = view.evidence;
+
+  return (
+    <section className={runStyles.card} aria-labelledby="slo-verdict-title">
+      <div className={runStyles.cardHead}>
+        <div className={runStyles.cardTitleRow}>
+          <Icon name="shield" width={15} height={15} />
+          <h2 id="slo-verdict-title">Deterministic SLO verdict</h2>
+        </div>
+        <div className={runStyles.aiBarActions}>
+          {view.grafanaUrl && (
+            <a className={runStyles.contextLink} href={view.grafanaUrl} target="_blank" rel="noreferrer">
+              Open Grafana
+            </a>
+          )}
+          <Button variant="secondary" busy={exporting === 'html'} disabled={Boolean(exporting)} onClick={() => void exportReport('html')}>HTML</Button>
+          <Button variant="secondary" busy={exporting === 'json'} disabled={Boolean(exporting)} onClick={() => void exportReport('json')}>JSON</Button>
+          <Button variant="secondary" busy={exporting === 'csv'} disabled={Boolean(exporting)} onClick={() => void exportReport('csv')}>CSV</Button>
+          <StatusBadge tone={outcomeTone(view.outcome)}>{humanize(view.outcome)}</StatusBadge>
+        </div>
+      </div>
+
+      <div className={runStyles.cardBody}>
+        {evalError && <Notice title="SLO evaluation failed" tone="error">{evalError}</Notice>}
+        {exportError && <Notice title="Report export failed" tone="error">{exportError}</Notice>}
+
+        {!evalData ? (
+          <div className={runStyles.aiBar}>
+            <p className={runStyles.cardNote}>
+              Execution status ({humanize(view.executionStatus)}) is separate from the SLO verdict.
+              {canEvaluate ? ' Run deterministic evaluation to validate evidence and check configured thresholds.' : ' Complete the run with saved evidence to evaluate.'}
+            </p>
+            {canEvaluate && (
+              <Button variant="secondary" busy={busy} onClick={() => void runEvaluate()}>
+                {busy ? 'Evaluating…' : 'Evaluate SLO'}
+              </Button>
+            )}
+          </div>
+        ) : (
+          <div className={runStyles.verdictBody}>
+            <p className={runStyles.cardNote}>{evalData.summary}</p>
+
+            {!evalData.validity.valid && evalData.validity.reasons.length > 0 && (
+              <Notice title="Evidence validity gate not met" tone="info">
+                {evalData.validity.reasons.join(' ')}
+              </Notice>
+            )}
+
+            <dl className={runStyles.kvGridWide}>
+              <div className={runStyles.kvItem}>
+                <dt>Requested vs achieved load</dt>
+                <dd>
+                  {ev?.requestedLoadRate != null ? `${fmtNum(ev.requestedLoadRate)} ` : '— '}
+                  → {ev?.achievedLoadRate != null ? `${fmtNum(ev.achievedLoadRate)} ${ev.requestedLoadUnit ?? ''}` : '—'}
+                </dd>
+              </div>
+              <div className={runStyles.kvItem}>
+                <dt>Total / successful throughput</dt>
+                <dd>{fmtNum(evalData.totalThroughputRps)} / {fmtNum(evalData.successfulThroughputRps)} req/s</dd>
+              </div>
+              <div className={runStyles.kvItem}>
+                <dt>Coverage &amp; freshness</dt>
+                <dd>
+                  {evalData.validity.coverageRatio != null ? `${fmtNum(evalData.validity.coverageRatio * 100, 1)}%` : '—'}
+                  {' · '}
+                  {evalData.validity.freshnessSeconds != null ? `${evalData.validity.freshnessSeconds} s` : '—'}
+                </dd>
+              </div>
+              <div className={runStyles.kvItem}>
+                <dt>Algorithm &amp; warm-up</dt>
+                <dd>{view.algorithmVersion} · {ev?.warmupExcluded ? 'Warm-up excluded' : 'Includes warm-up'}</dd>
+              </div>
+            </dl>
+
+            <div className={runStyles.tableWrap}>
+              <table className={runStyles.verdictTable}>
+                <thead>
+                  <tr>
+                    <th>Condition</th>
+                    <th>Observed</th>
+                    <th>Threshold</th>
+                    <th>Source</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {evalData.conditions.map(c => (
+                    <tr key={c.metric}>
+                      <td>{c.label}</td>
+                      <td className={runStyles.contextMono}>
+                        {c.unit === 'ratio' && c.actualValue != null
+                          ? `${fmtNum(c.actualValue * 100)}%`
+                          : c.actualValue != null ? `${fmtNum(c.actualValue)} ${c.unit}` : 'Unavailable'}
+                      </td>
+                      <td className={runStyles.contextMono}>
+                        {c.operator} {c.unit === 'ratio' ? `${fmtNum(c.thresholdValue * 100)}%` : `${fmtNum(c.thresholdValue)} ${c.unit}`}
+                      </td>
+                      <td>{c.source}</td>
+                      <td><StatusBadge tone={outcomeTone(c.status)}>{humanize(c.status)}</StatusBadge></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
