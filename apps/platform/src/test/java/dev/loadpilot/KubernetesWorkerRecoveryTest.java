@@ -1,6 +1,7 @@
 package dev.loadpilot;
 
 import com.fasterxml.jackson.databind.*;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.loadpilot.experiments.*;
 import dev.loadpilot.integrations.*;
 import dev.loadpilot.integrations.k6.*;
@@ -24,7 +25,7 @@ class KubernetesWorkerRecoveryTest {
    var body=json.readTree(server.plan.canonicalJson());target=UUID.fromString(body.path("clusterBinding").path("targetId").asText());String ns=body.path("policy").path("namespace").asText();
    var store=mock(ConnectionStore.class);when(store.view(target)).thenReturn(new ConnectionStore.View(1,server.origin(),server.ca,true,"","",false,null));when(store.kubernetesMaterial(target)).thenReturn(new ConnectionStore.KubernetesMaterial(1,server.origin(),server.ca,"fixture-token"));
    clients=new ExecutionClusterClients(json.writeValueAsString(List.of(Map.of("targetId",target.toString(),"connectionRevision",1,"origin",server.origin(),"addresses",List.of("127.0.0.1"),"namespace",ns,"operations",List.of("RECOVER")))),json,store);
-   binding=clients.binding(target,ns);((com.fasterxml.jackson.databind.node.ObjectNode)body).set("clusterBinding",json.valueToTree(binding));String text=json.writeValueAsString(body);plan=new K6PlanEnvelope.Prepared(text,K6PlanEnvelope.hash(text));server.configure(plan);
+   binding=clients.binding(target,ns);((ObjectNode)body).set("clusterBinding",json.valueToTree(binding));String text=json.writeValueAsString(body);plan=new K6PlanEnvelope.Prepared(text,K6PlanEnvelope.hash(text));server.configure(plan);
    scope=new ExecutionClusterClients.Scope(target,1,ns,body.path("workerName").asText(),null,ExecutionClusterClients.Access.RECOVER);
   }
   public void close(){server.close();}

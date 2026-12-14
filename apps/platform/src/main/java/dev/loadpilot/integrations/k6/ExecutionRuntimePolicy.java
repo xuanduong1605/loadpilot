@@ -3,7 +3,9 @@ package dev.loadpilot.integrations.k6;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -34,7 +36,7 @@ public class ExecutionRuntimePolicy {
         try {
             var body=json.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(config);
             var keys=Set.of("namespace","imageDigest","serviceAccount","runtimeClass","temporaryStorageMiB");
-            if(!body.isObject() || !body.properties().stream().map(java.util.Map.Entry::getKey).collect(java.util.stream.Collectors.toSet()).equals(keys)) throw invalidConfig();
+            if(!body.isObject() || !body.properties().stream().map(Map.Entry::getKey).collect(Collectors.toSet()).equals(keys)) throw invalidConfig();
             for(String name:Set.of("namespace","imageDigest","serviceAccount","runtimeClass")) if(!body.path(name).isTextual()) throw invalidConfig();
             var storage=body.path("temporaryStorageMiB");if(!storage.isIntegralNumber() || !storage.canConvertToInt()) throw invalidConfig();
             return new K6JobPlan.Policy(body.path("namespace").asText(),body.path("imageDigest").asText(),body.path("serviceAccount").asText(),body.path("runtimeClass").asText(),storage.intValue());

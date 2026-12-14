@@ -1,8 +1,10 @@
 package dev.loadpilot.integrations.k6;
 
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
@@ -16,7 +18,7 @@ public final class RuntimeProbeArchive {
     private final RuntimeProbePlan plans;
     private final ObjectMapper json;
     public RuntimeProbeArchive(Path directory,ObjectMapper json){
-        try{Files.createDirectories(directory);if(Files.isSymbolicLink(directory))throw denied();root=directory.toRealPath();plans=new RuntimeProbePlan(json);this.json=json.copy().enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);}
+        try{Files.createDirectories(directory);if(Files.isSymbolicLink(directory))throw denied();root=directory.toRealPath();plans=new RuntimeProbePlan(json);this.json=json.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);}
         catch(Exception invalid){throw denied();}
     }
     /** Save exact intent bytes before an external operator applies these manifests. No receipt means outcome unknown. */
@@ -38,7 +40,7 @@ public final class RuntimeProbeArchive {
         try{
             requirePrepared(original,plan);Path path=root.resolve(plan.sha256()+".capture.json");if(!Files.exists(path,LinkOption.NOFOLLOW_LINKS))return Optional.empty();
             var reference=json.readValue(readBounded(plan.sha256()+".capture.json",1024),Reference.class);byte[] artifact=read(original,plan,reference);
-            var body=json.readTree(artifact);if(!plan.sha256().equals(body.path("planSha256").asText()) || !"runtime-probe-capture-v1".equals(body.path("version").asText()))throw denied();return Optional.of(new Archived(reference,new String(artifact,java.nio.charset.StandardCharsets.UTF_8)));
+            var body=json.readTree(artifact);if(!plan.sha256().equals(body.path("planSha256").asText()) || !"runtime-probe-capture-v1".equals(body.path("version").asText()))throw denied();return Optional.of(new Archived(reference,new String(artifact,StandardCharsets.UTF_8)));
         }catch(Exception invalid){throw denied();}
     }
     /** Fixed checkpoint names only. Issuer signatures, not this storage API, authenticate checkpoint contents. */
@@ -85,7 +87,7 @@ public final class RuntimeProbeArchive {
             finally{if(temporary!=null)try{Files.deleteIfExists(temporary);}catch(Exception ignored){/* Original journal remains unchanged. */}}
         }
     }
-    private static byte[] bytes(String value){return value.getBytes(java.nio.charset.StandardCharsets.UTF_8);}
+    private static byte[] bytes(String value){return value.getBytes(StandardCharsets.UTF_8);}
     private static String hash(byte[] bytes){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));}catch(Exception invalid){throw denied();}}
     private static IllegalStateException denied(){return new IllegalStateException("Probe archive could not preserve or verify immutable evidence.");}
 }

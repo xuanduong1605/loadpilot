@@ -3,8 +3,11 @@ package dev.loadpilot.experiments;
 import dev.loadpilot.integrations.k6.ExecutionClusterClients;
 import dev.loadpilot.integrations.k6.ExecutionDestinationPolicy;
 import dev.loadpilot.integrations.k6.ExecutionRuntimePolicy;
+import dev.loadpilot.scenarios.ScenarioStore;
 import dev.loadpilot.shared.HttpRequestLog;
+import dev.loadpilot.targets.TargetProblem;
 import java.util.Map;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -13,12 +16,12 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 
 @RestControllerAdvice(basePackageClasses = ExperimentSettingsApi.class)
 public class ExperimentSettingsErrors {
-    @ExceptionHandler(dev.loadpilot.scenarios.ScenarioStore.Problem.class)
-    ResponseEntity<?> scenario(dev.loadpilot.scenarios.ScenarioStore.Problem error) {
+    @ExceptionHandler(ScenarioStore.Problem.class)
+    ResponseEntity<?> scenario(ScenarioStore.Problem error) {
         return ResponseEntity.status(error.status()).body(Map.of("code", "SCENARIO_INVALID", "message", error.getMessage()));
     }
-    @ExceptionHandler(dev.loadpilot.targets.TargetProblem.class)
-    ResponseEntity<?> target(dev.loadpilot.targets.TargetProblem error) {
+    @ExceptionHandler(TargetProblem.class)
+    ResponseEntity<?> target(TargetProblem error) {
         return ResponseEntity.status(error.status()).body(Map.of("code", error.code(), "message", error.getMessage()));
     }
     @ExceptionHandler(ExperimentDrafts.Problem.class)
@@ -37,8 +40,8 @@ public class ExperimentSettingsErrors {
     ResponseEntity<?> executionCluster(ExecutionClusterClients.Problem error) {
         return ResponseEntity.status(error.status()).body(Map.of("code", "EXECUTION_CLUSTER_SCOPE_UNAVAILABLE", "message", error.getMessage()));
     }
-    @ExceptionHandler(org.springframework.dao.DataAccessException.class)
-    ResponseEntity<?> database(org.springframework.dao.DataAccessException failure) {
+    @ExceptionHandler(DataAccessException.class)
+    ResponseEntity<?> database(DataAccessException failure) {
         HttpRequestLog.recordFailure(failure);
         return ResponseEntity.status(503).body(Map.of("code", "DRAFTS_UNAVAILABLE", "message", "Experiment drafts are unavailable. Try again later."));
     }

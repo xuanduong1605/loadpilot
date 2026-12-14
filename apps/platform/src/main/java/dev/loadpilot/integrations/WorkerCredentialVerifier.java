@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.InetAddress;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.Semaphore;
 import javax.net.ssl.SSLException;
@@ -32,7 +33,7 @@ public class WorkerCredentialVerifier {
         State(String message) { this.message = message; }
         public String message() { return message; }
     }
-    public record Check(State state, String message, java.time.Instant tokenExpiresAt, boolean expiringSoon) {
+    public record Check(State state, String message, Instant tokenExpiresAt, boolean expiringSoon) {
         public Check(State state) { this(state, state.message(), null, false); }
         public Check(State state, String message) { this(state, message, null, false); }
     }

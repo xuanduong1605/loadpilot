@@ -7,6 +7,7 @@ import dev.loadpilot.ai.AssistantProvider.ProviderFailure;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
@@ -110,7 +111,7 @@ class AssistantSuggestions {
         if (provider == null && report == null) return new Result(null, null);
         var context = recent.stream()
                 .filter(turn -> (turn.task() == message.task() || (message.task() == Task.ASK && message.recordId() == null))
-                        && java.util.Objects.equals(turn.recordId(), message.recordId())
+                        && Objects.equals(turn.recordId(), message.recordId())
                         && !containsCredentials(turn.text())
                         && turn.reply().suggestion() != null && !containsCredentials(turn.reply().suggestion()))
                 .map(turn -> new AssistantProvider.Exchange(turn.text(), turn.reply().suggestion()))

@@ -1,15 +1,19 @@
 package dev.loadpilot.integrations;
 
-import jakarta.validation.Valid;
+import dev.loadpilot.targets.Target;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import java.net.URI;
 import java.security.Principal;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -35,7 +39,7 @@ public class ConnectionApi {
         return store.save(id, input, actor.getName());
     }
     public record ExecutionCredential(@Min(0) long version, @Min(1) long targetRevision,
-            @NotBlank @Size(max=2048) String url, @jakarta.validation.constraints.NotNull @Size(max=16384) String ca,
+            @NotBlank @Size(max=2048) String url, @NotNull @Size(max=16384) String ca,
             @NotBlank @Size(max=63) @Pattern(regexp="[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?") String namespace,
             @NotBlank @Size(max=8192) @Pattern(regexp="[A-Za-z0-9._~+/=\\-]+") String token,
             @AssertTrue boolean scopeAcknowledged) {
@@ -63,10 +67,10 @@ public class ConnectionApi {
         TransportGuards.requireSecureTransport(request);
         return inspector.discoverServices(input);
     }
-    @PostMapping("/systems") org.springframework.http.ResponseEntity<dev.loadpilot.targets.Target> register(
+    @PostMapping("/systems") ResponseEntity<Target> register(
             @Valid @RequestBody SystemRegistration.Input input, Principal actor, HttpServletRequest request) {
         TransportGuards.requireSecureTransport(request);
         var target = registration.register(input, actor.getName());
-        return org.springframework.http.ResponseEntity.created(java.net.URI.create("/api/targets/" + target.id())).body(target);
+        return ResponseEntity.created(URI.create("/api/targets/" + target.id())).body(target);
     }
 }

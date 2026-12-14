@@ -12,6 +12,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
+import org.springframework.transaction.support.TransactionTemplate;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -77,7 +78,7 @@ class ProjectConnectionInheritanceTest {
         var verifier = mock(WorkerCredentialVerifier.class);
         when(verifier.verify(anyString(), anyString(), anyString(), anyString(), any()))
                 .thenThrow(new WorkerCredentialVerifier.Failure(WorkerCredentialVerifier.State.AUTHENTICATION_FAILED, "Bad token"));
-        var transactions = mock(org.springframework.transaction.support.TransactionTemplate.class);
+        var transactions = mock(TransactionTemplate.class);
         var store = new ProjectStore(database, cipher, new EndpointPolicy("https://127.0.0.1:16443", "127.0.0.1"), transactions);
 
         var input = new ProjectStore.ProjectWorkerInput(0, "https://127.0.0.1:16443", "", "loadpilot-workers", "bad-tok", true);

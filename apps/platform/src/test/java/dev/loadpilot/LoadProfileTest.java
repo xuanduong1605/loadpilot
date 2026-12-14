@@ -1,6 +1,7 @@
 package dev.loadpilot;
 
 import dev.loadpilot.experiments.*;
+import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -8,7 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class LoadProfileTest {
     ExperimentSettingsApi.Settings settings(int warmup) { return new ExperimentSettingsApi.Settings(1, 5, 20, warmup, 300, 0.01, 1, 3, 90); }
     LoadProfile profile(LoadProfile.Shape shape, int start, int measurement, int[]... stages) {
-        return new LoadProfile(LoadProfile.Mode.SINGLE_RUN, shape, start, java.util.Arrays.stream(stages).map(s -> new LoadProfile.Stage(s[0], s[1])).toList(), measurement);
+        return new LoadProfile(LoadProfile.Mode.SINGLE_RUN, shape, start, Arrays.stream(stages).map(s -> new LoadProfile.Stage(s[0], s[1])).toList(), measurement);
     }
     @Test void steadyAndRampRequireExactDurationAndMeasuredPeakPlateau() {
         var steady = profile(LoadProfile.Shape.STEADY, 3, 15, new int[]{20, 3});

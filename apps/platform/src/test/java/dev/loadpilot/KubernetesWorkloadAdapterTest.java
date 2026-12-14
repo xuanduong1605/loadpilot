@@ -3,6 +3,7 @@ package dev.loadpilot;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.workloads.KubernetesWorkloadAdapter;
 import dev.loadpilot.workloads.WorkloadModels.*;
+import io.kubernetes.client.openapi.ApiClient;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.*;
 
@@ -30,7 +31,7 @@ class KubernetesWorkloadAdapterTest {
 
     @Test
     void inspectFailsClosedWhenClusterOrHpaLookupFails() {
-        var client = new io.kubernetes.client.openapi.ApiClient();
+        var client = new ApiClient();
         client.setBasePath("https://127.0.0.1:1");
         var adapter = new KubernetesWorkloadAdapter(client);
         assertThatThrownBy(() -> adapter.inspect(new WorkloadScope("shop", "catalog", "app")))

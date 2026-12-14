@@ -6,13 +6,16 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.provisioning.JdbcUserDetailsManager;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -96,12 +99,12 @@ class AccountIntegrationTest {
     }
 
     @Test void failedBootstrapAuditRollsBackAccountAndRoleTogether() {
-        var nested = new org.springframework.transaction.support.TransactionTemplate(transactions);
-        nested.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_NESTED);
+        var nested = new TransactionTemplate(transactions);
+        nested.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
         assertThatThrownBy(() -> nested.executeWithoutResult(status -> {
             database.execute("ALTER TABLE access_audit ADD CONSTRAINT reject_account_test_audit CHECK (action <> 'ACCOUNT_BOOTSTRAP' OR actor <> 'rollback-seed')");
             seed("rollback-seed", PASSWORD);
-        })).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        })).isInstanceOf(DataIntegrityViolationException.class);
         assertThat(database.queryForObject("SELECT count(*) FROM users", Integer.class)).isZero();
         assertThat(database.queryForObject("SELECT count(*) FROM authorities", Integer.class)).isZero();
         assertThat(database.queryForObject("SELECT count(*) FROM access_audit WHERE actor='rollback-seed'", Integer.class)).isZero();

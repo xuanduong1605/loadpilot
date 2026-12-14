@@ -3,11 +3,14 @@ package dev.loadpilot.experiments;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.integrations.k6.*;
 import dev.loadpilot.integrations.k6.KubernetesWorkerPreparer.Resource;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** Internal suspended-resource coordinator. No activation, automatic retry or public execution route. */
 @Service
@@ -34,7 +37,7 @@ public class WorkerPreparationDispatch {
     }
     @Transactional(propagation=Propagation.NEVER)
     public Result execute(UUID runId,String expectedHash,Resource resource,Creator creator) {
-        if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("Worker preparation must begin outside an existing transaction.");
+        if(TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("Worker preparation must begin outside an existing transaction.");
         if(resource==null || creator==null) throw new IllegalArgumentException("A preparation resource and authorized client are required.");
         var saved=plans.get(runId);requireHash(saved,expectedHash);
         var previous=receipts.get(saved.id(),resource);
@@ -71,7 +74,7 @@ public class WorkerPreparationDispatch {
     public static class Receipts {
         private final JdbcTemplate db;private final RunIntents runs;private final ExecutionPlans plans;private final ObjectMapper json;
         public Receipts(JdbcTemplate db,RunIntents runs,ExecutionPlans plans,ObjectMapper json) {this.db=db;this.runs=runs;this.plans=plans;this.json=json;}
-        private Receipt read(java.sql.ResultSet row,int index) throws java.sql.SQLException {
+        private Receipt read(ResultSet row,int index) throws SQLException {
             return new Receipt(row.getObject("id",UUID.class),row.getObject("plan_id",UUID.class),row.getString("plan_sha256"),Resource.valueOf(row.getString("resource")),
                     row.getString("namespace"),row.getString("worker_name"),row.getLong("run_revision"),row.getString("outcome"),row.getString("resource_uid"),row.getObject("requested_at",OffsetDateTime.class),row.getObject("acknowledged_at",OffsetDateTime.class));
         }

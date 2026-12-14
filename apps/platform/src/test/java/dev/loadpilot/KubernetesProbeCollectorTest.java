@@ -7,6 +7,7 @@ import dev.loadpilot.integrations.ConnectionStore;
 import dev.loadpilot.integrations.k6.*;
 import io.kubernetes.client.openapi.JSON;
 import io.kubernetes.client.openapi.models.V1Job;
+import java.io.IOException;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.time.*;
@@ -223,7 +224,7 @@ class KubernetesProbeCollectorTest {
             assertThatThrownBy(()->f.clients.openProbeRead(f.scope,f.binding,f.original,f.plan,"/apis/node.k8s.io/v1/runtimeclasses/other",null)).isInstanceOf(ExecutionClusterClients.Problem.class);
             try(var session=f.clients.openProbeRead(f.scope,f.binding,f.original,f.plan,f.paths.get(0),null)){
                 for(var request:List.of(new Request.Builder().url(f.origin()+f.paths.get(0)).delete().build(),new Request.Builder().url(f.origin()+f.paths.get(0)+"?extra=true").build(),new Request.Builder().url(f.origin()+f.paths.get(1)).build()))
-                    assertThatThrownBy(()->session.client().getHttpClient().newCall(request).execute()).isInstanceOf(java.io.IOException.class);
+                    assertThatThrownBy(()->session.client().getHttpClient().newCall(request).execute()).isInstanceOf(IOException.class);
             }
             assertThat(f.requests).isEmpty();
         }

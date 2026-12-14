@@ -3,14 +3,19 @@ package dev.loadpilot.ai;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import dev.loadpilot.ai.AssistantProvider.Issue;
 import dev.loadpilot.experiments.ExperimentLibrary;
+import dev.loadpilot.experiments.ExperimentSnapshots;
 import dev.loadpilot.experiments.RunResults;
+import dev.loadpilot.measurements.MeasurementService;
+import dev.loadpilot.reporting.RunCompatibility;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.security.Principal;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -56,16 +61,16 @@ public class AssistantApi {
     private final AssistantRunAnalysis runAnalysis;
     private final ExperimentLibrary library;
     private final RunResults results;
-    private final dev.loadpilot.measurements.MeasurementService measurements;
+    private final MeasurementService measurements;
 
     public AssistantApi(AssistantHistory history, AssistantGuide guide, AssistantSuggestions suggestions, AssistantRunAnalysis runAnalysis,
                         ExperimentLibrary library, RunResults results) {
         this(history, guide, suggestions, runAnalysis, library, results, null);
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public AssistantApi(AssistantHistory history, AssistantGuide guide, AssistantSuggestions suggestions, AssistantRunAnalysis runAnalysis,
-                        ExperimentLibrary library, RunResults results, dev.loadpilot.measurements.MeasurementService measurements) {
+                        ExperimentLibrary library, RunResults results, MeasurementService measurements) {
         this.history = history;
         this.guide = guide;
         this.suggestions = suggestions;
@@ -103,7 +108,7 @@ public class AssistantApi {
         if (!AssistantRunAnalysis.comparable(baseline, baseline)) return new ExperimentLibrary.Page(List.of(), false);
         final int pageSize = 20;
         final int batchSize = 40;
-        var items = new java.util.ArrayList<ExperimentLibrary.Entry>(pageSize);
+        var items = new ArrayList<ExperimentLibrary.Entry>(pageSize);
         int matched = 0;
         int scanOffset = 0;
         boolean hasMore = false;
@@ -138,15 +143,15 @@ public class AssistantApi {
         guide.ownedRunResult(id, operator);
         var baseline = guide.runInputs(id);
         var batch = library.recentSameTargetCompletedRuns(operator, id, baseline.target().id(), 10);
-        var out = new java.util.ArrayList<IneligibleRun>();
+        var out = new ArrayList<IneligibleRun>();
         for (var candidate : batch) {
             var candidateInputs = guide.snapshotInputs(candidate.snapshotId());
             boolean inputsMatch = AssistantRunAnalysis.comparable(baseline, candidateInputs);
             boolean hasUsableResult = AssistantRunAnalysis.usableWhole(results.saved(candidate.entry().id()));
             if (inputsMatch && hasUsableResult) continue;
-            var reasons = new java.util.ArrayList<String>();
+            var reasons = new ArrayList<String>();
             if (!inputsMatch) {
-                var compat = dev.loadpilot.reporting.RunCompatibility.check(id, baseline, candidate.entry().id(), candidateInputs);
+                var compat = RunCompatibility.check(id, baseline, candidate.entry().id(), candidateInputs);
                 if (compat.mismatches().isEmpty()) {
                     reasons.add("Target revision, load profile, or execution bounds differ.");
                 } else {
@@ -191,7 +196,7 @@ public class AssistantApi {
         var state = history.inspect(id, operator, request);
         if (state.replay() != null) return analysisReplay(state.replay(), comparisonId);
         var view = guide.ownedRunResult(input.runId(), operator);
-        dev.loadpilot.experiments.ExperimentSnapshots.Inputs runInputs = null;
+        ExperimentSnapshots.Inputs runInputs = null;
         if (comparing) {
             runInputs = guide.runInputs(input.runId());
         } else {

@@ -4,10 +4,13 @@ import dev.loadpilot.audit.TargetAudit;
 import java.net.URI;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -23,7 +26,7 @@ public class TargetStore {
     public TargetStore(JdbcTemplate database, TargetAudit audit) { this.database = database; this.audit = audit; }
     public record Page(List<Target> items, long total, int offset, int limit) {}
 
-    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page list(int offset, int limit, boolean archived) {
         if (offset < 0 || limit < 1 || limit > 100) throw TargetProblem.invalid("pagination");
         String where = archived ? "" : " WHERE archived_at IS NULL";
@@ -35,7 +38,7 @@ public class TargetStore {
         return database.query("SELECT * FROM registered_target WHERE id=?", mapper, id).stream().findFirst()
                 .orElseThrow(() -> new TargetProblem(404, "TARGET_NOT_FOUND", "System not found."));
     }
-    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    @Transactional(propagation = Propagation.MANDATORY)
     public Target forReview(UUID id) {
         return database.query("SELECT * FROM registered_target WHERE id=? FOR SHARE", mapper, id).stream().findFirst()
                 .orElseThrow(() -> new TargetProblem(404, "TARGET_NOT_FOUND", "System not found."));
@@ -92,8 +95,8 @@ public class TargetStore {
         if (!previous.namespace().equals(input.namespace()) && hasActiveOrUnresolvedRun(id)) {
             throw new TargetProblem(409, "TARGET_IN_USE", "Wait for active or unresolved runs to finish before changing a service namespace.");
         }
-        if (id.toString().equals(previous.credentialRef()) && (!java.util.Objects.equals(reference(input.credentialRef()), previous.credentialRef())
-                || !java.util.Objects.equals(reference(input.monitoringRef()), previous.monitoringRef())))
+        if (id.toString().equals(previous.credentialRef()) && (!Objects.equals(reference(input.credentialRef()), previous.credentialRef())
+                || !Objects.equals(reference(input.monitoringRef()), previous.monitoringRef())))
             throw TargetProblem.invalid("connection references (use connection settings)");
         int updated = database.update("UPDATE registered_target SET name=?,base_url=?,environment=?,namespace=?,deployment=?,container=?,credential_ref=?,monitoring_ref=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND archived_at IS NULL",
                 input.name().trim(), input.baseUrl(), input.environment(), input.namespace(), input.deployment(), input.container(),

@@ -5,6 +5,8 @@ import dev.loadpilot.experiments.*;
 import dev.loadpilot.loadtesting.AdaptiveModels.*;
 import dev.loadpilot.measurements.SloVerdict;
 import jakarta.validation.constraints.*;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -278,7 +280,7 @@ public class AdaptiveSessionStore {
                 decision.conclusion().name(), decision.reason());
     }
 
-    private SessionSummary mapSummary(java.sql.ResultSet row) throws java.sql.SQLException {
+    private SessionSummary mapSummary(ResultSet row) throws SQLException {
         return new SessionSummary(
                 row.getObject("id", UUID.class),
                 row.getObject("snapshot_id", UUID.class),

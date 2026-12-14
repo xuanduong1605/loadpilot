@@ -2,6 +2,7 @@ package dev.loadpilot;
 
 import dev.loadpilot.experiments.*;
 import dev.loadpilot.integrations.*;
+import dev.loadpilot.integrations.k6.K6LiveHttpMetrics;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
@@ -31,7 +32,7 @@ class RunMetricsTest {
     }
     @Test void currentResourcesKeepUnitsScopeAndSampleTimesWithoutInventingHttpOrSlo() throws Exception {
         var run=setup(RunLifecycle.Status.RUNNING);var now=Instant.now();
-        when(http.read(run)).thenReturn(dev.loadpilot.integrations.k6.K6LiveHttpMetrics.unavailable("UNAVAILABLE","fixture",now));
+        when(http.read(run)).thenReturn(K6LiveHttpMetrics.unavailable("UNAVAILABLE","fixture",now));
         when(inspector.resources(run.targetId())).thenReturn(inspection(List.of(pod("api-1",now.minusSeconds(2),"50","67108864"),pod("api-2",now.minusSeconds(1),"25.5","33554432")),1));
         var view=metrics.read(run.id());
         assertThat(view.resources().state()).isEqualTo("READY");assertThat(view.resources().cpuMillicores()).isEqualByComparingTo("75.5");assertThat(view.resources().memoryBytes()).isEqualByComparingTo("100663296");

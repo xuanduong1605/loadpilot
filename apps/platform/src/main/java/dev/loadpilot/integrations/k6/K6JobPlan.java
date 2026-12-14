@@ -1,6 +1,7 @@
 package dev.loadpilot.integrations.k6;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import dev.loadpilot.experiments.*;
 import io.kubernetes.client.custom.IntOrString;
 import io.kubernetes.client.custom.Quantity;
@@ -20,7 +21,7 @@ public final class K6JobPlan {
     public record Plan(V1Job job, V1ConfigMap files, V1NetworkPolicy network, String optionsJson, boolean submissionReady) {}
     private final ObjectMapper json;
     private final Validator validator;
-    public K6JobPlan(ObjectMapper json, Validator validator) { this.json=json.copy().enable(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);this.validator=validator; }
+    public K6JobPlan(ObjectMapper json, Validator validator) { this.json=json.copy().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);this.validator=validator; }
     public Plan construct(ExperimentSnapshots.Snapshot snapshot, RunDispatch.Ticket ticket, Policy policy, PinnedTarget target, Instant now) {
         var input=snapshot.inputs();
         require("experiment-input-v5".equals(input.schemaVersion()) && "SINGLE_RUN".equals(input.mode()),"A current single-run snapshot is required.");

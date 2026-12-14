@@ -1,6 +1,7 @@
 package dev.loadpilot.integrations.k6;
 
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.*;
 import dev.loadpilot.integrations.ConnectionStore;
 import io.kubernetes.client.openapi.ApiClient;
@@ -9,7 +10,10 @@ import io.kubernetes.client.openapi.models.*;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.*;
+import java.util.stream.Collectors;
+import okio.Buffer;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -82,7 +86,7 @@ public class ExecutionClusterClients {
         KubernetesWorkerActivator.validateCommand(command,json);
         if(scope==null || scope.access()!=Access.ACTIVATE || !Objects.equals(scope.jobUid(),command.jobUid()) || !Objects.equals(scope.namespace(),command.namespace()) || !Objects.equals(scope.workerName(),command.workerName())) throw new Problem(403,"Exact saved activation scope is required.");
         try {return openBound(scope,expected,null,null,new Activation(strict.readTree(command.patchJson())),null);}
-        catch(com.fasterxml.jackson.core.JsonProcessingException invalid) {throw new Problem(403,"Exact saved activation patch is required.");}
+        catch(JsonProcessingException invalid) {throw new Problem(403,"Exact saved activation patch is required.");}
     }
     /** Exact running-Pod reads/logs only (20s lookback, 256 KiB cap). The collector must prove Job ownership first. */
     public Session openWorkerLogs(Scope scope,Binding expected,KubernetesWorkerLogs.PodIdentity pod) {
@@ -235,23 +239,26 @@ public class ExecutionClusterClients {
                         boolean runtimeRead=(scope.access()==Access.RUNTIME || scope.access()==Access.PROBE_READ) && recovery!=null && recovery.body()==null && request.method().equals("GET")
                                 && recovery.paths().contains(url.encodedPath()+(url.encodedQuery()==null?"":"?"+url.encodedQuery()));
                         if(!same || (!read && !stop && !prepare && !metrics && !activationRead && !activationPatch && !recover && !runtimeRead)) throw new IOException("Execution API request scope rejected.");
-                        if(recover && recovery.body()!=null){var body=request.body();if(body==null || body.contentLength()<0 || body.contentLength()>8192)throw new IOException("Recovery delete rejected.");var buffer=new okio.Buffer();body.writeTo(buffer);if(buffer.size()>8192 || !recovery.body().equals(strict.readTree(buffer.readUtf8())))throw new IOException("Recovery delete differs from its intent.");}
+                        if(recover && recovery.body()!=null){var body=request.body();if(body==null || body.contentLength()<0 || body.contentLength()>8192)throw new IOException("Recovery delete rejected.");var buffer=new Buffer();body.writeTo(buffer);if(buffer.size()>8192 || !recovery.body().equals(strict.readTree(buffer.readUtf8())))throw new IOException("Recovery delete differs from its intent.");}
                         if(activationPatch) {
                             var body=request.body();if(body==null || body.contentLength()<0 || body.contentLength()>65536 || body.contentType()==null || !body.contentType().toString().startsWith("application/json-patch+json")) throw new IOException("Execution activation body rejected.");
-                            var buffer=new okio.Buffer();body.writeTo(buffer);if(buffer.size()>65536 || !activation.patch().equals(strict.readTree(buffer.readUtf8()))) throw new IOException("Execution activation differs from the saved intent.");
+                            var buffer=new Buffer();body.writeTo(buffer);if(buffer.size()>65536 || !activation.patch().equals(strict.readTree(buffer.readUtf8()))) throw new IOException("Execution activation differs from the saved intent.");
                         }
                         if(prepare) {
                             var body=request.body();if(body==null || body.contentLength()<0 || body.contentLength()>524288) throw new IOException("Execution preparation body rejected.");
-                            var buffer=new okio.Buffer();body.writeTo(buffer);
+                            var buffer=new Buffer();body.writeTo(buffer);
                             if(buffer.size()>524288 || !preparation.body().equals(strict.readTree(buffer.readUtf8()))) throw new IOException("Execution preparation body differs from the saved resource.");
                         }
                         if(stop){var body=request.body();if(body==null || body.contentLength()<0 || body.contentLength()>8192)throw new IOException("Execution stop body rejected.");
-                            var buffer=new okio.Buffer();body.writeTo(buffer);var value=json.readTree(buffer.readUtf8());
+                            var buffer=new Buffer();body.writeTo(buffer);var value=json.readTree(buffer.readUtf8());
                             if(!scope.jobUid().equals(value.path("preconditions").path("uid").asText()) || !"Foreground".equals(value.path("propagationPolicy").asText()) || value.has("gracePeriodSeconds"))throw new IOException("Execution stop identity rejected.");}
                         // Apply the scoped credential for both SDK calls and raw OkHttp requests.
                         return chain.proceed(request.newBuilder().header("Authorization",authorization).build());
                     }).build());
-            return new Session(KubernetesWorkerTransport.bound(client),material.revision());
+            ApiClient bounded = (logs != null && logs.completed())
+                    ? KubernetesWorkerTransport.bound(client, K6MeasurementWindow.MAX_LOG_BYTES + 4096L, Duration.ofSeconds(10))
+                    : KubernetesWorkerTransport.bound(client);
+            return new Session(bounded,material.revision());
         } catch(RuntimeException invalid){
             if(client!=null && client.getHttpClient()!=null){
                 client.getHttpClient().connectionPool().evictAll();
@@ -265,7 +272,7 @@ public class ExecutionClusterClients {
         if(config.getBytes(StandardCharsets.UTF_8).length>16384)throw invalid();
         try{var body=json.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(config);
             if(!body.isArray() || body.size()>16)throw invalid();Map<UUID,Grant> result=new HashMap<>();
-            for(var entry:body){if(!entry.isObject() || !entry.properties().stream().map(Map.Entry::getKey).collect(java.util.stream.Collectors.toSet()).equals(Set.of("targetId","connectionRevision","origin","addresses","namespace","operations")))throw invalid();
+            for(var entry:body){if(!entry.isObject() || !entry.properties().stream().map(Map.Entry::getKey).collect(Collectors.toSet()).equals(Set.of("targetId","connectionRevision","origin","addresses","namespace","operations")))throw invalid();
                 if(!entry.path("targetId").isTextual() || !entry.path("origin").isTextual() || !entry.path("namespace").isTextual() || !entry.path("connectionRevision").isIntegralNumber() || !entry.path("connectionRevision").canConvertToLong() || entry.path("connectionRevision").asLong()<1)throw invalid();
                 var endpoint=origin(entry.path("origin").asText());String namespace=entry.path("namespace").asText();if(!name(namespace) || Set.of("default","kube-system","kube-public","kube-node-lease").contains(namespace))throw invalid();
                 var ips=entry.path("addresses");if(!ips.isArray() || ips.isEmpty() || ips.size()>16)throw invalid();List<InetAddress> addresses=new ArrayList<>();

@@ -3,6 +3,8 @@ package dev.loadpilot.workloads;
 import dev.loadpilot.experiments.ExperimentDrafts;
 import dev.loadpilot.targets.TargetStore;
 import dev.loadpilot.workloads.WorkloadModels.*;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -495,7 +497,7 @@ public class WorkloadControlService {
         return msg.length() > 160 ? msg.substring(0, 160) : msg;
     }
 
-    private static LeaseView mapLease(java.sql.ResultSet row) throws java.sql.SQLException {
+    private static LeaseView mapLease(ResultSet row) throws SQLException {
         return new LeaseView(
                 row.getObject("target_id", UUID.class),
                 row.getString("namespace"),
@@ -512,7 +514,7 @@ public class WorkloadControlService {
         );
     }
 
-    private static SessionView mapSession(java.sql.ResultSet row) throws java.sql.SQLException {
+    private static SessionView mapSession(ResultSet row) throws SQLException {
         ControlledFields applied = row.getObject("applied_replicas") == null ? null : new ControlledFields(
                 row.getInt("applied_replicas"), row.getInt("applied_cpu_request_m"), row.getInt("applied_cpu_limit_m"));
         return new SessionView(

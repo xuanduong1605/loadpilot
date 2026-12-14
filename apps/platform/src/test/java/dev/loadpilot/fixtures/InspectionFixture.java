@@ -3,6 +3,7 @@ package dev.loadpilot.fixtures;
 import com.sun.net.httpserver.*;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -52,7 +53,7 @@ public final class InspectionFixture implements AutoCloseable {
         if (path.equals("/-/ready")) { send(request,200,"ready"); return; }
         if (path.equals("/api/v1/query")) {
             String rawQuery = request.getRequestURI().getRawQuery();
-            String decoded = rawQuery == null ? "" : java.net.URLDecoder.decode(rawQuery, StandardCharsets.UTF_8);
+            String decoded = rawQuery == null ? "" : URLDecoder.decode(rawQuery, StandardCharsets.UTF_8);
             long epochSeconds = mode.equals("prom-stale") ? Instant.now().minusSeconds(300).getEpochSecond() : Instant.now().getEpochSecond();
             if (mode.equals("prom-telemetry")) {
                 if (decoded.contains("container_fs_usage_bytes")) {

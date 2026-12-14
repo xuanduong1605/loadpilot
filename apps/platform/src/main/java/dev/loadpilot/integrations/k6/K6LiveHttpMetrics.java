@@ -2,6 +2,7 @@ package dev.loadpilot.integrations.k6;
 
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
+import dev.loadpilot.experiments.RunDispatch;
 import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
@@ -12,7 +13,7 @@ public final class K6LiveHttpMetrics {
     public record Snapshot(String state,String message,Double requestsPerSecond,Double p95LatencyMs,Double errorRatio,
                            Long requestCount,Long errorCount,Instant windowFrom,Instant windowUntil,Instant collectedAt,
                            String podUid,String source,String algorithm,String coverage,Identity identity) {
-        public Snapshot correlated(dev.loadpilot.experiments.RunDispatch.Ticket ticket,String jobUid) {
+        public Snapshot correlated(RunDispatch.Ticket ticket,String jobUid) {
             return new Snapshot(state,message,requestsPerSecond,p95LatencyMs,errorRatio,requestCount,errorCount,windowFrom,windowUntil,collectedAt,podUid,source,algorithm,coverage,new Identity(ticket.runId(),ticket.attemptId(),ticket.shardId(),jobUid));
         }
     }

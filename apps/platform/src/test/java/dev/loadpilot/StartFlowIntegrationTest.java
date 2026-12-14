@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.experiments.*;
 import dev.loadpilot.integrations.*;
 import dev.loadpilot.integrations.k6.*;
+import io.kubernetes.client.openapi.models.*;
+import java.math.BigDecimal;
+import java.net.InetAddress;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -18,6 +21,8 @@ import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import static org.assertj.core.api.Assertions.*;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.mockito.Mockito.*;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -29,7 +34,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc @WithMockUser(username="admin",roles="OPERATOR")
 class StartFlowIntegrationTest {
  @TestConfiguration(proxyBeanMethods=false) static class Destinations {
-  @Bean @Primary ExecutionDestinationPolicy fixtureDestinations(){return new ExecutionDestinationPolicy(Map.of("https://fixture.invalid",List.of("192.0.2.10")),h->List.of(java.net.InetAddress.getByName("192.0.2.10")),Duration.ofSeconds(2));}
+  @Bean @Primary ExecutionDestinationPolicy fixtureDestinations(){return new ExecutionDestinationPolicy(Map.of("https://fixture.invalid",List.of("192.0.2.10")),h->List.of(InetAddress.getByName("192.0.2.10")),Duration.ofSeconds(2));}
  }
  @Autowired ApplicationContext context;@Autowired MockMvc mvc;@Autowired JdbcTemplate db;@Autowired ObjectMapper json;
  @Autowired RunIntents runs;@Autowired RunStartProcessor processor;@Autowired StartWorkflows queue;@Autowired RunMonitor monitor;@Autowired RunMonitorStore monitorQueue;@Autowired ExperimentSnapshots.Store snapshots;
@@ -74,7 +79,7 @@ class StartFlowIntegrationTest {
   when(clients.openWorkerLogs(any(),any(),any())).thenAnswer(c->real.openWorkerLogs(c.getArgument(0),c.getArgument(1),c.getArgument(2)));
   when(clients.openCompletedWorkerLogs(any(),any(),any())).thenAnswer(c->real.openCompletedWorkerLogs(c.getArgument(0),c.getArgument(1),c.getArgument(2)));
   when(clients.openRecovery(any(),any(),any(),any(),any())).thenAnswer(c->real.openRecovery(c.getArgument(0),c.getArgument(1),c.getArgument(2),c.getArgument(3),c.getArgument(4)));
-  when(inspector.resources(target)).thenAnswer(c->{var now=Instant.now();var ready=new Inspection.Check("READY","fixture",now,"Kubernetes PodMetrics",200);return new Inspection(target,1,1,now,null,ready,ready,null,null,List.of(new Inspection.Pod("target-api","Running",true,0,null,null,null,null,new Inspection.Usage("READY",now,"30s",java.math.BigDecimal.valueOf(50),java.math.BigDecimal.valueOf(67108864)))));});
+  when(inspector.resources(target)).thenAnswer(c->{var now=Instant.now();var ready=new Inspection.Check("READY","fixture",now,"Kubernetes PodMetrics",200);return new Inspection(target,1,1,now,null,ready,ready,null,null,List.of(new Inspection.Pod("target-api","Running",true,0,null,null,null,null,new Inspection.Usage("READY",now,"30s",BigDecimal.valueOf(50),BigDecimal.valueOf(67108864)))));});
   return request;
  }
  UUID start(RunIntents.Start request) throws Exception {
@@ -269,7 +274,7 @@ class StartFlowIntegrationTest {
  }
  @Test void terminalJobWithoutAnyWorkerPodCanBeCleanedUpWithoutInventingResults() throws Exception {
   UUID id=start(input());processor.process(id);
-  server.job.status(new io.kubernetes.client.openapi.models.V1JobStatus().conditions(List.of(new io.kubernetes.client.openapi.models.V1JobCondition().type("Failed").status("True"))));
+  server.job.status(new V1JobStatus().conditions(List.of(new V1JobCondition().type("Failed").status("True"))));
   server.podMissing=true;
   monitorQueue.wake(id);assertThat(monitor.process(id)).isTrue();
   assertThat(runs.get(id).status()).isEqualTo(RunLifecycle.Status.FAILED);
@@ -308,11 +313,11 @@ class StartFlowIntegrationTest {
  }
  private void finishWorker(int exitCode,String message) {
   var job=server.job;
-  job.status(new io.kubernetes.client.openapi.models.V1JobStatus().conditions(List.of(new io.kubernetes.client.openapi.models.V1JobCondition().type(exitCode==0?"Complete":"Failed").status("True"))));
+  job.status(new V1JobStatus().conditions(List.of(new V1JobCondition().type(exitCode==0?"Complete":"Failed").status("True"))));
   var pod=server.selectedPod();pod.spec(job.getSpec().getTemplate().getSpec());
   var now=OffsetDateTime.now(ZoneOffset.UTC);
-  var ended=new io.kubernetes.client.openapi.models.V1ContainerStateTerminated().exitCode(exitCode).startedAt(now.minusSeconds(2)).finishedAt(now).message(message);
-  pod.status(new io.kubernetes.client.openapi.models.V1PodStatus().phase(exitCode==0?"Succeeded":"Failed").containerStatuses(List.of(new io.kubernetes.client.openapi.models.V1ContainerStatus().name("k6").image(job.getSpec().getTemplate().getSpec().getContainers().getFirst().getImage()).imageID("sha256:"+"a".repeat(64)).ready(false).restartCount(0).state(new io.kubernetes.client.openapi.models.V1ContainerState().terminated(ended)))));
+  var ended=new V1ContainerStateTerminated().exitCode(exitCode).startedAt(now.minusSeconds(2)).finishedAt(now).message(message);
+  pod.status(new V1PodStatus().phase(exitCode==0?"Succeeded":"Failed").containerStatuses(List.of(new V1ContainerStatus().name("k6").image(job.getSpec().getTemplate().getSpec().getContainers().getFirst().getImage()).imageID("sha256:"+"a".repeat(64)).ready(false).restartCount(0).state(new V1ContainerState().terminated(ended)))));
   server.overridePod=pod;
  }
  private void assertCleanup(UUID id) {
@@ -323,7 +328,7 @@ class StartFlowIntegrationTest {
  @Test void rejectedAdmissionReleasesOnlyAnEffectFreeRunAndDoesNotExposePrivateErrors() throws Exception {
   UUID id=start(input());doThrow(new IllegalStateException("private upstream URL token")).when(admission).verify(any());processor.process(id);
   assertThat(runs.get(id).status()).isEqualTo(RunLifecycle.Status.FAILED);assertThat(queue.read(id).state()).isEqualTo("FAILED");assertThat(server.requests).isEmpty();
-  mvc.perform(get("/api/experiments/runs/"+id+"/start-workflow")).andExpect(status().isOk()).andExpect(jsonPath("$.reason").value("START_REJECTED")).andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("private upstream"))));
+  mvc.perform(get("/api/experiments/runs/"+id+"/start-workflow")).andExpect(status().isOk()).andExpect(jsonPath("$.reason").value("START_REJECTED")).andExpect(content().string(not(containsString("private upstream"))));
  }
  @Test void uncertainCreateRemainsProtectedAndIsNotRetriedAfterRestart() throws Exception {
   UUID id=start(input());server.createStatus=500;

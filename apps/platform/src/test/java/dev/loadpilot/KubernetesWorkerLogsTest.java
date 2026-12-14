@@ -12,6 +12,7 @@ import java.io.ByteArrayInputStream;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.time.*;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.*;
 import okhttp3.tls.*;
@@ -20,7 +21,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class KubernetesWorkerLogsTest {
-    final ObjectMapper json=new ObjectMapper();final Instant now=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+    final ObjectMapper json=new ObjectMapper();final Instant now=Instant.now().truncatedTo(ChronoUnit.MICROS);
     final UUID attempt=UUID.randomUUID();
     final RunDispatch.Ticket ticket=new RunDispatch.Ticket(UUID.randomUUID(),UUID.randomUUID(),2,attempt,UUID.randomUUID(),UUID.randomUUID(),"lp-"+attempt,25,OffsetDateTime.now().plusMinutes(1));
     V1Job expected() {return new V1Job().metadata(new V1ObjectMeta().name(ticket.workerName()).namespace("runners").uid("job-uid").resourceVersion("1")

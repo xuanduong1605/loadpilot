@@ -3,6 +3,7 @@ package dev.loadpilot;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.loadpilot.integrations.k6.*;
+import io.kubernetes.client.openapi.models.V1Job;
 import java.nio.file.*;
 import java.util.*;
 import org.junit.jupiter.api.Test;
@@ -17,7 +18,7 @@ class K6TerminalSummaryTest {
                 .put("snapshotSha256",fixture.snapshot().sha256()).put("scriptSha256",fixture.snapshot().inputs().scenario().script().sha256()).put("durationMs",20000).put("httpRequests",100).put("k6HttpFailureRate",.02).put("iterations",100).put("droppedIterations",2);
         root.putObject("httpDurationMs").put("min",10).put("max",500).put("avg",100).put("med",90).put("p90",200).put("p95",300).put("p99",450);return root;
     }
-    io.kubernetes.client.openapi.models.V1Job job(K6JobPlanTest.Fixture f) {var factory=new K6JobPlanTest();return factory.planner.construct(f.snapshot(),f.ticket(),factory.policy,factory.destination,factory.now).job();}
+    V1Job job(K6JobPlanTest.Fixture f) {var factory=new K6JobPlanTest();return factory.planner.construct(f.snapshot(),f.ticket(),factory.policy,factory.destination,factory.now).job();}
     @Test void retainsNativeWholeRunValuesAndIdentityWithoutInventingSloSemantics() throws Exception {
         var f=fixture();var result=parser.parse(message(f).toString(),f.ticket(),job(f));
         assertThat(result.runId()).isEqualTo(f.ticket().runId());assertThat(result.httpRequests()).isEqualTo(100);assertThat(result.durationMs()).isEqualTo(20000);

@@ -3,17 +3,26 @@ package dev.loadpilot;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.*;
+import dev.loadpilot.integrations.ConnectionStore;
 import dev.loadpilot.integrations.k6.*;
 import io.kubernetes.client.openapi.*;
+import io.kubernetes.client.openapi.apis.BatchV1Api;
+import io.kubernetes.client.openapi.apis.CoreV1Api;
 import io.kubernetes.client.openapi.models.*;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
+import okhttp3.MediaType;
+import okhttp3.Request;
+import okhttp3.RequestBody;
 import okhttp3.tls.*;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class KubernetesWorkerActivatorTest {
     final ObjectMapper json=new ObjectMapper();
@@ -66,8 +75,8 @@ class KubernetesWorkerActivatorTest {
                     else if(resource.equals("job") && options.getPreconditions().getResourceVersion()!=null && cleanupDeleteError!=0) {status=cleanupDeleteError;response="{}";}
                     else {removed.add(resource);if(resource.equals("job"))deleted=true;response="{\"apiVersion\":\"v1\",\"kind\":\"Status\",\"status\":\"Success\",\"code\":200}";}
                 } else if(path.endsWith("/log")) {
-                    var samples=new K6LiveHttpMetricsTest();var at=java.time.Instant.now();
-                    try{response=metricLogOverride!=null?metricLogOverride:(samples.request(at.minusSeconds(6),100,"200","0")+samples.request(at.minusSeconds(5),300,"500","0")).replace(samples.now.minusSeconds(1).toString(),at.minusSeconds(1).toString());}catch(Exception invalid){throw new java.io.IOException("Fixture sample encoding failed");}
+                    var samples=new K6LiveHttpMetricsTest();var at=Instant.now();
+                    try{response=metricLogOverride!=null?metricLogOverride:(samples.request(at.minusSeconds(6),100,"200","0")+samples.request(at.minusSeconds(5),300,"500","0")).replace(samples.now.minusSeconds(1).toString(),at.minusSeconds(1).toString());}catch(Exception invalid){throw new IOException("Fixture sample encoding failed");}
                 } else if(path.contains("/pods/")) response=JSON.serialize(selectedPod());
                 else if(path.endsWith("/pods")) {
                     boolean absent=podMissing || (deleted && !podLingersAfterDelete) || Boolean.TRUE.equals(job.getSpec().getSuspend());
@@ -80,7 +89,7 @@ class KubernetesWorkerActivatorTest {
                 var bytes=response.getBytes(StandardCharsets.UTF_8);exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(status,bytes.length);exchange.getResponseBody().write(bytes);exchange.close();
             });server.start();
         }
-        private ObjectNode apiJob() throws java.io.IOException {
+        private ObjectNode apiJob() throws IOException {
             var body=(ObjectNode)json.readTree(JSON.serialize(job));
             if(legacyTemplateTimestamp)((ObjectNode)body.at("/spec/template/metadata")).putNull("creationTimestamp");
             if(unknownJobField)((ObjectNode)body.at("/spec/template/spec")).put("foreignUnsafeField",true);
@@ -159,23 +168,23 @@ class KubernetesWorkerActivatorTest {
     }
     @Test void activationScopesDenyGenericAccessOtherResourcesAndChangedPatchBeforeTransmission() throws Exception {
         try(var server=new Fixture()) {
-            var id=UUID.randomUUID();var store=org.mockito.Mockito.mock(dev.loadpilot.integrations.ConnectionStore.class);
-            org.mockito.Mockito.when(store.view(id)).thenReturn(new dev.loadpilot.integrations.ConnectionStore.View(1,server.origin(),server.ca,true,"","",false,null));
-            org.mockito.Mockito.when(store.kubernetesMaterial(id)).thenReturn(new dev.loadpilot.integrations.ConnectionStore.KubernetesMaterial(1,server.origin(),server.ca,"fixture-token"));
+            var id=UUID.randomUUID();var store=mock(ConnectionStore.class);
+            when(store.view(id)).thenReturn(new ConnectionStore.View(1,server.origin(),server.ca,true,"","",false,null));
+            when(store.kubernetesMaterial(id)).thenReturn(new ConnectionStore.KubernetesMaterial(1,server.origin(),server.ca,"fixture-token"));
             String ns=server.job.getMetadata().getNamespace(),name=server.job.getMetadata().getName();String config=json.writeValueAsString(List.of(Map.of("targetId",id.toString(),"connectionRevision",1,"origin",server.origin(),"addresses",List.of("127.0.0.1"),"namespace",ns,"operations",List.of("ACTIVATE"))));
             var provider=new ExecutionClusterClients(config,json,store);var binding=provider.binding(id,ns);var scope=new ExecutionClusterClients.Scope(id,1,ns,name,"job-uid",ExecutionClusterClients.Access.ACTIVATE);
-            assertThatThrownBy(()->provider.open(scope)).isInstanceOf(ExecutionClusterClients.Problem.class);org.mockito.Mockito.verify(store,org.mockito.Mockito.never()).kubernetesMaterial(id);
+            assertThatThrownBy(()->provider.open(scope)).isInstanceOf(ExecutionClusterClients.Problem.class);verify(store,never()).kubernetesMaterial(id);
             KubernetesWorkerActivator.Prepared command;
             try(var session=provider.openActivationRead(scope,binding);var activator=new KubernetesWorkerActivator(session.client(),json)) {
-                assertThatThrownBy(()->new io.kubernetes.client.openapi.apis.CoreV1Api(session.client()).readNamespacedConfigMap("other",ns).execute()).isInstanceOf(ApiException.class);assertThat(server.requests).isEmpty();
+                assertThatThrownBy(()->new CoreV1Api(session.client()).readNamespacedConfigMap("other",ns).execute()).isInstanceOf(ApiException.class);assertThat(server.requests).isEmpty();
                 command=activator.prepare(server.plan,uids);
                 assertThatThrownBy(()->activator.activate(command,UUID.randomUUID())).isInstanceOf(KubernetesWorkerActivator.Problem.class);assertThat(server.requests).hasSize(3);
             }
             try(var session=provider.openActivationPatch(scope,binding,command);var activator=new KubernetesWorkerActivator(session.client(),json)) {
-                assertThatThrownBy(()->new io.kubernetes.client.openapi.apis.BatchV1Api(session.client()).readNamespacedJob(name,ns).execute()).isInstanceOf(ApiException.class);
+                assertThatThrownBy(()->new BatchV1Api(session.client()).readNamespacedJob(name,ns).execute()).isInstanceOf(ApiException.class);
                 var body=command.patchJson().replace("/spec/suspend","/spec/parallelism");
-                var attack=new okhttp3.Request.Builder().url(server.origin()+"/apis/batch/v1/namespaces/"+ns+"/jobs/"+name).patch(okhttp3.RequestBody.create(body,okhttp3.MediaType.get("application/json-patch+json"))).build();
-                assertThatThrownBy(()->session.client().getHttpClient().newCall(attack).execute()).isInstanceOf(java.io.IOException.class);assertThat(server.requests).hasSize(3);
+                var attack=new Request.Builder().url(server.origin()+"/apis/batch/v1/namespaces/"+ns+"/jobs/"+name).patch(RequestBody.create(body,MediaType.get("application/json-patch+json"))).build();
+                assertThatThrownBy(()->session.client().getHttpClient().newCall(attack).execute()).isInstanceOf(IOException.class);assertThat(server.requests).hasSize(3);
                 assertThat(activator.activate(command,UUID.randomUUID()).jobUid()).isEqualTo("job-uid");assertThat(server.requests).hasSize(4);assertThat(server.authorization).containsExactly("Bearer fixture-token","Bearer fixture-token","Bearer fixture-token","Bearer fixture-token");
             }
         }

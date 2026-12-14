@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.constraints.*;
 import jakarta.validation.Valid;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 
 public record SloPolicy(@NotNull Percentile latencyPercentile,
@@ -36,7 +37,7 @@ public record SloPolicy(@NotNull Percentile latencyPercentile,
         if (any && !complete) errors.add("Choose a throughput definition, positive threshold and >= operator together, or leave throughput unconfigured.");
         if (minimumThroughputRps != null && !Double.isFinite(minimumThroughputRps)) errors.add("The throughput threshold must be finite.");
         if (resourceConditions != null) {
-            var metrics = new java.util.HashSet<ResourceMetric>();
+            var metrics = new HashSet<ResourceMetric>();
             for (var condition : resourceConditions) {
                 if (condition == null) continue; // Bean validation reports null entries.
                 if (!metrics.add(condition.metric())) errors.add("Configure each resource metric at most once.");

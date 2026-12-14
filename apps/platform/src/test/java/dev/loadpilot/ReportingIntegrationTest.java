@@ -15,6 +15,7 @@ import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 import static org.assertj.core.api.Assertions.*;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -58,11 +59,11 @@ class ReportingIntegrationTest {
         mvc.perform(get("/api/reports/" + reportId + "/export?format=html"))
                 .andExpect(status().isOk())
                 .andExpect(header().string("X-Content-Type-Options", "nosniff"))
-                .andExpect(content().string(org.hamcrest.Matchers.containsString("Loadpilot Immutable Experiment Report")));
+                .andExpect(content().string(containsString("Loadpilot Immutable Experiment Report")));
 
         mvc.perform(get("/api/reports/" + reportId + "/export?format=csv"))
                 .andExpect(status().isOk())
-                .andExpect(content().string(org.hamcrest.Matchers.containsString("section,field,value,unit,status,detail")));
+                .andExpect(content().string(containsString("section,field,value,unit,status,detail")));
 
         mvc.perform(get("/api/reports/" + reportId + "/export?format=json"))
                 .andExpect(status().isOk())

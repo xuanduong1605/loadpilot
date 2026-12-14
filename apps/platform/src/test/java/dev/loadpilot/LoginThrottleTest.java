@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.access.AccessResponses;
 import dev.loadpilot.access.AccessAudit;
 import dev.loadpilot.access.LoginThrottle;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -15,7 +16,7 @@ class LoginThrottleTest {
     @Test void capsAttemptsRegardlessOfUntrustedForwardedAddress() throws Exception {
         var audit = mock(AccessAudit.class);
         when(audit.record(any(), isNull(), eq("LOGIN"), eq("THROTTLED"))).thenReturn(true);
-        var now = new java.util.concurrent.atomic.AtomicLong();
+        var now = new AtomicLong();
         var limiter = new LoginThrottle(new AccessResponses(new ObjectMapper()), audit, now::get);
         for (int attempt = 0; attempt < 12; attempt++) {
             var request = new MockHttpServletRequest("POST", "/api/access/login");

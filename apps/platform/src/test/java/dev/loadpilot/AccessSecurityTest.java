@@ -1,19 +1,32 @@
 package dev.loadpilot;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.access.AccessApi;
 import dev.loadpilot.access.AccessAudit;
 import dev.loadpilot.access.AccessResponses;
-import org.junit.jupiter.api.Test;
+import dev.loadpilot.shared.HttpRequestLog;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
+import org.springframework.security.authentication.AuthenticationServiceException;
+import org.springframework.security.core.userdetails.User;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.provisioning.JdbcUserDetailsManager;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.*;
@@ -26,13 +39,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class AccessSecurityTest {
     @Autowired MockMvc mvc;
     @MockitoBean JdbcTemplate database;
-    @MockitoBean org.springframework.security.provisioning.JdbcUserDetailsManager users;
+    @MockitoBean JdbcUserDetailsManager users;
 
     @BeforeEach void configuredAccount() {
-        String password = new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder().encode("integration-test-password-123");
+        String password = new BCryptPasswordEncoder().encode("integration-test-password-123");
         when(users.loadUserByUsername(anyString())).thenAnswer(call -> {
-            if (!"admin".equals(call.getArgument(0))) throw new org.springframework.security.core.userdetails.UsernameNotFoundException("Unknown account");
-            return org.springframework.security.core.userdetails.User.withUsername("admin").password(password).roles("OPERATOR").build();
+            if (!"admin".equals(call.getArgument(0))) throw new UsernameNotFoundException("Unknown account");
+            return User.withUsername("admin").password(password).roles("OPERATOR").build();
         });
     }
 
@@ -49,15 +62,15 @@ class AccessSecurityTest {
     }
 
     @Test void wrongLoginIsGenericAndAuditsNoSubmittedUsername() throws Exception {
-        var log=(ch.qos.logback.classic.Logger)org.slf4j.LoggerFactory.getLogger(dev.loadpilot.shared.HttpRequestLog.class);
-        var events=new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        var log=(Logger)LoggerFactory.getLogger(HttpRequestLog.class);
+        var events=new ListAppender<ILoggingEvent>();
         events.start();
         log.addAppender(events);
         try {
             String id=mvc.perform(post("/api/access/login").with(csrf())
                             .param("username", "untrusted-input").param("password", "untrusted-password"))
                     .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("INVALID_CREDENTIALS"))
-                    .andReturn().getResponse().getHeader(dev.loadpilot.shared.HttpRequestLog.HEADER);
+                    .andReturn().getResponse().getHeader(HttpRequestLog.HEADER);
             assertThat(id).matches("[0-9a-f-]{36}");
             assertThat(events.list).singleElement().satisfies(event -> assertThat(event.getFormattedMessage())
                     .contains("request_id="+id,"route=/api/access/login","status=401","code=INVALID_CREDENTIALS")
@@ -72,7 +85,7 @@ class AccessSecurityTest {
     @Test void realCsrfLoginRotatesSessionAndLogoutRevokesAccess() throws Exception {
         var bootstrap = mvc.perform(get("/api/access/csrf")).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store")).andReturn();
-        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var json = new ObjectMapper();
         var token = json.readTree(bootstrap.getResponse().getContentAsString()).get("token").asText();
         var session = (MockHttpSession) bootstrap.getRequest().getSession(false);
         String oldId = session.getId();
@@ -98,7 +111,7 @@ class AccessSecurityTest {
         mvc.perform(post("/api/access/login").session(session).with(csrf())
                         .param("username", "admin").param("password", "integration-test-password-123"))
                 .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("ACCESS_UNAVAILABLE"))
-                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("private-detail"))));
+                .andExpect(content().string(not(containsString("private-detail"))));
         assertThat(session.isInvalid()).isTrue();
     }
 
@@ -114,16 +127,16 @@ class AccessSecurityTest {
     }
 
     @Test void accountDatabaseOutageFailsClosedWithoutLeakingDetails() throws Exception {
-        when(users.loadUserByUsername("admin")).thenThrow(new org.springframework.security.authentication.AuthenticationServiceException("Account storage is unavailable."));
+        when(users.loadUserByUsername("admin")).thenThrow(new AuthenticationServiceException("Account storage is unavailable."));
         mvc.perform(post("/api/access/login").with(csrf()).param("username", "admin").param("password", "integration-test-password-123"))
                 .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("ACCESS_UNAVAILABLE"))
-                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("private-database-detail"))));
+                .andExpect(content().string(not(containsString("private-database-detail"))));
         mvc.perform(get("/api/status").with(user("admin").roles("OPERATOR")))
                 .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("ACCESS_UNAVAILABLE"));
     }
 
     @Test void accountLookupOutageDoesNotPreventLogoutRevokingTheSession() throws Exception {
-        when(users.loadUserByUsername("admin")).thenThrow(new org.springframework.security.authentication.AuthenticationServiceException("Account storage is unavailable."));
+        when(users.loadUserByUsername("admin")).thenThrow(new AuthenticationServiceException("Account storage is unavailable."));
         var session = new MockHttpSession();
         mvc.perform(post("/api/access/logout").session(session).with(user("admin").roles("OPERATOR")).with(csrf()))
                 .andExpect(status().isNoContent()).andExpect(cookie().maxAge("LOADPILOT_SESSION", 0));

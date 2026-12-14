@@ -6,7 +6,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.*;
 import dev.loadpilot.integrations.ConnectionStore;
 import dev.loadpilot.integrations.k6.*;
+import java.io.IOException;
 import java.net.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.*;
 import java.time.*;
@@ -68,7 +70,7 @@ class SignedRuntimeAdmissionTest {
                 case "clock"->node.put("workerEpochMillis",now.plusSeconds(4).toEpochMilli());case "timeout"->node.put("timeoutElapsedMs",1);
                 case "egress"->node.put("blockedResponses",1);case "deadline"->node.put("deadlineFinishedAt",now.plusSeconds(1).toString());
                 case "guard"->node.put("rejectedIterations",1);case "image"->node.put("imageId","foreign.invalid/image@sha256:"+"c".repeat(64));
-                case "duplicate"->((com.fasterxml.jackson.databind.node.ArrayNode)body.path("nodes")).add(node.deepCopy());case "extra"->body.put("private-field","private-value");
+                case "duplicate"->((ArrayNode)body.path("nodes")).add(node.deepCopy());case "extra"->body.put("private-field","private-value");
                 case "coercion"->node.put("blockedRequests","3");case "fraction"->node.put("blockedResponses",0.1);case "null"->node.putNull("blockedResponses");
             }
             save(plan,body,key);assertThatThrownBy(()->evidence().load(plan,now)).as(mutation).isInstanceOf(IllegalStateException.class).hasMessageNotContaining("private-value");
@@ -125,12 +127,12 @@ class SignedRuntimeAdmissionTest {
         for(String mutation:List.of("new-node","page","unready","cni-image","cni-down","policy","own-policy")){
             var current=reads(plan);var p=KubernetesRuntimeState.paths(json.readTree(plan.canonicalJson()),"network-system","cni-agent");
             switch(mutation){
-                case "new-node"->((com.fasterxml.jackson.databind.node.ArrayNode)current.get(p.get(0)).path("items")).add(current.get(p.get(0)).path("items").get(0).deepCopy());
+                case "new-node"->((ArrayNode)current.get(p.get(0)).path("items")).add(current.get(p.get(0)).path("items").get(0).deepCopy());
                 case "page"->((ObjectNode)current.get(p.get(0)).path("metadata")).put("continue","more");
                 case "unready"->((ObjectNode)current.get(p.get(0)).path("items").get(0).path("status").path("conditions").get(0)).put("status","False");
                 case "cni-image"->((ObjectNode)current.get(p.get(6)).path("items").get(0).path("status").path("containerStatuses").get(0)).put("imageID","changed");
                 case "cni-down"->((ObjectNode)current.get(p.get(5)).path("status")).put("numberUnavailable",1);
-                case "policy"->((com.fasterxml.jackson.databind.node.ArrayNode)current.get(p.get(4)).path("items")).add(json.readTree("{\"metadata\":{\"name\":\"allow-all\"},\"spec\":{\"egress\":[{}]}}"));
+                case "policy"->((ArrayNode)current.get(p.get(4)).path("items")).add(json.readTree("{\"metadata\":{\"name\":\"allow-all\"},\"spec\":{\"egress\":[{}]}}"));
                 case "own-policy"->{
                     var policy=json.readTree(plan.canonicalJson()).path("network");
                     ((ObjectNode)policy.at("/spec/podSelector")).putArray("matchExpressions");
@@ -164,7 +166,7 @@ class SignedRuntimeAdmissionTest {
                 int code=status==200 && !reads.containsKey(path) && !raw.containsKey(path)?missingStatus:status;
                 if(!List.of("Bearer fixture-token").equals(exchange.getRequestHeaders().get("Authorization")))code=403;
                 if(code==302)exchange.getResponseHeaders().set("Location",origin()+"/trap");
-                byte[] bytes=(code==200?raw.getOrDefault(path,Objects.toString(reads.get(path),"{}")):"{\"message\":\"private-value\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                byte[] bytes=(code==200?raw.getOrDefault(path,Objects.toString(reads.get(path),"{}")):"{\"message\":\"private-value\"}").getBytes(StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(code,bytes.length);
                 exchange.getResponseBody().write(bytes);
                 exchange.close();
@@ -191,8 +193,8 @@ class SignedRuntimeAdmissionTest {
             var foreign=(ObjectNode)json.readTree(b.plan().canonicalJson());((ObjectNode)foreign.path("policy")).put("namespace","foreign");
             assertThatThrownBy(()->b.clients().openRuntimeRead(b.scope(),b.binding(),prepared(foreign),"network-system","cni-agent","/api/v1/namespaces/foreign")).isInstanceOf(ExecutionClusterClients.Problem.class);
             try(var session=b.clients().openRuntimeRead(b.scope(),b.binding(),b.plan(),"network-system","cni-agent","/api/v1/nodes?limit=33")){
-                for(String url:List.of("/api/v1/nodes?limit=99","/api/v1/nodes?limit=33&continue=extra","/api/v1/secrets"))assertThatThrownBy(()->session.client().getHttpClient().newCall(new Request.Builder().url(server.origin()+url).build()).execute()).isInstanceOf(java.io.IOException.class);
-                assertThatThrownBy(()->session.client().getHttpClient().newCall(new Request.Builder().url(server.origin()+"/api/v1/nodes?limit=33").delete().build()).execute()).isInstanceOf(java.io.IOException.class);
+                for(String url:List.of("/api/v1/nodes?limit=99","/api/v1/nodes?limit=33&continue=extra","/api/v1/secrets"))assertThatThrownBy(()->session.client().getHttpClient().newCall(new Request.Builder().url(server.origin()+url).build()).execute()).isInstanceOf(IOException.class);
+                assertThatThrownBy(()->session.client().getHttpClient().newCall(new Request.Builder().url(server.origin()+"/api/v1/nodes?limit=33").delete().build()).execute()).isInstanceOf(IOException.class);
             }
             assertThat(server.requests).hasSize(14);
             for(int status:List.of(302,403,500)){server.status=status;assertThatThrownBy(()->admission.recheck(b.plan(),grant)).isInstanceOf(IllegalStateException.class).hasMessageNotContaining("private-value");}

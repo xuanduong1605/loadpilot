@@ -16,6 +16,7 @@ import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 import static org.assertj.core.api.Assertions.*;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -81,7 +82,7 @@ class MeasurementIntegrationTest {
                 .andExpect(jsonPath("$.outcome").value("PASS"))
                 .andExpect(jsonPath("$.executionStatus").value("COMPLETED"))
                 .andExpect(jsonPath("$.evaluation.validity.valid").value(true))
-                .andExpect(jsonPath("$.grafanaUrl").value(org.hamcrest.Matchers.containsString("https://grafana.lab.local/d/loadpilot-service?var-namespace=")));
+                .andExpect(jsonPath("$.grafanaUrl").value(containsString("https://grafana.lab.local/d/loadpilot-service?var-namespace=")));
 
         // Tampering with stored JSON fails integrity check (503)
         db.update("UPDATE experiment_measurement_verdict SET verdict_json = verdict_json || ' ' WHERE run_id = ?", run.id());

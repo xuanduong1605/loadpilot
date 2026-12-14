@@ -86,6 +86,7 @@ public final class K6MeasurementWindow {
     }
 
     private record HttpSample(Instant time, int status, int errorCode, String metric, double value) {}
+    private record DroppedPoint(Instant time, long count) {}
     private record Key(Instant time, int status, int errorCode) {}
     private static final class PairCounts { int reqs; int durs; }
 
@@ -117,7 +118,7 @@ public final class K6MeasurementWindow {
 
         List<HttpSample> httpSamples = new ArrayList<>();
         List<Instant> iterationTimes = new ArrayList<>();
-        List<Instant> droppedTimes = new ArrayList<>();
+        List<DroppedPoint> droppedPoints = new ArrayList<>();
         List<Map.Entry<Instant, Boolean>> checkPoints = new ArrayList<>();
         Instant earliestTrialPoint = null;
         Instant latestTrialPoint = null;
@@ -172,7 +173,7 @@ public final class K6MeasurementWindow {
                     iterationTimes.add(time);
                 } else if ("dropped_iterations".equals(metric)) {
                     long count = data.path("value").asLong(1L);
-                    for (long c = 0; c < Math.min(count, 1000L); c++) droppedTimes.add(time);
+                    if (count > 0) droppedPoints.add(new DroppedPoint(time, count));
                 } else if ("checks".equals(metric)) {
                     double val = data.path("value").asDouble(-1.0);
                     if (val == 1.0 || val == 0.0) checkPoints.add(Map.entry(time, val == 1.0));
@@ -245,7 +246,8 @@ public final class K6MeasurementWindow {
         }
 
         long iterations = iterationTimes.stream().filter(t -> !t.isBefore(windowStart) && t.isBefore(windowEnd)).count();
-        long dropped = droppedTimes.stream().filter(t -> !t.isBefore(windowStart) && t.isBefore(windowEnd)).count();
+        long dropped = droppedPoints.stream().filter(d -> !d.time().isBefore(windowStart) && d.time().isBefore(windowEnd))
+                .mapToLong(DroppedPoint::count).sum();
         long checksPassed = checkPoints.stream().filter(e -> !e.getKey().isBefore(windowStart) && e.getKey().isBefore(windowEnd) && e.getValue()).count();
         long checksFailed = checkPoints.stream().filter(e -> !e.getKey().isBefore(windowStart) && e.getKey().isBefore(windowEnd) && !e.getValue()).count();
 

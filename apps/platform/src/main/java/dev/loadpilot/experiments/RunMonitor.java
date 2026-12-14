@@ -1,6 +1,7 @@
 package dev.loadpilot.experiments;
 
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
 import static dev.loadpilot.experiments.RunMonitorStore.Outcome.*;
@@ -16,7 +17,7 @@ public class RunMonitor {
     public RunMonitor(RunMonitorStore queue,RunIntents runs,WorkerControlService workers,WorkerResultService results) {
         this(queue,runs,workers,results,null);
     }
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public RunMonitor(RunMonitorStore queue,RunIntents runs,WorkerControlService workers,WorkerResultService results,WorkerRecoveryService recovery) {
         this.queue=queue;this.runs=runs;this.workers=workers;this.results=results;this.recovery=recovery;
     }

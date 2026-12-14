@@ -8,8 +8,12 @@ import io.kubernetes.client.openapi.*;
 import io.kubernetes.client.openapi.apis.*;
 import io.kubernetes.client.openapi.models.*;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.stream.Collectors;
 import okhttp3.Call;
+import okhttp3.MediaType;
+import okhttp3.RequestBody;
 
 /** Two-phase activation primitive. Caller must authorize runtime/egress and commit the exact patch intent. */
 public final class KubernetesWorkerActivator implements AutoCloseable {
@@ -64,7 +68,7 @@ public final class KubernetesWorkerActivator implements AutoCloseable {
             // This pinned SDK selects application/json by default. Preserve its scoped auth/path but use JSON Patch media/body explicitly.
             var sdk=new BatchV1Api(client).patchNamespacedJob(command.workerName(),command.namespace(),new V1Patch(command.patchJson())).buildCall(null);
             var request=sdk.request().newBuilder().header("Content-Type","application/json-patch+json")
-                    .method("PATCH",okhttp3.RequestBody.create(command.patchJson(),okhttp3.MediaType.get("application/json-patch+json"))).build();
+                    .method("PATCH",RequestBody.create(command.patchJson(),MediaType.get("application/json-patch+json"))).build();
             var job=readJob(client.getHttpClient().newCall(request));
             var response=JSON.<V1Job>deserialize(job.toString(),V1Job.class);
             try {verifySavedJob(JSON.deserialize(command.expectedJobJson(),V1Job.class),response,job.path("spec"),command.jobUid(),false,json);}
@@ -84,7 +88,7 @@ public final class KubernetesWorkerActivator implements AutoCloseable {
     public static void validateCommand(Prepared command,ObjectMapper json) {
         try {
             var strict=json.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-            if(command==null || !uid(command.jobUid()) || command.planHash()==null || !command.planHash().matches("[a-f0-9]{64}") || command.resourceVersion()==null || command.resourceVersion().isBlank() || command.resourceVersion().length()>256 || command.patchJson()==null || command.patchJson().getBytes(java.nio.charset.StandardCharsets.UTF_8).length>65536
+            if(command==null || !uid(command.jobUid()) || command.planHash()==null || !command.planHash().matches("[a-f0-9]{64}") || command.resourceVersion()==null || command.resourceVersion().isBlank() || command.resourceVersion().length()>256 || command.patchJson()==null || command.patchJson().getBytes(StandardCharsets.UTF_8).length>65536
                     || !K6PlanEnvelope.hash(command.patchJson()).equals(command.patchHash())) throw new IllegalArgumentException();
             var patch=strict.readTree(command.patchJson());
             if(!patch.isArray() || patch.size()!=4 || !test(patch.get(0),"/metadata/uid") || !command.jobUid().equals(patch.get(0).path("value").asText())
@@ -92,7 +96,7 @@ public final class KubernetesWorkerActivator implements AutoCloseable {
                     || !patch.get(2).path("value").path("suspend").isBoolean() || !patch.get(2).path("value").path("suspend").asBoolean()
                     || !"replace".equals(patch.get(3).path("op").asText()) || !"/spec/suspend".equals(patch.get(3).path("path").asText())
                     || !patch.get(3).path("value").isBoolean() || patch.get(3).path("value").asBoolean()) throw new IllegalArgumentException();
-            for(var step:patch) if(!step.isObject() || !step.properties().stream().map(Map.Entry::getKey).collect(java.util.stream.Collectors.toSet()).equals(Set.of("op","path","value"))) throw new IllegalArgumentException();
+            for(var step:patch) if(!step.isObject() || !step.properties().stream().map(Map.Entry::getKey).collect(Collectors.toSet()).equals(Set.of("op","path","value"))) throw new IllegalArgumentException();
             var expected=JSON.<V1Job>deserialize(command.expectedJobJson(),V1Job.class);
             if(expected.getMetadata()==null || !Objects.equals(expected.getMetadata().getName(),command.workerName()) || !Objects.equals(expected.getMetadata().getNamespace(),command.namespace()) || expected.getSpec()==null || !Boolean.TRUE.equals(expected.getSpec().getSuspend())) throw new IllegalArgumentException();
             verifySpec(expected,patch.get(2).path("value"),command.jobUid(),true,strict);

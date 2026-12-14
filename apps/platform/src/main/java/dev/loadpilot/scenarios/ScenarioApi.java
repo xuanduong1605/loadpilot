@@ -2,6 +2,7 @@ package dev.loadpilot.scenarios;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import java.net.URI;
 import java.security.Principal;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -29,7 +30,7 @@ public class ScenarioApi {
     @GetMapping("/{id}/versions/{version}") public Version version(@PathVariable UUID id, @PathVariable int version) { return store.version(id, version); }
     @PostMapping public ResponseEntity<Version> create(@Valid @RequestBody Input input, Principal actor) {
         var version = store.save(null, input, actor.getName());
-        return ResponseEntity.created(java.net.URI.create("/api/scenarios/" + version.scenarioId() + "/versions/1")).body(version);
+        return ResponseEntity.created(URI.create("/api/scenarios/" + version.scenarioId() + "/versions/1")).body(version);
     }
     @PostMapping("/{id}/versions") public Version save(@PathVariable UUID id, @Valid @RequestBody Input input, Principal actor) { return store.save(id, input, actor.getName()); }
 }

@@ -8,11 +8,14 @@ import dev.loadpilot.integrations.WorkerCredentialVerifier;
 import dev.loadpilot.integrations.WorkerCredentialVerifier.State;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import okhttp3.tls.HandshakeCertificates;
 import okhttp3.tls.HeldCertificate;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -43,14 +46,14 @@ class WorkerCredentialVerifierTest {
 
     @Test void reportsAnUnavailableListenerSeparatelyFromAuthentication() throws Exception {
         String origin;
-        try (var listener = new java.net.ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+        try (var listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             origin = "https://127.0.0.1:" + listener.getLocalPort();
         }
         var verifier = new WorkerCredentialVerifier(new EndpointPolicy(origin, "127.0.0.1"), JSON);
         failure(() -> verifier.verify(origin, "", "worker-token", "fixture", null), State.UNREACHABLE);
     }
 
-    private void failure(org.assertj.core.api.ThrowableAssert.ThrowingCallable action, State state) {
+    private void failure(ThrowingCallable action, State state) {
         assertThatThrownBy(action).isInstanceOfSatisfying(WorkerCredentialVerifier.Failure.class,
                 failure -> assertThat(failure.state()).isEqualTo(state));
     }
@@ -58,7 +61,7 @@ class WorkerCredentialVerifierTest {
     private static final class Fixture implements AutoCloseable {
         private final HttpsServer server;
         private final String ca;
-        private final List<String> requests = java.util.Collections.synchronizedList(new ArrayList<>());
+        private final List<String> requests = Collections.synchronizedList(new ArrayList<>());
         private final String origin;
 
         Fixture() throws Exception {

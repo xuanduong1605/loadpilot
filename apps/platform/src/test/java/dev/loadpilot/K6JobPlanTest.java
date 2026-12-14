@@ -7,12 +7,15 @@ import dev.loadpilot.integrations.k6.K6PlanEnvelope;
 import dev.loadpilot.integrations.k6.ExecutionClusterClients;
 import dev.loadpilot.scenarios.*;
 import jakarta.validation.Validation;
-import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.io.TempDir;
 import static org.assertj.core.api.Assertions.*;
 
 class K6JobPlanTest {
@@ -101,8 +104,8 @@ class K6JobPlanTest {
             assertThatThrownBy(()->planner.construct(f.snapshot(),f.ticket(),policy,new K6JobPlan.PinnedTarget("fixture.invalid",ip,443),now)).hasMessage("Unsafe pinned destination address.");
         assertThatThrownBy(()->planner.construct(f.snapshot(),f.ticket(),policy,new K6JobPlan.PinnedTarget("fixture.invalid","resolve.invalid",443),now)).hasMessage("A literal pinned IP is required; the planner does not resolve DNS.");
     }
-    @Test @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="TEST_K6_EXECUTABLE",matches=".+")
-    void nativeK6ReadsGeneratedOptionsWithoutRunningIterations(@org.junit.jupiter.api.io.TempDir Path temporary) throws Exception {
+    @Test @EnabledIfEnvironmentVariable(named="TEST_K6_EXECUTABLE",matches=".+")
+    void nativeK6ReadsGeneratedOptionsWithoutRunningIterations(@TempDir Path temporary) throws Exception {
         // Only this fixed, owned, no-I/O source may reach native inspect. Never inspect arbitrary saved source here.
         var f=fixture(steady(),"export default function() {}\n");
         var plan=planner.construct(f.snapshot(),f.ticket(),policy,destination,now);
@@ -111,7 +114,7 @@ class K6JobPlanTest {
         String systemRoot=System.getenv("SystemRoot");command.environment().clear();
         if(systemRoot!=null) command.environment().put("SystemRoot",systemRoot);
         var process=command.start();
-        if(!process.waitFor(10,java.util.concurrent.TimeUnit.SECONDS)) { process.destroyForcibly();throw new AssertionError("Native k6 inspect timed out."); }
+        if(!process.waitFor(10,TimeUnit.SECONDS)) { process.destroyForcibly();throw new AssertionError("Native k6 inspect timed out."); }
         String output=new String(process.getInputStream().readNBytes(65537),StandardCharsets.UTF_8);
         assertThat(output.length()).isLessThanOrEqualTo(65536);
         assertThat(process.exitValue()).as(output).isZero();

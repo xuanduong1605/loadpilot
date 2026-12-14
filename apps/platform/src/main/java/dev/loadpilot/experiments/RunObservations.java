@@ -3,6 +3,7 @@ package dev.loadpilot.experiments;
 import jakarta.validation.Validator;
 import jakarta.validation.constraints.*;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -44,7 +45,7 @@ public class RunObservations {
         if(run.workerUid()!=null && !Objects.equals(run.workerUid(),input.workerUid()))
             throw new ExperimentDrafts.Problem(409,"Worker UID changed. Keep recovery protection and reconcile the worker identity.");
         var next=run.status().observe(input.state(),input.allWorkersTerminated());
-        if(next==RunLifecycle.Status.CANCELLED && java.util.Set.of("DEADLINE","STARTUP","EXECUTION").contains(java.util.Objects.toString(db.queryForObject("SELECT stop_reason FROM experiment_run WHERE id=?",String.class,runId),"")))
+        if(next==RunLifecycle.Status.CANCELLED && Set.of("DEADLINE","STARTUP","EXECUTION").contains(Objects.toString(db.queryForObject("SELECT stop_reason FROM experiment_run WHERE id=?",String.class,runId),"")))
             next=RunLifecycle.Status.FAILED;
         if(db.update("INSERT INTO experiment_worker_observation(id,run_id,attempt_id,submit_operation_id,expected_revision,worker_name,worker_uid,state,all_workers_terminated) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT (id) DO NOTHING",
                 input.id(),runId,input.attemptId(),input.submitOperationId(),input.expectedRevision(),input.workerName(),input.workerUid(),input.state().name(),input.allWorkersTerminated())!=1)

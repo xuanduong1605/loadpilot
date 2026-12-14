@@ -1,6 +1,8 @@
 package dev.loadpilot;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.loadpilot.integrations.UsageParser;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
@@ -16,10 +18,10 @@ class UsageParserTest {
         assertThat(UsageParser.parse(valid,"fixture","api",now.minusSeconds(10)).state()).isEqualTo("INVALID");
         assertThat(UsageParser.parse(valid,"fixture","api",now.plusSeconds(121)).state()).isEqualTo("STALE");
         for (String cpu : new String[]{"-1m","NaN","1e99",""}) {
-            var sample = valid.deepCopy(); ((com.fasterxml.jackson.databind.node.ObjectNode)sample.path("containers").get(0).path("usage")).put("cpu",cpu);
+            var sample = valid.deepCopy(); ((ObjectNode)sample.path("containers").get(0).path("usage")).put("cpu",cpu);
             assertThat(UsageParser.parse(sample,"fixture","api",now).cpuMillicores()).isNull();
         }
-        var duplicate = valid.deepCopy(); ((com.fasterxml.jackson.databind.node.ArrayNode)duplicate.path("containers")).add(valid.path("containers").get(0));
+        var duplicate = valid.deepCopy(); ((ArrayNode)duplicate.path("containers")).add(valid.path("containers").get(0));
         assertThat(UsageParser.parse(duplicate,"fixture","api",now).state()).isEqualTo("INVALID");
     }
 }

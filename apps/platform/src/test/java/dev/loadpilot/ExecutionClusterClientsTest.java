@@ -1,12 +1,19 @@
 package dev.loadpilot;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.loadpilot.integrations.ConnectionStore;
 import dev.loadpilot.integrations.k6.*;
 import io.kubernetes.client.openapi.apis.BatchV1Api;
+import jakarta.validation.Validation;
+import java.io.IOException;
 import java.util.*;
+import okhttp3.MediaType;
+import okhttp3.Request;
+import okhttp3.RequestBody;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 class ExecutionClusterClientsTest {
@@ -20,7 +27,7 @@ class ExecutionClusterClientsTest {
         when(store.kubernetesMaterial(id)).thenReturn(new ConnectionStore.KubernetesMaterial(1,server.origin(),server.ca,"fixture-token"));
         String config=json.writeValueAsString(List.of(Map.of("targetId",id.toString(),"connectionRevision",1,"origin",server.origin(),"addresses",List.of("127.0.0.1"),"namespace",owner.policy.namespace(),"operations",operations)));
         var provider=new ExecutionClusterClients(config,json,store);var binding=provider.binding(id,owner.policy.namespace());
-        var plan=new K6PlanEnvelope(json,jakarta.validation.Validation.buildDefaultValidatorFactory().getValidator()).prepare(fixture.snapshot(),fixture.ticket(),owner.policy,owner.destination,binding,owner.now);
+        var plan=new K6PlanEnvelope(json,Validation.buildDefaultValidatorFactory().getValidator()).prepare(fixture.snapshot(),fixture.ticket(),owner.policy,owner.destination,binding,owner.now);
         return new Preparation(provider,binding,new ExecutionClusterClients.Scope(id,1,owner.policy.namespace(),fixture.ticket().workerName(),null,ExecutionClusterClients.Access.PREPARE),plan,fixture.ticket().submitOperationId());
     }
     @Test void preparationGrantCreatesOnlyExactReviewedSuspendedResourcesWithStoredCredential() throws Exception {
@@ -42,19 +49,19 @@ class ExecutionClusterClientsTest {
             for(var resource:KubernetesWorkerPreparer.Resource.values()) try(var session=p.provider().openPreparation(p.scope(),p.binding(),p.plan(),resource)) {
                 String field=switch(resource) {case FILES->"files";case NETWORK->"network";case JOB->"job";};
                 String path=switch(resource) {case FILES->"/api/v1/namespaces/"+p.scope().namespace()+"/configmaps";case NETWORK->"/apis/networking.k8s.io/v1/namespaces/"+p.scope().namespace()+"/networkpolicies";case JOB->"/apis/batch/v1/namespaces/"+p.scope().namespace()+"/jobs";};
-                var changed=envelope.path(field).deepCopy();((com.fasterxml.jackson.databind.node.ObjectNode)changed).put("unreviewed",true);
+                var changed=envelope.path(field).deepCopy();((ObjectNode)changed).put("unreviewed",true);
                 for(String body:List.of(changed.toString(),envelope.path(field)+" {}","{\"kind\":\"Other\","+envelope.path(field).toString().substring(1))) {
-                    var request=new okhttp3.Request.Builder().url(server.origin()+path).post(okhttp3.RequestBody.create(body,okhttp3.MediaType.get("application/json"))).build();
-                    assertThatThrownBy(()->session.client().getHttpClient().newCall(request).execute()).isInstanceOf(java.io.IOException.class);
+                    var request=new Request.Builder().url(server.origin()+path).post(RequestBody.create(body,MediaType.get("application/json"))).build();
+                    assertThatThrownBy(()->session.client().getHttpClient().newCall(request).execute()).isInstanceOf(IOException.class);
                 }
-                var get=new okhttp3.Request.Builder().url(server.origin()+path).get().build();
-                assertThatThrownBy(()->session.client().getHttpClient().newCall(get).execute()).isInstanceOf(java.io.IOException.class);
-                var alternate=new okhttp3.Request.Builder().url(server.origin()+path+"?dryRun=All").post(okhttp3.RequestBody.create(envelope.path(field).toString(),okhttp3.MediaType.get("application/json"))).build();
-                assertThatThrownBy(()->session.client().getHttpClient().newCall(alternate).execute()).isInstanceOf(java.io.IOException.class);
+                var get=new Request.Builder().url(server.origin()+path).get().build();
+                assertThatThrownBy(()->session.client().getHttpClient().newCall(get).execute()).isInstanceOf(IOException.class);
+                var alternate=new Request.Builder().url(server.origin()+path+"?dryRun=All").post(RequestBody.create(envelope.path(field).toString(),MediaType.get("application/json"))).build();
+                assertThatThrownBy(()->session.client().getHttpClient().newCall(alternate).execute()).isInstanceOf(IOException.class);
                 if(resource==KubernetesWorkerPreparer.Resource.JOB) {
-                    var active=envelope.path(field).deepCopy();((com.fasterxml.jackson.databind.node.ObjectNode)active.path("spec")).put("suspend",false);
-                    var request=new okhttp3.Request.Builder().url(server.origin()+path).post(okhttp3.RequestBody.create(active.toString(),okhttp3.MediaType.get("application/json"))).build();
-                    assertThatThrownBy(()->session.client().getHttpClient().newCall(request).execute()).isInstanceOf(java.io.IOException.class);
+                    var active=envelope.path(field).deepCopy();((ObjectNode)active.path("spec")).put("suspend",false);
+                    var request=new Request.Builder().url(server.origin()+path).post(RequestBody.create(active.toString(),MediaType.get("application/json"))).build();
+                    assertThatThrownBy(()->session.client().getHttpClient().newCall(request).execute()).isInstanceOf(IOException.class);
                 }
             }
             assertThat(server.requests).isEmpty();assertThat(server.authorization).isEmpty();
@@ -65,11 +72,11 @@ class ExecutionClusterClientsTest {
         try(var server=data.new Fixture()) {
             var p=preparation(server,List.of("READ"),store);
             assertThatThrownBy(()->p.provider().openPreparation(p.scope(),p.binding(),p.plan(),KubernetesWorkerPreparer.Resource.FILES)).isInstanceOf(ExecutionClusterClients.Problem.class);
-            verify(store,never()).kubernetesMaterial(org.mockito.ArgumentMatchers.any());
+            verify(store,never()).kubernetesMaterial(any());
             var allowed=preparation(server,List.of("PREPARE"),store);clearInvocations(store);
             assertThatThrownBy(()->allowed.provider().open(allowed.scope())).isInstanceOf(ExecutionClusterClients.Problem.class);
             assertThatThrownBy(()->allowed.provider().openPreparation(allowed.scope(),allowed.binding(),new K6PlanEnvelope.Prepared(allowed.plan().canonicalJson(),"0".repeat(64)),KubernetesWorkerPreparer.Resource.FILES)).isInstanceOf(ExecutionClusterClients.Problem.class);
-            verify(store,never()).kubernetesMaterial(org.mockito.ArgumentMatchers.any());assertThat(server.requests).isEmpty();
+            verify(store,never()).kubernetesMaterial(any());assertThat(server.requests).isEmpty();
         }
     }
     @Test void disabledAndDeniedGrantsNeverDecryptStoredCredentials() throws Exception {

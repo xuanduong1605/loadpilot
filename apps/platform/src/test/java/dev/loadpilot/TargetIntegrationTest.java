@@ -15,6 +15,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.doThrow;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -85,7 +87,7 @@ class TargetIntegrationTest {
         for (String url : new String[]{"https://operator:private-password@example.invalid", "file:///private", "https://example.invalid?token=private", "https://example.invalid:70000", "not-a-url"}) {
             mvc.perform(post("/api/targets").with(csrf()).contentType("application/json").content(input("Invalid").put("baseUrl", url).toString()))
                     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
-                    .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("private-password"))));
+                    .andExpect(content().string(not(containsString("private-password"))));
         }
         mvc.perform(post("/api/targets").with(csrf()).contentType("application/json").content(input("Invalid").put("namespace", "Not Valid").toString()))
                 .andExpect(status().isBadRequest());

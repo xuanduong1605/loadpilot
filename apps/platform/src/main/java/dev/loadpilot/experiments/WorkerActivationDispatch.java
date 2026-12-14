@@ -2,11 +2,15 @@ package dev.loadpilot.experiments;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.integrations.k6.*;
+import io.kubernetes.client.openapi.JSON;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** Internal activation boundary. Runtime/egress authorization remains a caller prerequisite. */
 @Service
@@ -23,7 +27,7 @@ public class WorkerActivationDispatch {
     public WorkerActivationDispatch(RunIntents runs,ExecutionPlans plans,ExecutionPreflight preflight,Receipts receipts,ObjectMapper json) {this.runs=runs;this.plans=plans;this.preflight=preflight;this.receipts=receipts;this.json=json;}
     @Transactional(propagation=Propagation.NEVER)
     public Result activate(UUID runId,String expectedHash,Inspector inspector,Writer writer) {
-        if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("Worker activation must begin outside an existing transaction.");
+        if(TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("Worker activation must begin outside an existing transaction.");
         if(inspector==null || writer==null) throw new IllegalArgumentException("Authorized activation adapters are required.");
         var saved=plans.get(runId);requireHash(saved,expectedHash);var existing=receipts.get(saved.id());
         if(existing!=null) {verifyReceipt(saved,existing);return new Result(runs.get(runId),existing);}
@@ -53,7 +57,7 @@ public class WorkerActivationDispatch {
     public static class Receipts {
         private final JdbcTemplate db;private final RunIntents runs;private final ExecutionPlans plans;private final WorkerPreparationDispatch.Receipts preparation;private final ObjectMapper json;
         public Receipts(JdbcTemplate db,RunIntents runs,ExecutionPlans plans,WorkerPreparationDispatch.Receipts preparation,ObjectMapper json) {this.db=db;this.runs=runs;this.plans=plans;this.preparation=preparation;this.json=json;}
-        private Receipt read(java.sql.ResultSet row,int index) throws java.sql.SQLException {
+        private Receipt read(ResultSet row,int index) throws SQLException {
             String patch=row.getString("patch_json"),hash=row.getString("patch_sha256");
             if(!K6PlanEnvelope.hash(patch).equals(hash)) throw new ExperimentDrafts.Problem(503,"Activation patch integrity cannot be verified.");
             return new Receipt(row.getObject("operation_id",UUID.class),row.getObject("plan_id",UUID.class),row.getObject("run_id",UUID.class),row.getString("plan_sha256"),row.getString("job_uid"),row.getString("resource_version"),patch,hash,row.getLong("run_revision"),row.getString("outcome"),row.getString("acknowledged_version"),row.getObject("requested_at",OffsetDateTime.class),row.getObject("acknowledged_at",OffsetDateTime.class));
@@ -88,7 +92,7 @@ public class WorkerActivationDispatch {
             var job=plans.workerJob(current.run());
             try {
                 if(!command.planHash().equals(saved.sha256()) || !command.jobUid().equals(current.resources().jobUid()) || !command.workerName().equals(current.run().workerName()) || !command.namespace().equals(job.getMetadata().getNamespace())
-                        || !json.readTree(command.expectedJobJson()).equals(json.readTree(io.kubernetes.client.openapi.JSON.serialize(job)))) throw new IllegalArgumentException();
+                        || !json.readTree(command.expectedJobJson()).equals(json.readTree(JSON.serialize(job)))) throw new IllegalArgumentException();
             } catch(Exception invalid) {throw new ExperimentDrafts.Problem(409,"Activation command differs from the saved worker.");}
             UUID operation=UUID.randomUUID();
             db.update("INSERT INTO experiment_operation(id,attempt_id,kind,status) VALUES (?,?,'ACTIVATE','PENDING')",operation,current.run().attemptId());

@@ -7,6 +7,7 @@ import dev.loadpilot.targets.*;
 import io.kubernetes.client.openapi.JSON;
 import io.kubernetes.client.openapi.models.*;
 import java.net.*;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
@@ -31,7 +32,7 @@ class SystemInspectorResourcesTest {
         var responses=Map.of("/apis/apps/v1/namespaces/fixture/deployments/api",JSON.serialize(deployment),"/apis/apps/v1/namespaces/fixture/replicasets",JSON.serialize(sets),"/api/v1/namespaces/fixture/pods",JSON.serialize(pods),"/apis/metrics.k8s.io/v1beta1/namespaces/fixture/pods",samples);
         server.createContext("/",exchange->{
             requests.add(exchange.getRequestMethod()+" "+exchange.getRequestURI().getPath());
-            byte[] response=responses.getOrDefault(exchange.getRequestURI().getPath(),"{}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] response=responses.getOrDefault(exchange.getRequestURI().getPath(),"{}").getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(200,response.length);exchange.getResponseBody().write(response);exchange.close();
         });server.start();
         try {

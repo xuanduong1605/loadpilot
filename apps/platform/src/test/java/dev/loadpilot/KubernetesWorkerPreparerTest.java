@@ -12,6 +12,7 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.*;
 
@@ -27,7 +28,7 @@ class KubernetesWorkerPreparerTest {
         var envelope=new K6PlanEnvelope(json,Validation.buildDefaultValidatorFactory().getValidator()).prepare(fixture.snapshot(),fixture.ticket(),owner.policy,owner.destination,binding,owner.now);
         return new Prepared(envelope,fixture.ticket().submitOperationId(),fixture.ticket().workerName());
     }
-    K6PlanEnvelope.Prepared altered(Prepared prepared,java.util.function.Consumer<ObjectNode> change) throws Exception {
+    K6PlanEnvelope.Prepared altered(Prepared prepared,Consumer<ObjectNode> change) throws Exception {
         var value=(ObjectNode)json.readTree(prepared.plan().canonicalJson());change.accept(value);String text=json.writeValueAsString(value);return new K6PlanEnvelope.Prepared(text,K6PlanEnvelope.hash(text));
     }
     class Fixture implements AutoCloseable {

@@ -5,6 +5,7 @@ import dev.loadpilot.integrations.k6.*;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** Internal saved-binding preparation facade. Client acquisition happens after the committed intent. */
 @Service
@@ -16,7 +17,7 @@ public class WorkerPreparationService {
     }
     @Transactional(propagation=Propagation.NEVER)
     public WorkerPreparationDispatch.Result prepare(UUID runId,String expectedHash,KubernetesWorkerPreparer.Resource resource) {
-        if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("Worker preparation must begin outside an existing transaction.");
+        if(TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("Worker preparation must begin outside an existing transaction.");
         return dispatch.execute(runId,expectedHash,resource,(exact,submit,requested)->{
             var run=runs.get(runId);var binding=plans.clusterBinding(runId);
             var scope=new ExecutionClusterClients.Scope(run.targetId(),binding.connectionRevision(),binding.namespace(),run.workerName(),null,ExecutionClusterClients.Access.PREPARE);

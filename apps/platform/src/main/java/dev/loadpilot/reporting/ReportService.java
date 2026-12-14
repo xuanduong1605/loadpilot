@@ -6,6 +6,9 @@ import dev.loadpilot.integrations.k6.K6PlanEnvelope;
 import dev.loadpilot.measurements.*;
 import dev.loadpilot.reporting.ReportModels.*;
 import dev.loadpilot.workloads.WorkloadControlService;
+import dev.loadpilot.workloads.WorkloadModels.RestorationState;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.*;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -90,8 +93,8 @@ public class ReportService {
         if (savedResult == null || savedResult.evidence().summary() == null) {
             limitations.add("Whole-run k6 terminal summary is unavailable or incomplete.");
         }
-        if (wk != null && wk.restorationState() != dev.loadpilot.workloads.WorkloadModels.RestorationState.RESTORED
-                && wk.restorationState() != dev.loadpilot.workloads.WorkloadModels.RestorationState.NOT_REQUIRED) {
+        if (wk != null && wk.restorationState() != RestorationState.RESTORED
+                && wk.restorationState() != RestorationState.NOT_REQUIRED) {
             limitations.add("Workload restoration is unresolved (" + wk.restorationState().name() + "); ownership lock remains active.");
         }
         limitations.add("Historical snapshot is immutable; subsequent target or script edits do not alter this report.");
@@ -293,7 +296,7 @@ public class ReportService {
         }
     }
 
-    private static ReportSummary mapSummary(java.sql.ResultSet row) throws java.sql.SQLException {
+    private static ReportSummary mapSummary(ResultSet row) throws SQLException {
         return new ReportSummary(
                 row.getObject("id", UUID.class),
                 row.getObject("run_id", UUID.class),

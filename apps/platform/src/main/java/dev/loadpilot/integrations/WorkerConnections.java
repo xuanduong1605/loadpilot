@@ -5,6 +5,7 @@ import dev.loadpilot.integrations.WorkerCredentialVerifier.State;
 import dev.loadpilot.integrations.k6.ExecutionClusterClients;
 import dev.loadpilot.integrations.k6.ExecutionRuntimePolicy;
 import java.net.InetAddress;
+import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -68,8 +69,8 @@ public class WorkerConnections {
             var material = store.kubernetesMaterial(target);
             if (material == null || material.revision() != binding.connectionRevision()
                     || !material.url().equals(worker.url()) || !material.ca().equals(worker.ca())) return new Check(State.GRANT_STALE);
-            java.time.Instant tokenExp = JwtExpiry.extractExpiry(material.token());
-            java.time.Instant now = java.time.Instant.now();
+            Instant tokenExp = JwtExpiry.extractExpiry(material.token());
+            Instant now = Instant.now();
             if (tokenExp != null && !tokenExp.isAfter(now)) {
                 return new Check(State.AUTHENTICATION_FAILED,
                         "The saved worker token expired at " + tokenExp + " UTC. Renew it in service worker settings.",

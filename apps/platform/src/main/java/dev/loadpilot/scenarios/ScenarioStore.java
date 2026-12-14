@@ -8,6 +8,7 @@ import java.util.HexFormat;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -19,7 +20,7 @@ public class ScenarioStore {
     }
     private final JdbcTemplate db;
     public ScenarioStore(JdbcTemplate db) { this.db = db; }
-    @Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)
     public ScenarioApi.Page list(int offset, int limit) {
         if (offset < 0 || limit < 1 || limit > 100) throw new Problem(400, "Check scenario pagination.");
         return new ScenarioApi.Page(db.query(

@@ -1,5 +1,6 @@
 package dev.loadpilot.ai;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -10,10 +11,11 @@ import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.RequestBody;
+import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable {
-    private static final org.slf4j.Logger LOG = LoggerFactory.getLogger(GeminiAssistantProvider.class);
+    private static final Logger LOG = LoggerFactory.getLogger(GeminiAssistantProvider.class);
     private static final int MAX_RESPONSE_BYTES = 64 * 1024;
     private static final MediaType JSON = MediaType.get("application/json");
     private static final String INSTRUCTIONS = """
@@ -171,7 +173,7 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
             throw failure;
         } catch (InterruptedIOException timedOut) {
             throw new ProviderFailure(Issue.TIMEOUT);
-        } catch (com.fasterxml.jackson.core.JsonProcessingException malformed) {
+        } catch (JsonProcessingException malformed) {
             throw invalidReply();
         } catch (IOException | IllegalArgumentException failure) {
             // HTTP and parser errors can include request headers or provider content.

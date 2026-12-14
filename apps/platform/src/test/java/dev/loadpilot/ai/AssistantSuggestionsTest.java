@@ -1,5 +1,6 @@
 package dev.loadpilot.ai;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.concurrent.CountDownLatch;
@@ -64,7 +65,7 @@ class AssistantSuggestionsTest {
         var releaseSlow = new CountDownLatch(1);
         AssistantProvider provider = new AssistantProvider() {
             @Override public String advise(Request request) { return "ok"; }
-            @Override public String proposeSettings(String goal, com.fasterxml.jackson.databind.JsonNode schema) throws Exception {
+            @Override public String proposeSettings(String goal, JsonNode schema) throws Exception {
                 if ("slow".equals(goal)) {
                     slowStarted.countDown();
                     if (!releaseSlow.await(5, TimeUnit.SECONDS)) throw new TimeoutException();

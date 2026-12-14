@@ -3,6 +3,7 @@ package dev.loadpilot.experiments;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.integrations.k6.*;
 import dev.loadpilot.measurements.*;
+import io.kubernetes.client.openapi.models.V1Job;
 import java.time.Instant;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -66,12 +67,14 @@ public class WorkerResultService {
 
         K6TerminalSummary.Collected collected = null;
         KubernetesWorkerLogs.PodIdentity terminatedPod = null;
+        boolean captureMeasurement = needsMeasurement && run.status() == RunLifecycle.Status.COMPLETED;
         try (var session = clients.openBound(readScope, binding); var collector = new KubernetesWorkerCollector(session.client())) {
             if (existing == null) {
-                collected = collector.collectFinal(ticket, job, run.workerUid(), json);
-                if (collected == null) return null;
-            }
-            if (needsMeasurement && run.status() == RunLifecycle.Status.COMPLETED) {
+                var finalRead = collector.collectFinalWithPod(ticket, job, run.workerUid(), json, captureMeasurement);
+                if (finalRead == null) return null;
+                collected = finalRead.collected();
+                terminatedPod = finalRead.terminatedPod();
+            } else if (captureMeasurement) {
                 terminatedPod = collector.terminatedPod(ticket, job, run.workerUid());
             }
         }
@@ -89,7 +92,7 @@ public class WorkerResultService {
             RunIntents.Run run,
             RunResults.Saved saved,
             ExecutionClusterClients.Binding binding,
-            io.kubernetes.client.openapi.models.V1Job job,
+            V1Job job,
             RunDispatch.Ticket ticket,
             KubernetesWorkerLogs.PodIdentity terminatedPod) {
         var snap = snapshots.get(run.snapshotId());

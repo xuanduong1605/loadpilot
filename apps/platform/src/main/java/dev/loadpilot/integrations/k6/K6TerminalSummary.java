@@ -1,6 +1,7 @@
 package dev.loadpilot.integrations.k6;
 
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.*;
 import dev.loadpilot.experiments.RunDispatch;
 import io.kubernetes.client.openapi.models.V1Job;
@@ -94,6 +95,6 @@ public final class K6TerminalSummary {
                       return { '%s': JSON.stringify(result) };
                     }
                     """.formatted(identity,PATH);
-        } catch(com.fasterxml.jackson.core.JsonProcessingException impossible) {throw new IllegalStateException("Cannot encode worker summary identity.");}
+        } catch(JsonProcessingException impossible) {throw new IllegalStateException("Cannot encode worker summary identity.");}
     }
 }

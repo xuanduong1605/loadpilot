@@ -4,7 +4,9 @@ import dev.loadpilot.integrations.WorkerConnections;
 import dev.loadpilot.integrations.WorkerCredentialVerifier;
 import dev.loadpilot.integrations.k6.RuntimeAdmission;
 import dev.loadpilot.shared.HttpRequestLog;
+import java.time.Instant;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
@@ -27,18 +29,18 @@ public class RunStarts {
             String message,
             UUID existingRunId,
             WorkerCredentialVerifier.State workerState,
-            java.time.Instant workerTokenExpiresAt,
+            Instant workerTokenExpiresAt,
             boolean workerTokenExpiringSoon,
             String runtimeProfileSha256,
-            java.time.Instant runtimeEvidenceValidUntil,
+            Instant runtimeEvidenceValidUntil,
             String runtimeEvidenceFailureKind
     ) {
         public Readiness(Gate gate, String message, UUID existingRunId, WorkerCredentialVerifier.State workerState) {
             this(gate, message, existingRunId, workerState, null, false, null, null, null);
         }
         public Readiness(Gate gate, String message, UUID existingRunId, WorkerCredentialVerifier.State workerState,
-                         java.time.Instant workerTokenExpiresAt, boolean workerTokenExpiringSoon,
-                         String runtimeProfileSha256, java.time.Instant runtimeEvidenceValidUntil) {
+                         Instant workerTokenExpiresAt, boolean workerTokenExpiringSoon,
+                         String runtimeProfileSha256, Instant runtimeEvidenceValidUntil) {
             this(gate, message, existingRunId, workerState, workerTokenExpiresAt, workerTokenExpiringSoon,
                     runtimeProfileSha256, runtimeEvidenceValidUntil, null);
         }
@@ -60,7 +62,7 @@ public class RunStarts {
         this(runs, workflows, admission, snapshots, workers, null, monitoring);
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public RunStarts(RunIntents runs, StartWorkflows workflows, RuntimeAdmission admission,
                      ExperimentSnapshots.Store snapshots, WorkerConnections workers,
                      RuntimeProbeScopeApi probeScope,
@@ -82,7 +84,7 @@ public class RunStarts {
         if (worker.state() != WorkerCredentialVerifier.State.READY)
             return new Readiness(Gate.WORKER_CONNECTION_NOT_READY, worker.message(), null, worker.state(), worker.tokenExpiresAt(), worker.expiringSoon(), null, null);
         String profileHash = null;
-        java.time.Instant evidenceValidUntil = null;
+        Instant evidenceValidUntil = null;
         if (probeScope != null && admission.checksProfileOnReadiness()) {
             try {
                 var review = probeScope.review(snapshotId);

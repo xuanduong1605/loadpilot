@@ -25,6 +25,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -186,7 +187,7 @@ class AssistantScriptDraft {
         return schema;
     }
 
-    private static final java.util.regex.Pattern UNSUPPORTED_METHOD = java.util.regex.Pattern.compile("(?i)\\b(POST|PUT|PATCH|DELETE|OPTIONS)\\b");
+    private static final Pattern UNSUPPORTED_METHOD = Pattern.compile("(?i)\\b(POST|PUT|PATCH|DELETE|OPTIONS)\\b");
 
     private static String detectUnsupportedMethod(String goal) {
         var matcher = UNSUPPORTED_METHOD.matcher(goal);

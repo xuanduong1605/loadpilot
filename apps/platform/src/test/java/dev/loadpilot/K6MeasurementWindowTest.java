@@ -107,6 +107,26 @@ class K6MeasurementWindowTest {
         assertThat(new K6MeasurementWindow(JSON).parse(hugeLine, t0, t0.plusSeconds(35), 5, 30).complete()).isFalse();
     }
 
+    @Test
+    void preservesExactLargeDroppedIterationsWithoutCappingAtOneThousand() {
+        Instant t0 = Instant.parse("2026-12-14T10:00:00Z");
+        StringBuilder log = new StringBuilder();
+        for (int s = 0; s < 35; s++) {
+            Instant ts = t0.plusSeconds(s);
+            appendHttp(log, ts, 200, 0, 2.0);
+            appendIter(log, ts);
+        }
+        // Single point reporting 2500 dropped iterations during measurement window + 500 during warm-up (excluded).
+        log.append(t0.plusSeconds(2)).append(" {\"type\":\"Point\",\"metric\":\"dropped_iterations\",\"data\":{\"time\":\"")
+                .append(t0.plusSeconds(2)).append("\",\"value\":500,\"tags\":{\"scenario\":\"trial\"}}}\n");
+        log.append(t0.plusSeconds(15)).append(" {\"type\":\"Point\",\"metric\":\"dropped_iterations\",\"data\":{\"time\":\"")
+                .append(t0.plusSeconds(15)).append("\",\"value\":2500,\"tags\":{\"scenario\":\"trial\"}}}\n");
+
+        var parsed = new K6MeasurementWindow(JSON).parse(log.toString(), t0, t0.plusSeconds(35), 5, 30);
+        assertThat(parsed.complete()).isTrue();
+        assertThat(parsed.droppedIterations()).isEqualTo(2500L);
+    }
+
     private static void appendHttp(StringBuilder sb, Instant ts, int status, int err, double ms) {
         sb.append(ts).append(" {\"type\":\"Point\",\"metric\":\"http_reqs\",\"data\":{\"time\":\"").append(ts)
                 .append("\",\"value\":1,\"tags\":{\"scenario\":\"trial\",\"status\":\"").append(status)

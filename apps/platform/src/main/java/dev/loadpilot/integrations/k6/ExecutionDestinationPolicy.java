@@ -1,6 +1,7 @@
 package dev.loadpilot.integrations.k6;
 
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
 import java.net.*;
@@ -59,7 +60,7 @@ public class ExecutionDestinationPolicy implements AutoCloseable {
         if(config==null || config.isBlank()) return Map.of();
         if(config.getBytes(StandardCharsets.UTF_8).length>16384) throw invalidConfig();
         try {
-            var root=json.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(config);
+            var root=json.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(config);
             if(!root.isObject() || root.size()>16) throw invalidConfig();
             Map<String,List<String>> values=new LinkedHashMap<>();
             var fields=root.properties().iterator();

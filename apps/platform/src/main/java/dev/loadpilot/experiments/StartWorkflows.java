@@ -1,5 +1,6 @@
 package dev.loadpilot.experiments;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.*;
 import dev.loadpilot.integrations.k6.*;
 import java.time.*;
@@ -48,7 +49,7 @@ public class StartWorkflows {
         if(grant==null || grant.verificationId()==null || !plan.runId().equals(run.id()) || !plan.sha256().equals(grant.planSha256()) || grant.evidenceSha256()==null || !grant.evidenceSha256().matches("[a-f0-9]{64}") || grant.validUntil()==null || grant.validUntil().isBefore(run.deadlineAt().toInstant()))throw new ExperimentDrafts.Problem(503,"Runtime admission does not cover this exact bounded worker.");
         var old=read(run.id());if(old.admission()!=null){if(!old.planId().equals(plan.id()) || !old.admission().equals(grant))throw new ExperimentDrafts.Problem(409,"Start already has different admission evidence.");return;}
         try{String text=json.writeValueAsString(grant);if(db.update("UPDATE experiment_start_workflow SET plan_id=?,admission_json=?,admission_sha256=?,updated_at=clock_timestamp() WHERE run_id=? AND lease_token=? AND plan_id IS NULL",plan.id(),text,K6PlanEnvelope.hash(text),run.id(),claim.token())!=1)throw new IllegalStateException();}
-        catch(com.fasterxml.jackson.core.JsonProcessingException invalid){throw new IllegalStateException("Cannot persist runtime admission.");}
+        catch(JsonProcessingException invalid){throw new IllegalStateException("Cannot persist runtime admission.");}
         db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES (?,'RUN_ADMISSION_RECORDED','EXPERIMENT',?,'SUCCESS')",actor(run.id()),run.id());
     }
     @Transactional public void finish(Claim claim,String state,String reason){

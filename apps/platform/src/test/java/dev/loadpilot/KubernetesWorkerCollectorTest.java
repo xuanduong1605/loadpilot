@@ -9,7 +9,9 @@ import okhttp3.tls.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.io.ByteArrayInputStream;
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.*;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.Test;
@@ -73,11 +75,11 @@ class KubernetesWorkerCollectorTest {
     }
     @Test void finalOutputPreservesVerifiedTerminationWithoutAUsableSummaryAndRejectsUnverifiedWorkers() throws Exception {
         var factory=new K6JobPlanTest();var f=factory.fixture(factory.steady(),"export default function() {}");
-        var planned=factory.planner.construct(f.snapshot(),f.ticket(),factory.policy,factory.destination,java.time.Instant.parse("2026-11-06T00:00:00Z")).job();
+        var planned=factory.planner.construct(f.snapshot(),f.ticket(),factory.policy,factory.destination,Instant.parse("2026-11-06T00:00:00Z")).job();
         try(var fixture=new Fixture();var collector=new KubernetesWorkerCollector(fixture.client())) {
             fixture.overrideJob=JSON.deserialize(JSON.serialize(planned),V1Job.class);fixture.overrideJob.getMetadata().uid("final-job").resourceVersion("1");
             fixture.overrideJob.status(new V1JobStatus().conditions(List.of(new V1JobCondition().type("Complete").status("True"))));
-            var now=OffsetDateTime.now(java.time.ZoneOffset.UTC);String message=new K6TerminalSummaryTest().message(f).toString();
+            var now=OffsetDateTime.now(ZoneOffset.UTC);String message=new K6TerminalSummaryTest().message(f).toString();
             var ended=new V1ContainerStateTerminated().startedAt(now.minusSeconds(20)).finishedAt(now).exitCode(0).message(message);
             var worker=new V1Pod().metadata(new V1ObjectMeta().name(f.ticket().workerName()+"-pod").namespace(factory.policy.namespace()).uid("final-pod").labels(planned.getMetadata().getLabels())
                     .ownerReferences(List.of(new V1OwnerReference().apiVersion("batch/v1").kind("Job").controller(true).name(f.ticket().workerName()).uid("final-job"))))

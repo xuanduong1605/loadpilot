@@ -6,6 +6,8 @@ import dev.loadpilot.measurements.*;
 import dev.loadpilot.optimization.OptimizationModels.*;
 import dev.loadpilot.workloads.*;
 import dev.loadpilot.workloads.WorkloadModels.*;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.function.BooleanSupplier;
@@ -254,7 +256,7 @@ public class OptimizationService {
                 obs.evidenceId(), obs.selectionReason(), obs.note());
     }
 
-    private static SessionSummary mapSummary(java.sql.ResultSet row) throws java.sql.SQLException {
+    private static SessionSummary mapSummary(ResultSet row) throws SQLException {
         return new SessionSummary(
                 row.getObject("id", UUID.class),
                 row.getObject("snapshot_id", UUID.class),

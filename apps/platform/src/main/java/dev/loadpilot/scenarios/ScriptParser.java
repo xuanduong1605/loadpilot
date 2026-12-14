@@ -1,10 +1,13 @@
 package dev.loadpilot.scenarios;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -32,8 +35,8 @@ public class ScriptParser {
     public Result parseExecution(String source,String targetUrl,int requestTimeoutMs) {
         if(source==null || source.getBytes(StandardCharsets.UTF_8).length>65536 || targetUrl==null || targetUrl.length()>2048 || requestTimeoutMs<1 || requestTimeoutMs>120000)
             throw new ScenarioStore.Problem(400,"Provide bounded execution source, target and timeout.");
-        try {return invoke(json.writeValueAsBytes(java.util.Map.of("source",source,"targetUrl",targetUrl,"requestTimeoutMs",requestTimeoutMs)),true,"literal-http-v1");}
-        catch(com.fasterxml.jackson.core.JsonProcessingException invalid) {throw new IllegalStateException("Cannot encode execution inputs.");}
+        try {return invoke(json.writeValueAsBytes(Map.of("source",source,"targetUrl",targetUrl,"requestTimeoutMs",requestTimeoutMs)),true,"literal-http-v1");}
+        catch(JsonProcessingException invalid) {throw new IllegalStateException("Cannot encode execution inputs.");}
     }
     private Result invoke(byte[] input,boolean execution,String policy) {
         if (executable.isBlank() || helper.isBlank() || !Path.of(executable).isAbsolute() || !Path.of(helper).isAbsolute()
@@ -43,7 +46,7 @@ public class ScriptParser {
         Process process = null;
         var readers = Executors.newVirtualThreadPerTaskExecutor();
         try {
-            var arguments=new java.util.ArrayList<>(java.util.List.of(executable, "--max-old-space-size=64", "--disable-proto=throw", "--permission",
+            var arguments=new ArrayList<>(List.of(executable, "--max-old-space-size=64", "--disable-proto=throw", "--permission",
                     "--allow-fs-read=" + Path.of(helper).getParent(), helper));
             if(execution) arguments.add("--execution");
             var builder = new ProcessBuilder(arguments);

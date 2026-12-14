@@ -7,6 +7,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -98,7 +99,7 @@ class AssistantHistory {
             if (!existing.isEmpty()) {
                 var turn = existing.getFirst();
                 if (turn.number() != request.expectedTurns() + 1 || !turn.text().equals(request.text())
-                        || turn.task() != request.task() || !java.util.Objects.equals(turn.recordId(), request.recordId()))
+                        || turn.task() != request.task() || !Objects.equals(turn.recordId(), request.recordId()))
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "This send was already used for a different message.");
                 return new Sent(summary, turn);
             }

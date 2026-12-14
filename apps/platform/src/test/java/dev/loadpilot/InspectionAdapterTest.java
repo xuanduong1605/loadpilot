@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.fixtures.InspectionFixture;
 import dev.loadpilot.integrations.*;
 import dev.loadpilot.targets.*;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -97,7 +98,7 @@ class InspectionAdapterTest {
             var result = inspect(inspector(fixture,"fixture-readonly-token",fixture.ca));
             assertThat(result.api().state()).isEqualTo("TIMEOUT");
             assertThat(result.kubernetes().state()).isEqualTo("READY");
-            assertThat(java.time.Duration.ofNanos(System.nanoTime()-start).toSeconds()).isLessThan(12);
+            assertThat(Duration.ofNanos(System.nanoTime()-start).toSeconds()).isLessThan(12);
         }
     }
     @Test void prometheusTelemetryCollectsDiskAndNetworkAndRejectsEmptyStaleOrNaN() throws Exception {

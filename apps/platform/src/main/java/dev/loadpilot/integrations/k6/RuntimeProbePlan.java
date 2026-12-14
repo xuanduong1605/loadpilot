@@ -1,11 +1,13 @@
 package dev.loadpilot.integrations.k6;
 
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
 import dev.loadpilot.experiments.*;
 import io.kubernetes.client.custom.IntOrString;
 import io.kubernetes.client.openapi.JSON;
 import io.kubernetes.client.openapi.models.*;
 import java.net.*;
+import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
 
@@ -81,14 +83,14 @@ public final class RuntimeProbePlan {
             values.put("probeId",probeId.toString());values.put("phase",phase.name());values.put("node",node);values.put("createdAt",now.toString());values.put("prepareUntil",now.plusSeconds(startup).toString());
             values.put("clusterBinding",source.path("clusterBinding"));values.put("requestedHttpCalls",targetUrl==null?0:3);values.put("requestTimeoutMs",timeout);
             values.put("canary",canary);values.put("allowedUrl",allowed.toASCIIString());values.put("job",json.readValue(JSON.serialize(job),Object.class));values.put("files",json.readValue(JSON.serialize(files),Object.class));values.put("network",json.readValue(JSON.serialize(network),Object.class));
-            String text=json.writeValueAsString(values);if(text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>65536)throw denied();return new Prepared(text,K6PlanEnvelope.hash(text));
+            String text=json.writeValueAsString(values);if(text.getBytes(StandardCharsets.UTF_8).length>65536)throw denied();return new Prepared(text,K6PlanEnvelope.hash(text));
         }catch(Exception invalid){throw denied();}
     }
     /** Rebuild from original reviewed bytes; a caller-supplied hash is never authority for different probe code/spec. */
     public JsonNode verify(K6PlanEnvelope.Prepared original,Prepared prepared){
         try {
-            if(prepared==null || prepared.canonicalJson()==null || prepared.canonicalJson().getBytes(java.nio.charset.StandardCharsets.UTF_8).length>65536 || !K6PlanEnvelope.hash(prepared.canonicalJson()).equals(prepared.sha256()))throw denied();
-            var body=json.copy().enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(prepared.canonicalJson());
+            if(prepared==null || prepared.canonicalJson()==null || prepared.canonicalJson().getBytes(StandardCharsets.UTF_8).length>65536 || !K6PlanEnvelope.hash(prepared.canonicalJson()).equals(prepared.sha256()))throw denied();
+            var body=json.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(prepared.canonicalJson());
             var rebuilt=construct(original,UUID.fromString(body.path("probeId").asText()),json.treeToValue(body.path("node"),Node.class),json.treeToValue(body.path("canary"),Canary.class),
                     body.path("allowedUrl").asText(),Phase.valueOf(body.path("phase").asText()),Instant.parse(body.path("createdAt").asText()));
             if(!rebuilt.equals(prepared))throw denied();return body;

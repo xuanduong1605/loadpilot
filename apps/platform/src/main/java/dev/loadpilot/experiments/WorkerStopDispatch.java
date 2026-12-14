@@ -2,6 +2,7 @@ package dev.loadpilot.experiments;
 
 import dev.loadpilot.integrations.k6.KubernetesWorkerStopper;
 import java.time.OffsetDateTime;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -51,7 +52,7 @@ public class WorkerStopDispatch {
             return new Claim(command,get(stop.id()),true);
         }
         @Transactional public Receipt finish(UUID operationId,String outcome) {
-            if(!java.util.Set.of("ACCEPTED","NOT_FOUND","UNCERTAIN","UID_CONFLICT","DENIED").contains(outcome)) throw new IllegalArgumentException("Invalid stop acknowledgement.");
+            if(!Set.of("ACCEPTED","NOT_FOUND","UNCERTAIN","UID_CONFLICT","DENIED").contains(outcome)) throw new IllegalArgumentException("Invalid stop acknowledgement.");
             if(db.update("UPDATE experiment_worker_stop_receipt SET outcome=?,acknowledged_at=CURRENT_TIMESTAMP WHERE operation_id=? AND outcome='REQUESTED'",outcome,operationId)==1)
                 db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES ('worker-stopper','WORKER_STOP_ACK_RECORDED','EXPERIMENT',?,'SUCCESS')",operationId);
             return get(operationId);

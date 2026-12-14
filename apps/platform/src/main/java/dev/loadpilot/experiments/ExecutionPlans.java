@@ -1,7 +1,10 @@
 package dev.loadpilot.experiments;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.integrations.k6.*;
+import io.kubernetes.client.openapi.JSON;
+import io.kubernetes.client.openapi.models.V1Job;
 import jakarta.validation.Validator;
 import java.time.*;
 import java.util.UUID;
@@ -51,7 +54,7 @@ public class ExecutionPlans {
                         || !body.path("submitOperationId").asText().equals(row.getString("submit_operation_id"))
                         || body.path("runRevision").asLong()!=row.getLong("run_revision"))
                     throw new ExperimentDrafts.Problem(503,"Stored execution plan identity verification failed.");
-            } catch(com.fasterxml.jackson.core.JsonProcessingException invalid) { throw new ExperimentDrafts.Problem(503,"Stored execution plan is unreadable."); }
+            } catch(JsonProcessingException invalid) { throw new ExperimentDrafts.Problem(503,"Stored execution plan is unreadable."); }
             return new Saved(row.getObject("id",UUID.class),row.getObject("run_id",UUID.class),row.getObject("attempt_id",UUID.class),
                     row.getObject("submit_operation_id",UUID.class),row.getLong("run_revision"),hash,text,row.getString("prepared_by"),row.getObject("created_at",OffsetDateTime.class));
         },runId).stream().findFirst().orElse(null);
@@ -70,14 +73,14 @@ public class ExecutionPlans {
         } catch(ExperimentDrafts.Problem known) {throw known;}
         catch(Exception invalid) {throw new ExperimentDrafts.Problem(503,"Saved cluster binding cannot be verified.");}
     }
-    @Transactional(readOnly=true) public io.kubernetes.client.openapi.models.V1Job workerJob(RunIntents.Run run) {
+    @Transactional(readOnly=true) public V1Job workerJob(RunIntents.Run run) {
         var saved=get(run.id());
         var submit=run.operations().stream().filter(op->op.kind().equals("SUBMIT")).findFirst().orElseThrow();
         try {
             var body=json.readTree(saved.canonicalJson());
             if(!saved.attemptId().equals(run.attemptId()) || !saved.submitOperationId().equals(submit.id())
                     || !run.snapshotId().toString().equals(body.path("snapshotId").asText()) || !run.workerName().equals(body.path("workerName").asText())) throw new IllegalArgumentException();
-            var expected=io.kubernetes.client.openapi.JSON.<io.kubernetes.client.openapi.models.V1Job>deserialize(body.path("job").toString(),io.kubernetes.client.openapi.models.V1Job.class);
+            var expected=JSON.<V1Job>deserialize(body.path("job").toString(),V1Job.class);
             if(expected==null || expected.getMetadata()==null || !run.workerName().equals(expected.getMetadata().getName())) throw new IllegalArgumentException();
             return expected;
         } catch(Exception invalid) { throw new ExperimentDrafts.Problem(503,"Saved worker plan cannot be verified."); }

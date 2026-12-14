@@ -4,8 +4,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.test.web.servlet.MockMvc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -26,7 +28,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class FoundationIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate database;
-    @Autowired org.springframework.boot.test.web.client.TestRestTemplate http;
+    @Autowired TestRestTemplate http;
     @Test void tlsDeploymentCookieHasRequiredFlagsOnRealServletResponse() {
         var response = http.getForEntity("/api/access/csrf", String.class);
         assertThat(response.getStatusCode().value()).isEqualTo(200);
@@ -44,7 +46,7 @@ class FoundationIntegrationTest {
         var login = mvc.perform(post("/api/access/login").with(csrf())
                         .param("username", "admin").param("password", "integration-test-password-123"))
                 .andExpect(status().isOk()).andReturn();
-        mvc.perform(get("/api/status").session((org.springframework.mock.web.MockHttpSession) login.getRequest().getSession()))
+        mvc.perform(get("/api/status").session((MockHttpSession) login.getRequest().getSession()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.stage").value("project-setup"));
         assertThat(database.queryForObject("SELECT count(*) FROM access_audit WHERE actor='admin' AND action='LOGIN' AND outcome='SUCCESS'",
                 Integer.class)).isGreaterThan(0);

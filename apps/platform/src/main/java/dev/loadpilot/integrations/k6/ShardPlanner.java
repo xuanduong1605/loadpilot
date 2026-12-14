@@ -1,5 +1,6 @@
 package dev.loadpilot.integrations.k6;
 
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 /**
@@ -71,7 +72,7 @@ public final class ShardPlanner {
             int shardRate = baseRate + (i < remainder ? 1 : 0);
             String segment = i + "/" + workerCount + ":" + (i + 1) + "/" + workerCount;
             String workerName = "lp-" + shortAttempt + "-s" + i;
-            UUID shardId = UUID.nameUUIDFromBytes((runId + ":" + attemptId + ":" + i).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            UUID shardId = UUID.nameUUIDFromBytes((runId + ":" + attemptId + ":" + i).getBytes(StandardCharsets.UTF_8));
             shards.add(new ShardAssignment(
                     shardId, runId, attemptId, i, workerCount,
                     workerName, segment, shardRate, perShardCpuMillicores, perShardMemoryMiB

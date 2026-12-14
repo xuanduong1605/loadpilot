@@ -3,13 +3,14 @@ package dev.loadpilot;
 import dev.loadpilot.experiments.ExperimentSettingsApi;
 import dev.loadpilot.experiments.SloPolicy;
 import jakarta.validation.Validation;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class SloPolicyTest {
     private final ExperimentSettingsApi.Settings settings = new ExperimentSettingsApi.Settings(1, 10, 60, 10, 250, 0.01, 1, 1, 70);
     private SloPolicy policy(SloPolicy.Percentile percentile, SloPolicy.ThroughputKind kind, Double rate, SloPolicy.ThroughputOperator operator) {
-        return new SloPolicy(percentile, 250, 0.01, SloPolicy.SuccessDefinition.HTTP_200_399_WITHOUT_TRANSPORT_ERROR, kind, rate, operator, java.util.List.of());
+        return new SloPolicy(percentile, 250, 0.01, SloPolicy.SuccessDefinition.HTTP_200_399_WITHOUT_TRANSPORT_ERROR, kind, rate, operator, List.of());
     }
     @Test void acceptsEachPercentileAndExplicitOptionalHttpThroughput() {
         for (var percentile : SloPolicy.Percentile.values()) {
@@ -37,7 +38,7 @@ class SloPolicyTest {
     }
     @Test void rejectsNonfiniteThresholdAndConflictingLegacyAliases() {
         assertThat(policy(SloPolicy.Percentile.P99, SloPolicy.ThroughputKind.TOTAL, Double.NaN, SloPolicy.ThroughputOperator.GE).errors(settings)).isNotEmpty();
-        var conflict = new SloPolicy(SloPolicy.Percentile.P99, 251, 0.02, SloPolicy.SuccessDefinition.HTTP_200_399_WITHOUT_TRANSPORT_ERROR, null, null, null, java.util.List.of());
+        var conflict = new SloPolicy(SloPolicy.Percentile.P99, 251, 0.02, SloPolicy.SuccessDefinition.HTTP_200_399_WITHOUT_TRANSPORT_ERROR, null, null, null, List.of());
         assertThat(conflict.errors(settings)).hasSize(2);
     }
     @Test void validatesResourceUnitsScopePositiveBoundsAndUniqueness() {
@@ -47,9 +48,9 @@ class SloPolicyTest {
         var memory = new SloPolicy.ResourceCondition(SloPolicy.ResourceMetric.MEMORY_WORKING_SET_MIB, 128.0,
                 cpu.scope(), cpu.aggregation(), cpu.operator());
         var valid = new SloPolicy(SloPolicy.Percentile.P95, 250, 0.01,
-                SloPolicy.SuccessDefinition.HTTP_200_399_WITHOUT_TRANSPORT_ERROR, null, null, null, java.util.List.of(cpu, memory));
+                SloPolicy.SuccessDefinition.HTTP_200_399_WITHOUT_TRANSPORT_ERROR, null, null, null, List.of(cpu, memory));
         assertThat(valid.errors(settings)).isEmpty();
-        var duplicate = new SloPolicy(valid.latencyPercentile(), 250, 0.01, valid.successDefinition(), null, null, null, java.util.List.of(cpu, cpu));
+        var duplicate = new SloPolicy(valid.latencyPercentile(), 250, 0.01, valid.successDefinition(), null, null, null, List.of(cpu, cpu));
         assertThat(duplicate.errors(settings)).contains("Configure each resource metric at most once.");
         try (var factory = Validation.buildDefaultValidatorFactory()) {
             assertThat(factory.getValidator().validate(valid)).isEmpty();

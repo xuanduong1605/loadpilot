@@ -1,5 +1,6 @@
 package dev.loadpilot.workloads;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -73,7 +74,7 @@ public final class WorkloadModels {
 
     public static List<String> detectExternalConflicts(WorkloadState state) {
         if (state == null) return List.of("Workload state is unavailable.");
-        var conflicts = new java.util.ArrayList<String>();
+        var conflicts = new ArrayList<String>();
         if (state.uid() == null || state.uid().isBlank()) conflicts.add("Workload UID is missing.");
         if (state.hpaManaged()) conflicts.add("HorizontalPodAutoscaler targets this Deployment; disable or exclude HPA before mutation.");
         if (state.gitOpsMarkers() != null && !state.gitOpsMarkers().isEmpty()) {

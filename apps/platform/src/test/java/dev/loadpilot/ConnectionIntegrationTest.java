@@ -2,29 +2,44 @@ package dev.loadpilot;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import dev.loadpilot.targets.*;
-import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.security.test.context.support.WithMockUser;
-import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import dev.loadpilot.audit.TargetAudit;
+import dev.loadpilot.integrations.ConnectionStore;
 import dev.loadpilot.integrations.WorkerCredentialVerifier;
 import dev.loadpilot.integrations.k6.ExecutionClusterClients;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.junit.jupiter.api.BeforeEach;
+import dev.loadpilot.shared.HttpRequestLog;
+import dev.loadpilot.targets.*;
+import java.io.IOException;
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
-import static org.mockito.Mockito.when;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.doReturn;
-import static org.mockito.ArgumentMatchers.*;
+import java.util.UUID;
+import okhttp3.tls.HeldCertificate;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.test.context.support.WithMockUser;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.filter.OncePerRequestFilter;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -36,7 +51,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.datasource.username=${TEST_DATABASE_USER:loadpilot_test}","spring.datasource.password=${TEST_DATABASE_PASSWORD}"})
 @AutoConfigureMockMvc @WithMockUser(username="admin",roles="OPERATOR") @Transactional
 class ConnectionIntegrationTest {
-    @Autowired dev.loadpilot.integrations.ConnectionStore connections;
+    @Autowired ConnectionStore connections;
     @Autowired MockMvc mvc; @Autowired TargetStore targets; @Autowired JdbcTemplate database; @Autowired ObjectMapper json;
     @MockitoSpyBean TargetAudit audit;
     @MockitoBean WorkerCredentialVerifier verifier;
@@ -47,9 +62,9 @@ class ConnectionIntegrationTest {
             return new WorkerCredentialVerifier.Identity("system:serviceaccount:fixture:worker", token.equals("other-account-token") ? "other-uid" : "worker-uid");
         });
     }
-    @Autowired @org.springframework.beans.factory.annotation.Qualifier("connectionRequestLimit")
-    org.springframework.boot.web.servlet.FilterRegistrationBean<org.springframework.web.filter.OncePerRequestFilter> bodyLimit;
-    Target create() { return targets.create(new TargetInput("Connection fixture " + java.util.UUID.randomUUID(),"https://fixture.example.invalid","STAGING","fixture","fixture-api","api",null,null,null),"admin"); }
+    @Autowired @Qualifier("connectionRequestLimit")
+    FilterRegistrationBean<OncePerRequestFilter> bodyLimit;
+    Target create() { return targets.create(new TargetInput("Connection fixture " + UUID.randomUUID(),"https://fixture.example.invalid","STAGING","fixture","fixture-api","api",null,null,null),"admin"); }
     @Test void kubernetesMaterialDecryptsOnlyRequiredCredentialAndRedactsDisplay() throws Exception {
         var target=create();
         mvc.perform(put("/api/integrations/targets/"+target.id()+"/connection").with(csrf()).contentType("application/json").content(input(0,1).toString())).andExpect(status().isOk());
@@ -70,7 +85,7 @@ class ConnectionIntegrationTest {
         String sealed = database.queryForObject("SELECT kubernetes_token FROM system_connection WHERE target_id=?",String.class,target.id());
         assertThat(sealed).doesNotContain("fixture-readonly-token");
         assertThat(targets.get(target.id()).credentialRef()).isEqualTo(target.id().toString());
-        mvc.perform(get(url)).andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("fixture-readonly-token"))));
+        mvc.perform(get(url)).andExpect(content().string(not(containsString("fixture-readonly-token"))));
         mvc.perform(put(url).with(csrf()).contentType("application/json").content(input(1,2).put("kubernetesToken","").toString()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2));
         assertThat(database.queryForObject("SELECT kubernetes_token FROM system_connection WHERE target_id=?",String.class,target.id())).isEqualTo(sealed);
@@ -90,7 +105,7 @@ class ConnectionIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1))
                 .andExpect(jsonPath("$.worker.revision").value(1)).andExpect(jsonPath("$.worker.version").value(1))
                 .andExpect(jsonPath("$.worker.url").value("https://127.0.0.1:18444"))
-                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("fixture-worker-token"))));
+                .andExpect(content().string(not(containsString("fixture-worker-token"))));
         assertThat(connections.kubernetesMaterial(target.id()).token()).isEqualTo("fixture-worker-token");
         assertThat(connections.kubernetesMaterial(target.id()).url()).isEqualTo("https://127.0.0.1:18444");
         assertThat(connections.material(target.id()).kubernetesToken()).isEqualTo("fixture-readonly-token");
@@ -124,9 +139,9 @@ class ConnectionIntegrationTest {
         mvc.perform(put(path).secure(true).with(csrf()).header("X-Forwarded-Proto", "https")
                 .contentType("application/json").content(initial.toString())).andExpect(status().isOk());
 
-        var draft = java.util.UUID.randomUUID();
-        var snapshot = java.util.UUID.randomUUID();
-        var run = java.util.UUID.randomUUID();
+        var draft = UUID.randomUUID();
+        var snapshot = UUID.randomUUID();
+        var run = UUID.randomUUID();
         database.update("INSERT INTO experiment_draft(id,target_id,settings,created_by) VALUES (?,?,'{}','admin')", draft, target.id());
         database.update("""
                 INSERT INTO experiment_input_snapshot(id,draft_id,draft_revision,sha256,inputs_json,created_by)
@@ -135,7 +150,7 @@ class ConnectionIntegrationTest {
         database.update("""
                 INSERT INTO experiment_run(id,snapshot_id,target_id,request_key,status,deadline_at,created_by)
                 VALUES (?,?,?,?,'RECOVERY_REQUIRED',CURRENT_TIMESTAMP + INTERVAL '1 minute','admin')
-                """, run, snapshot, target.id(), java.util.UUID.randomUUID());
+                """, run, snapshot, target.id(), UUID.randomUUID());
         var binding = new ExecutionClusterClients.Binding(target.id(), 1, "https://127.0.0.1:18444", List.of("127.0.0.1"),
                 "fixture", List.of("RECOVER"), "a".repeat(64));
         when(clusters.binding(target.id(), "fixture")).thenThrow(new ExecutionClusterClients.Problem(409, "stale"));
@@ -168,8 +183,8 @@ class ConnectionIntegrationTest {
         mvc.perform(put(url).with(csrf()).contentType("application/json").content(input(0,1).put("kubernetesUrl","https://unrelated.example.invalid").toString()))
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("DESTINATION_DENIED"));
         mvc.perform(put(url).with(csrf()).contentType("application/json").content(input(0,1).put("kubernetesCa","private-invalid-certificate").toString()))
-                .andExpect(status().isBadRequest()).andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("private-invalid-certificate"))));
-        String ca = new okhttp3.tls.HeldCertificate.Builder().commonName("certificate-only-fixture").build().certificatePem();
+                .andExpect(status().isBadRequest()).andExpect(content().string(not(containsString("private-invalid-certificate"))));
+        String ca = new HeldCertificate.Builder().commonName("certificate-only-fixture").build().certificatePem();
         mvc.perform(put(url).with(csrf()).contentType("application/json").content(input(0,1).put("kubernetesCa",ca+"\n-----BEGIN PRIVATE KEY-----\nZmFrZQ==\n-----END PRIVATE KEY-----").toString()))
                 .andExpect(status().isBadRequest());
         mvc.perform(put(url).contentType("application/json").content(input(0,1).toString())).andExpect(status().isForbidden());
@@ -183,13 +198,13 @@ class ConnectionIntegrationTest {
         var target=create(); String url="/api/integrations/targets/"+target.id()+"/connection";
         mvc.perform(put(url).with(csrf()).contentType("application/json").content("x".repeat(32769)))
                 .andExpect(status().isPayloadTooLarge()).andExpect(jsonPath("$.code").value("REQUEST_TOO_LARGE"))
-                .andExpect(header().exists(dev.loadpilot.shared.HttpRequestLog.HEADER));
-        var chunked = new org.springframework.mock.web.MockHttpServletRequest("PUT",url) {
+                .andExpect(header().exists(HttpRequestLog.HEADER));
+        var chunked = new MockHttpServletRequest("PUT",url) {
             @Override public long getContentLengthLong() { return -1; }
         };
-        chunked.setContent("x".repeat(32769).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        bodyLimit.getFilter().doFilter(chunked,new org.springframework.mock.web.MockHttpServletResponse(),(request,response)->
-                org.assertj.core.api.Assertions.assertThatThrownBy(()->request.getInputStream().readAllBytes()).isInstanceOf(java.io.IOException.class));
+        chunked.setContent("x".repeat(32769).getBytes(StandardCharsets.UTF_8));
+        bodyLimit.getFilter().doFilter(chunked,new MockHttpServletResponse(),(request,response)->
+                assertThatThrownBy(()->request.getInputStream().readAllBytes()).isInstanceOf(IOException.class));
     }
     @Test void unreadableCredentialReportsUnavailableWithoutPretendingTheProfileChanged() throws Exception {
         var target=create();String base="/api/integrations/targets/"+target.id();
@@ -197,13 +212,13 @@ class ConnectionIntegrationTest {
         database.update("UPDATE system_connection SET kubernetes_token='unreadable-ciphertext' WHERE target_id=?",target.id());
         mvc.perform(get(base+"/status")).andExpect(status().isOk()).andExpect(jsonPath("$.connectionRevision").value(1))
                 .andExpect(jsonPath("$.kubernetes.state").value("CONNECTION_UNAVAILABLE")).andExpect(jsonPath("$.pods.length()").value(0))
-                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("unreadable-ciphertext"))));
+                .andExpect(content().string(not(containsString("unreadable-ciphertext"))));
     }
     @Test @Transactional(propagation=Propagation.NOT_SUPPORTED)
     void failedAuditRollsBackEncryptedProfileAndTargetReferenceTogether() throws Exception {
         var target=create();
         try {
-            doThrow(new org.springframework.dao.DataAccessResourceFailureException("private-audit-detail"))
+            doThrow(new DataAccessResourceFailureException("private-audit-detail"))
                     .when(audit).record(anyString(),eq("CONNECTION_SAVED"),eq(target.id()));
             mvc.perform(put("/api/integrations/targets/"+target.id()+"/connection").with(csrf()).contentType("application/json").content(input(0,1).toString()))
                     .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("CONNECTION_UNAVAILABLE"));

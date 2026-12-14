@@ -3,15 +3,20 @@ package dev.loadpilot;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.loadpilot.audit.TargetAudit;
+import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.doThrow;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.*;
@@ -29,7 +34,7 @@ class SystemRegistrationTest {
     @Autowired ObjectMapper json;
     @Autowired JdbcTemplate database;
     @MockitoSpyBean TargetAudit audit;
-    final String name = "Atomic fixture " + java.util.UUID.randomUUID();
+    final String name = "Atomic fixture " + UUID.randomUUID();
     ObjectNode input() {
         var input = json.createObjectNode();
         input.putObject("system").put("name",name).put("baseUrl","http://127.0.0.1:18080/health").put("environment","STAGING")
@@ -39,12 +44,12 @@ class SystemRegistrationTest {
                 .put("prometheusUrl","").put("prometheusCa","").put("prometheusToken","").put("readOnlyAcknowledged",true);
         return input;
     }
-    org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request(ObjectNode input) {
+    MockHttpServletRequestBuilder request(ObjectNode input) {
         return post("/api/integrations/systems").with(user("admin").roles("OPERATOR")).with(csrf()).contentType("application/json").content(input.toString());
     }
     long count() { return database.queryForObject("SELECT count(*) FROM registered_target WHERE name=?", Long.class, name); }
     @AfterEach void cleanup() {
-        var ids = database.queryForList("SELECT id FROM registered_target WHERE name=?", java.util.UUID.class, name);
+        var ids = database.queryForList("SELECT id FROM registered_target WHERE name=?", UUID.class, name);
         for (var id : ids) {
             database.update("DELETE FROM access_audit WHERE object_id=?",id);
             database.update("DELETE FROM system_connection WHERE target_id=?",id);
@@ -54,7 +59,7 @@ class SystemRegistrationTest {
     @Test void createsBoundEncryptedConnectionWithBothAuditsWithoutEchoingCredentials() throws Exception {
         String body = mvc.perform(request(input())).andExpect(status().isCreated()).andExpect(header().exists("Location"))
                 .andExpect(jsonPath("$.revision").value(2)).andReturn().getResponse().getContentAsString();
-        var result = json.readTree(body); var id = java.util.UUID.fromString(result.path("id").asText());
+        var result = json.readTree(body); var id = UUID.fromString(result.path("id").asText());
         assertThat(result.path("credentialRef").asText()).isEqualTo(id.toString());
         assertThat(body).doesNotContain("fixture-readonly-token");
         assertThat(database.queryForObject("SELECT kubernetes_token FROM system_connection WHERE target_id=?",String.class,id)).doesNotContain("fixture-readonly-token");
@@ -65,10 +70,10 @@ class SystemRegistrationTest {
     @Test void failedConnectionAndFailedAuditLeaveNoPartlyRegisteredSystem() throws Exception {
         var invalid = input(); ((ObjectNode)invalid.get("connection")).put("kubernetesCa","private-invalid-ca");
         mvc.perform(request(invalid)).andExpect(status().isBadRequest()); assertThat(count()).isZero();
-        doThrow(new org.springframework.dao.DataAccessResourceFailureException("private-database-detail"))
-                .when(audit).record(anyString(),eq("CONNECTION_SAVED"),any(java.util.UUID.class));
+        doThrow(new DataAccessResourceFailureException("private-database-detail"))
+                .when(audit).record(anyString(),eq("CONNECTION_SAVED"),any(UUID.class));
         mvc.perform(request(input())).andExpect(status().isServiceUnavailable())
-                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("private-database-detail"))));
+                .andExpect(content().string(not(containsString("private-database-detail"))));
         assertThat(count()).isZero();
     }
     @Test void policyAndNestedValidationCannotBeBypassedThroughCombinedRegistration() throws Exception {

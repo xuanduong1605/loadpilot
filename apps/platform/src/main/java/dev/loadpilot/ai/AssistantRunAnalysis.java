@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.loadpilot.ai.AssistantProvider.Issue;
 import dev.loadpilot.experiments.ExperimentSnapshots.Inputs;
 import dev.loadpilot.experiments.RunResults;
+import dev.loadpilot.measurements.MeasurementService.SavedVerdict;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -96,7 +97,7 @@ class AssistantRunAnalysis {
         return analyze(operator, view, null, null);
     }
 
-    Report analyze(String operator, RunResults.View view, Inputs inputs, dev.loadpilot.measurements.MeasurementService.SavedVerdict savedVerdict) {
+    Report analyze(String operator, RunResults.View view, Inputs inputs, SavedVerdict savedVerdict) {
         List<Observation> observations = observations(view, savedVerdict);
         SloContext sloContext = buildSloContext(inputs, savedVerdict);
         if (observations.isEmpty()) return report(Status.INSUFFICIENT_DATA, view, observations, List.of(), null, sloContext);
@@ -108,8 +109,8 @@ class AssistantRunAnalysis {
     }
 
     Report compare(String operator, RunResults.View baseline, RunResults.View candidate, Inputs first, Inputs second,
-                   dev.loadpilot.measurements.MeasurementService.SavedVerdict baselineVerdict,
-                   dev.loadpilot.measurements.MeasurementService.SavedVerdict candidateVerdict) {
+                   SavedVerdict baselineVerdict,
+                   SavedVerdict candidateVerdict) {
         if (!comparable(first, second)) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                 "Choose runs with the same registered system revision, script content, requested load, and measurement and execution settings.");
         var comparison = new Comparison(candidate.runId(), candidate.status(), candidate.verdict(), first.measurementRate());
@@ -201,7 +202,7 @@ class AssistantRunAnalysis {
         return evidence;
     }
 
-    private static SloContext buildSloContext(Inputs inputs, dev.loadpilot.measurements.MeasurementService.SavedVerdict verdict) {
+    private static SloContext buildSloContext(Inputs inputs, SavedVerdict verdict) {
         if (inputs == null || inputs.settings() == null) return null;
         String pct = inputs.sloPolicy() != null && inputs.sloPolicy().latencyPercentile() != null
                 ? inputs.sloPolicy().latencyPercentile().name() : "P95";
@@ -230,7 +231,7 @@ class AssistantRunAnalysis {
         return new SloContext(pct, latMs, maxErr, warmup, measurement, captured, gap, gapKind);
     }
 
-    private static Optional<Observation> measurementObservation(dev.loadpilot.measurements.MeasurementService.SavedVerdict savedVerdict, EvidenceId id) {
+    private static Optional<Observation> measurementObservation(SavedVerdict savedVerdict, EvidenceId id) {
         if (savedVerdict == null || savedVerdict.evidence() == null) return Optional.empty();
         var ev = savedVerdict.evidence();
         if (ev.warmupExcluded() && ev.totalRequests() != null && ev.totalRequests() > 0
@@ -244,7 +245,7 @@ class AssistantRunAnalysis {
         return Optional.empty();
     }
 
-    private static List<Observation> observations(RunResults.View view, dev.loadpilot.measurements.MeasurementService.SavedVerdict savedVerdict) {
+    private static List<Observation> observations(RunResults.View view, SavedVerdict savedVerdict) {
         var observations = new ArrayList<Observation>();
         measurementObservation(savedVerdict, EvidenceId.MEASUREMENT_WINDOW).ifPresent(observations::add);
         wholeObservation(view, EvidenceId.WHOLE_RUN).ifPresent(observations::add);
@@ -354,8 +355,14 @@ class AssistantRunAnalysis {
                 .put("maxItems", observations.size())
                 .putObject("items").put("type", "string").putArray("enum");
         observations.forEach(observation -> citations.add(observation.id().name()));
-        var changes = contents.putObject("suggestedChange").put("type", "string").putArray("enum");
-        for (var change : SuggestedChange.values()) if (change.supportedBy(observations, comparing, sloContext)) changes.add(change.name());
+        var supportedChanges = new ArrayList<String>();
+        for (var change : SuggestedChange.values()) {
+            if (change.supportedBy(observations, comparing, sloContext)) supportedChanges.add(change.name());
+        }
+        if (!supportedChanges.isEmpty()) {
+            var changes = contents.putObject("suggestedChange").put("type", "string").putArray("enum");
+            supportedChanges.forEach(changes::add);
+        }
         return schema;
     }
 

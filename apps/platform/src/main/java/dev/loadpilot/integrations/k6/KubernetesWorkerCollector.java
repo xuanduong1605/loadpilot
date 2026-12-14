@@ -1,11 +1,12 @@
 package dev.loadpilot.integrations.k6;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.experiments.*;
 import io.kubernetes.client.openapi.*;
 import io.kubernetes.client.openapi.apis.*;
 import io.kubernetes.client.openapi.models.*;
-
-
+import java.time.Duration;
+import java.time.Instant;
 import java.util.*;
 
 
@@ -28,8 +29,14 @@ public final class KubernetesWorkerCollector implements AutoCloseable {
         return inspect(ticket,expected,boundJobUid).observation();
     }
     private record Read(RunObservations.Observation observation,V1PodList pods) {}
+    public record FinalRead(K6TerminalSummary.Collected collected, KubernetesWorkerLogs.PodIdentity terminatedPod) {}
     /** Final evidence from one terminated worker. Null means the terminal Job has no Pods in a complete listing. */
-    public K6TerminalSummary.Collected collectFinal(RunDispatch.Ticket ticket,V1Job expected,String boundJobUid,com.fasterxml.jackson.databind.ObjectMapper json) {
+    public K6TerminalSummary.Collected collectFinal(RunDispatch.Ticket ticket,V1Job expected,String boundJobUid,ObjectMapper json) {
+        var result=collectFinalWithPod(ticket,expected,boundJobUid,json,false);
+        return result==null?null:result.collected();
+    }
+    /** Collects final termination evidence and optionally proves the same Pod's identity for completed-log capture in one cluster inspection. */
+    public FinalRead collectFinalWithPod(RunDispatch.Ticket ticket,V1Job expected,String boundJobUid,ObjectMapper json,boolean includeTerminatedPod) {
         if(boundJobUid==null) throw new Problem(409,"A bound worker UID is required for final results.");
         var read=inspect(ticket,expected,boundJobUid);
         if(!read.observation().allWorkersTerminated()) throw new Problem(409,"Worker termination is required for final results.");
@@ -52,17 +59,20 @@ public final class KubernetesWorkerCollector implements AutoCloseable {
             var ended=states.getFirst().getState().getTerminated();
             if(ended.getStartedAt()==null || ended.getFinishedAt()==null || ended.getExitCode()==null || ended.getExitCode()<0 || ended.getExitCode()>255) throw new IllegalArgumentException();
             var started=ended.getStartedAt().toInstant();var finished=ended.getFinishedAt().toInstant();
-            if(finished.isBefore(started) || finished.isAfter(java.time.Instant.now().plusSeconds(5)) || java.time.Duration.between(started,finished).compareTo(java.time.Duration.ofSeconds(ticket.maximumSeconds()+5L))>0
+            if(finished.isBefore(started) || finished.isAfter(Instant.now().plusSeconds(5)) || Duration.between(started,finished).compareTo(Duration.ofSeconds(ticket.maximumSeconds()+5L))>0
                     || (read.observation().state()==RunLifecycle.WorkerState.SUCCEEDED && (ended.getExitCode()!=0 || !"Succeeded".equals(pod.getStatus().getPhase())))) throw new IllegalArgumentException();
             K6TerminalSummary.Summary summary=null;
             try {
                 var parsed=new K6TerminalSummary(json).parse(ended.getMessage(),ticket,expected);
-                if(parsed.durationMs()==null || parsed.durationMs()<=java.time.Duration.between(started,finished).toMillis()+1000)
+                if(parsed.durationMs()==null || parsed.durationMs()<=Duration.between(started,finished).toMillis()+1000)
                     summary=parsed;
             } catch(IllegalArgumentException invalidSummary) {
                 // The bound container is already terminated. A missing or invalid message cannot become metrics.
             }
-            return new K6TerminalSummary.Collected(pod.getMetadata().getUid(),started,finished,ended.getExitCode(),summary);
+            var collected=new K6TerminalSummary.Collected(pod.getMetadata().getUid(),started,finished,ended.getExitCode(),summary);
+            KubernetesWorkerLogs.PodIdentity terminatedPod=includeTerminatedPod
+                    ? KubernetesWorkerLogs.terminatedIdentity(ticket,expected,boundJobUid,pod) : null;
+            return new FinalRead(collected,terminatedPod);
         } catch(RuntimeException invalid) {throw new Problem(503,"Final worker identity or termination could not be verified.");}
     }
     /** Proves a single terminated Job-owned worker Pod identity under Access.READ so a separate Access.METRICS completed-log session can read its log. */
@@ -77,11 +87,6 @@ public final class KubernetesWorkerCollector implements AutoCloseable {
         } catch(IllegalArgumentException invalid) {
             throw new Problem(503,"Terminated worker Pod identity could not be verified for log capture.");
         }
-    }
-    /** @deprecated Use terminatedPod(...) under Access.READ followed by ExecutionClusterClients.openCompletedWorkerLogs(...) under Access.METRICS. */
-    @Deprecated
-    public String collectCompletedLogs(RunDispatch.Ticket ticket,V1Job expected,String boundJobUid) {
-        return null;
     }
     public KubernetesWorkerLogs.PodIdentity metricsPod(RunDispatch.Ticket ticket,V1Job expected,String boundJobUid) {
         var read=inspect(ticket,expected,boundJobUid);

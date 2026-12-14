@@ -2,8 +2,11 @@ package dev.loadpilot.experiments;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.loadpilot.scenarios.ScenarioStore;
+import dev.loadpilot.targets.TargetStore;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import java.net.URI;
 import java.security.Principal;
 import java.time.OffsetDateTime;
 import java.util.UUID;
@@ -37,7 +40,7 @@ public class ExperimentDrafts {
     public ExperimentDrafts(Store store) { this.store = store; }
     @PostMapping public ResponseEntity<Draft> create(@Valid @RequestBody Input input, Principal actor) {
         var draft = store.save(null, input, actor.getName());
-        return ResponseEntity.created(java.net.URI.create("/api/experiments/drafts/" + draft.id())).body(draft);
+        return ResponseEntity.created(URI.create("/api/experiments/drafts/" + draft.id())).body(draft);
     }
     @GetMapping("/{id}") public Draft get(@PathVariable UUID id) { return store.get(id); }
     @PutMapping("/{id}") public Draft update(@PathVariable UUID id, @Valid @RequestBody Input input, Principal actor) {
@@ -53,9 +56,9 @@ public class ExperimentDrafts {
         private final JdbcTemplate db;
         private final ObjectMapper json;
         private final ExperimentSettingsApi validation;
-        private final dev.loadpilot.scenarios.ScenarioStore scenarios;
-        private final dev.loadpilot.targets.TargetStore targets;
-        public Store(JdbcTemplate db, ObjectMapper json, ExperimentSettingsApi validation, dev.loadpilot.scenarios.ScenarioStore scenarios, dev.loadpilot.targets.TargetStore targets) {
+        private final ScenarioStore scenarios;
+        private final TargetStore targets;
+        public Store(JdbcTemplate db, ObjectMapper json, ExperimentSettingsApi validation, ScenarioStore scenarios, TargetStore targets) {
             this.db = db; this.json = json; this.validation = validation; this.scenarios = scenarios; this.targets = targets;
         }
         private ExperimentSettingsApi.Settings decode(String value) {

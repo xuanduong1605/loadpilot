@@ -2,6 +2,7 @@ package dev.loadpilot;
 
 import dev.loadpilot.experiments.*;
 import dev.loadpilot.integrations.k6.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.time.*;
 import java.util.*;
@@ -36,7 +37,7 @@ class K6RuntimeGuardTest {
             var child=command.start();
             try {
                 if(!child.waitFor(10,TimeUnit.SECONDS))throw new AssertionError("Fixed native clock fixture timed out");
-                String output=new String(child.getInputStream().readNBytes(16385),java.nio.charset.StandardCharsets.UTF_8);
+                String output=new String(child.getInputStream().readNBytes(16385),StandardCharsets.UTF_8);
                 assertThat(output.length()).isLessThanOrEqualTo(16384);
                 assertThat(child.exitValue()).as(mode+": "+output).isEqualTo(mode.equals("valid")?0:108);
                 if(mode.equals("valid"))assertThat(output).contains("\"entered\":1");else assertThat(output).doesNotContain("\"entered\":1");

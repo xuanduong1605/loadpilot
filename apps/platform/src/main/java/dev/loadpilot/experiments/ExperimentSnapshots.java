@@ -11,6 +11,7 @@ import jakarta.validation.constraints.*;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -52,7 +53,7 @@ public class ExperimentSnapshots {
     private final Store store;
     public ExperimentSnapshots(Store store) { this.store = store; }
     @GetMapping("/drafts/{id}/review") public Preview preview(@PathVariable UUID id) { return store.preview(id); }
-    @PostMapping("/drafts/{id}/finalize") public Snapshot finalizeInputs(@PathVariable UUID id, @Valid @RequestBody Finalize input, java.security.Principal actor) {
+    @PostMapping("/drafts/{id}/finalize") public Snapshot finalizeInputs(@PathVariable UUID id, @Valid @RequestBody Finalize input, Principal actor) {
         return store.finalizeInputs(id, input, actor.getName());
     }
     @GetMapping("/snapshots/{id}") public Snapshot snapshot(@PathVariable UUID id) { return store.get(id); }
@@ -94,7 +95,7 @@ public class ExperimentSnapshots {
             if (bounds == null || !validator.validate(bounds).isEmpty()) throw new ExperimentDrafts.Problem(400, "Complete and save explicit generator, precision and execution limits before reviewing inputs.");
             var profile = draft.loadProfile();
             if (profile == null || !validator.validate(profile).isEmpty()) throw new ExperimentDrafts.Problem(400, "Complete and save an explicit load profile before reviewing inputs.");
-            var errors = new java.util.ArrayList<>(bounds.errors(draft.settings(), profile)); errors.addAll(profile.errors(draft.settings()));
+            var errors = new ArrayList<>(bounds.errors(draft.settings(), profile)); errors.addAll(profile.errors(draft.settings()));
             var slo = draft.sloPolicy();
             if (slo == null || !validator.validate(slo).isEmpty()) throw new ExperimentDrafts.Problem(400, "Complete and save an explicit SLO policy before reviewing inputs.");
             if (slo.resourceConditions() == null) throw new ExperimentDrafts.Problem(400, "Explicitly choose resource conditions or no resource SLO before reviewing inputs.");

@@ -14,6 +14,8 @@ import jakarta.validation.constraints.*;
 import java.io.*;
 import java.math.BigDecimal;
 import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.Semaphore;
@@ -317,7 +319,7 @@ public class SystemInspector {
                         new Telemetry("UNAVAILABLE", now, "Prometheus", null, null, null));
             }
             // Probe query availability without inventing application SLO mappings.
-            String query = java.net.URLEncoder.encode("up{namespace=\"" + namespace + "\"}", java.nio.charset.StandardCharsets.UTF_8);
+            String query = URLEncoder.encode("up{namespace=\"" + namespace + "\"}", StandardCharsets.UTF_8);
             var result = transport.get(base + "/api/v1/query?query=" + query);
             if (result.status() != 200) {
                 return new PrometheusResult(http(result.status(), "Prometheus query API"),
@@ -360,7 +362,7 @@ public class SystemInspector {
     }
     private BigDecimal queryScalar(ReadOnlyHttp transport, String base, String promql, Instant now) {
         try {
-            String encoded = java.net.URLEncoder.encode(promql, java.nio.charset.StandardCharsets.UTF_8);
+            String encoded = URLEncoder.encode(promql, StandardCharsets.UTF_8);
             var response = transport.get(base + "/api/v1/query?query=" + encoded);
             if (response.status() != 200) return null;
             JsonNode root = json.readTree(response.body());

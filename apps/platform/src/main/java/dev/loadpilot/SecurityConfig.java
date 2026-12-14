@@ -14,10 +14,12 @@ import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.provisioning.JdbcUserDetailsManager;
 import org.springframework.security.authentication.AuthenticationServiceException;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.context.SecurityContextHolderFilter;
 import org.springframework.security.web.csrf.CsrfException;
 import org.springframework.security.web.session.HttpSessionEventPublisher;
 
@@ -35,7 +37,7 @@ class SecurityConfig {
     @Bean
     SecurityFilterChain security(HttpSecurity http, AccessResponses responses, AccessAudit audit, JdbcUserDetailsManager users) throws Exception {
         return http.requestCache(cache -> cache.disable())
-                .addFilterAfter(new IdleSessionFilter(responses), org.springframework.security.web.context.SecurityContextHolderFilter.class)
+                .addFilterAfter(new IdleSessionFilter(responses), SecurityContextHolderFilter.class)
                 .addFilterAfter(new AccountStatusFilter(users, responses), IdleSessionFilter.class)
                 .authorizeHttpRequests(a -> a.requestMatchers(HttpMethod.GET, "/actuator/health", "/api/access/csrf").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/access/login").permitAll()
@@ -55,7 +57,7 @@ class SecurityConfig {
                                 responses.identity(res, auth, req.getSession().getMaxInactiveInterval());
                             else {
                                 req.getSession().invalidate();
-                                org.springframework.security.core.context.SecurityContextHolder.clearContext();
+                                SecurityContextHolder.clearContext();
                             }
                         })
                         .failureHandler((req, res, ex) -> {

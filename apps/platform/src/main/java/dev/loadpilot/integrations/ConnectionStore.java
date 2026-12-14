@@ -2,12 +2,16 @@ package dev.loadpilot.integrations;
 
 import dev.loadpilot.audit.TargetAudit;
 import dev.loadpilot.experiments.RunIntents;
+import dev.loadpilot.targets.Target;
 import dev.loadpilot.targets.TargetStore;
 import java.io.ByteArrayInputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.Objects;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
@@ -157,7 +161,7 @@ public class ConnectionStore {
         try {
             if (CertificateFactory.getInstance("X.509").generateCertificates(new ByteArrayInputStream(value.getBytes(StandardCharsets.US_ASCII))).isEmpty())
                 throw ConnectionProblem.invalid();
-        } catch (java.security.cert.CertificateException invalid) { throw ConnectionProblem.invalid(); }
+        } catch (CertificateException invalid) { throw ConnectionProblem.invalid(); }
     }
     @Transactional
     public View save(UUID id, ConnectionInput input, String actor) {
@@ -190,7 +194,7 @@ public class ConnectionStore {
                     input.prometheusUrl(), input.prometheusCa(), promToken, id, input.revision()) != 1) throw ConnectionProblem.conflict();
         }
         String monitorRef = input.prometheusUrl().isBlank() ? null : id.toString();
-        if (!id.toString().equals(target.credentialRef()) || !java.util.Objects.equals(monitorRef, target.monitoringRef())) {
+        if (!id.toString().equals(target.credentialRef()) || !Objects.equals(monitorRef, target.monitoringRef())) {
             if (runs.hasActiveOrUnresolvedRun(id)) throw connectionInUse();
             targets.bindConnection(id, input.targetRevision(), monitorRef != null);
         }
@@ -242,7 +246,7 @@ public class ConnectionStore {
                 WHERE target_id=? AND version=? AND legacy=TRUE AND account_uid IS NULL
                 """, identity.name(), identity.uid(), namespace, id, worker.version());
     }
-    private dev.loadpilot.targets.Target lockTarget(UUID id, long expectedRevision) {
+    private Target lockTarget(UUID id, long expectedRevision) {
         database.queryForList("SELECT id FROM registered_target WHERE id=? FOR UPDATE", UUID.class, id);
         var target = targets.get(id);
         if (target.archivedAt() != null || target.revision() != expectedRevision) throw ConnectionProblem.conflict();
@@ -254,7 +258,7 @@ public class ConnectionStore {
     }
     private String origin(String value) {
         if (value.isBlank()) return "";
-        var uri = java.net.URI.create(value);
+        var uri = URI.create(value);
         return uri.getScheme() + "://" + uri.getRawAuthority();
     }
 }

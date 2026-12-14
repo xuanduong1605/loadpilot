@@ -3,6 +3,7 @@ package dev.loadpilot.experiments;
 import dev.loadpilot.integrations.k6.*;
 import java.time.Instant;
 import java.util.UUID;
+import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
@@ -10,7 +11,7 @@ import org.springframework.transaction.annotation.*;
 /** Resumes committed work; one-shot resource/activation receipts prevent duplicate external effects. */
 @Service
 public class RunStartProcessor {
-    private static final org.slf4j.Logger log=LoggerFactory.getLogger(RunStartProcessor.class);
+    private static final Logger log=LoggerFactory.getLogger(RunStartProcessor.class);
     private final StartWorkflows queue;private final RunIntents runs;private final RunDispatch dispatch;private final ExecutionPreflight preflight;private final ExecutionPlans plans;
     private final RuntimeAdmission admission;private final WorkerPreparationService preparation;private final WorkerActivationService activation;private final RunMonitorStore monitor;
     public RunStartProcessor(StartWorkflows queue,RunIntents runs,RunDispatch dispatch,ExecutionPreflight preflight,ExecutionPlans plans,RuntimeAdmission admission,WorkerPreparationService preparation,WorkerActivationService activation,RunMonitorStore monitor){this.queue=queue;this.runs=runs;this.dispatch=dispatch;this.preflight=preflight;this.plans=plans;this.admission=admission;this.preparation=preparation;this.activation=activation;this.monitor=monitor;}

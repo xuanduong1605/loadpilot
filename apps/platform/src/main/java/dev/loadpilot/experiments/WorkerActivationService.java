@@ -5,6 +5,7 @@ import dev.loadpilot.integrations.k6.*;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** Internal scoped activation facade, not runtime authorization or a public Start endpoint. */
 @Service
@@ -13,7 +14,7 @@ public class WorkerActivationService {
     public WorkerActivationService(RunIntents runs,ExecutionPlans plans,ExecutionClusterClients clients,WorkerActivationDispatch dispatch,ObjectMapper json) {this.runs=runs;this.plans=plans;this.clients=clients;this.dispatch=dispatch;this.json=json;}
     @Transactional(propagation=Propagation.NEVER)
     public WorkerActivationDispatch.Result activate(UUID runId,String expectedHash) {
-        if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("Worker activation must begin outside an existing transaction.");
+        if(TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("Worker activation must begin outside an existing transaction.");
         return dispatch.activate(runId,expectedHash,(exact,resources)->{
             var binding=plans.clusterBinding(runId);var run=runs.get(runId);
             var scope=new ExecutionClusterClients.Scope(run.targetId(),binding.connectionRevision(),binding.namespace(),run.workerName(),resources.jobUid(),ExecutionClusterClients.Access.ACTIVATE);

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.*;
 import io.kubernetes.client.openapi.*;
 import io.kubernetes.client.openapi.apis.*;
 import io.kubernetes.client.openapi.models.*;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import static dev.loadpilot.integrations.k6.KubernetesWorkerPreparer.Resource;
 
@@ -26,7 +27,7 @@ public final class KubernetesWorkerRecovery implements AutoCloseable {
     /** Two complete matching reads, or two404s. An uncertain create with no known UID is still unresolved on404. */
     public Found inspect(K6PlanEnvelope.Prepared plan,Resource resource,String expectedUid,boolean activeJobAllowed){
         try{
-            if(plan==null || plan.canonicalJson()==null || plan.canonicalJson().getBytes(java.nio.charset.StandardCharsets.UTF_8).length>524288 || !K6PlanEnvelope.hash(plan.canonicalJson()).equals(plan.sha256()))throw new Problem(409);
+            if(plan==null || plan.canonicalJson()==null || plan.canonicalJson().getBytes(StandardCharsets.UTF_8).length>524288 || !K6PlanEnvelope.hash(plan.canonicalJson()).equals(plan.sha256()))throw new Problem(409);
             var body=json.readTree(plan.canonicalJson());String ns=body.path("clusterBinding").path("namespace").asText(),name=body.path("workerName").asText();path(resource,ns,name);
             Object first=read(resource,ns,name),last=read(resource,ns,name);
             if(first==null || last==null){if(first==last)return null;throw new Problem(409);}
