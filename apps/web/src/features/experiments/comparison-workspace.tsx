@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api } from '../../lib/api';
-import { formatLoadUnit, humanize } from '../../lib/format';
+import { formatLoadUnit, formatUtcDateTime, humanize } from '../../lib/format';
 import { Button, Notice } from '../../components/form-controls';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
 import { Icon } from '../../components/icon';
@@ -101,7 +101,7 @@ export function ComparisonWorkspace() {
   const differentTargets = snapshots[0] && snapshots[1] && snapshots[0].inputs.target.id !== snapshots[1].inputs.target.id;
 
   const rows: [string, (snapshot: Snapshot) => string, { comparable?: boolean; mono?: boolean }?][] = [
-    ['Saved at', item => new Date(item.createdAt).toLocaleString(), { comparable: false }],
+    ['Saved at', item => formatUtcDateTime(item.createdAt), { comparable: false }],
     ['Service', item => item.inputs.target.name],
     ['Workload', item => `${item.inputs.target.namespace} / ${item.inputs.target.deployment} / ${item.inputs.target.container}`, { mono: true }],
     ['Script', item => item.inputs.scenario.script.name],

@@ -94,6 +94,27 @@ class GeminiAssistantProviderTest {
         }
     }
 
+    @Test void instructsRunAnalysisToGroundFindingsInObservedMetrics() throws Exception {
+        try (var fixture = new Fixture(); var assistant = fixture.provider()) {
+            var schema = json.createObjectNode().put("type", "object");
+            var evidence = json.createObjectNode().put("outcome", "FAIL");
+            fixture.reply.set("""
+                    {"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"{\\"summary\\":\\"Latency exceeded threshold.\\",\\"findings\\":[]}"}]}}]}
+                    """);
+            assertThat(assistant.analyzeRun(evidence, schema))
+                    .isEqualTo("{\"summary\":\"Latency exceeded threshold.\",\"findings\":[]}");
+            var wire = json.readTree(fixture.body.get());
+            String instructions = wire.at("/systemInstruction/parts/0/text").textValue();
+            assertThat(instructions)
+                    .contains("Clearly distinguish observed metrics from candidate causes")
+                    .contains("never label a\nlow steady requested rate as \"peak load\"")
+                    .contains("never assert unmeasured internals")
+                    .contains("Tie every suggestedCheck strictly to concrete observable data")
+                    .contains("empty findings array");
+            assertThat(json.readTree(wire.at("/contents/0/parts/0/text").textValue())).isEqualTo(evidence);
+        }
+    }
+
     @Test void distinguishesProviderRequestRejectionFromAnOutage() throws Exception {
         try (var fixture = new Fixture(); var assistant = fixture.provider()) {
             fixture.status.set(400);

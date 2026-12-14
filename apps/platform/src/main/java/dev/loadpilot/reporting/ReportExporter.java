@@ -76,6 +76,7 @@ public final class ReportExporter {
         StringBuilder sb = new StringBuilder();
         sb.append("section,field,value,unit,status,detail\n");
         row(sb, "metadata", "report_id", str(doc.reportId()), "", "", "");
+        row(sb, "metadata", "generated_at_utc", str(doc.generatedAt()), "UTC", "", "");
         row(sb, "metadata", "schema_version", doc.schemaVersion(), "", "", "");
         row(sb, "metadata", "run_id", str(doc.runId()), "", "", "");
         row(sb, "metadata", "snapshot_sha256", doc.snapshotSha256(), "", "", "");
@@ -124,7 +125,7 @@ public final class ReportExporter {
         sb.append("code{font-family:ui-monospace,monospace;font-size:12px}.badges{display:flex;gap:12px;flex-wrap:wrap;margin:8px 0}");
         sb.append(".badge{padding:4px 10px;border-radius:999px;background:#f1f5f9;font-size:13px;font-weight:600}</style></head><body>");
         sb.append("<h1>Loadpilot Immutable Experiment Report</h1>");
-        sb.append("<p>Generated ").append(escapeHtml(str(doc.generatedAt()))).append(" by ").append(escapeHtml(doc.generatedBy())).append("</p>");
+        sb.append("<p>Generated ").append(escapeHtml(str(doc.generatedAt()))).append(" (UTC) by ").append(escapeHtml(doc.generatedBy())).append("</p>");
         sb.append("<div class=\"badges\">");
         sb.append("<span class=\"badge\">Execution: ").append(escapeHtml(doc.executionStatus())).append("</span>");
         sb.append("<span class=\"badge\">SLO Verdict: ").append(escapeHtml(doc.sloVerdict())).append("</span>");

@@ -1,9 +1,11 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { api, mutate } from '../../lib/api';
-import { humanize } from '../../lib/format';
+import { formatUtcDateTime, formatUtcWindowRange, humanize } from '../../lib/format';
 import { Button, Notice } from '../../components/form-controls';
+import controls from '../../components/form-controls.module.css';
 import { StatusBadge } from '../../components/console-ui';
 import { Icon } from '../../components/icon';
 import runStyles from './run-monitor.module.css';
@@ -28,10 +30,14 @@ export type VerdictView = {
   evidence: {
     source: string;
     scope: string;
+    windowStartAt?: string | null;
+    windowEndAt?: string | null;
     warmupExcluded: boolean;
     requestedLoadRate: number | null;
     requestedLoadUnit: string | null;
     achievedLoadRate: number | null;
+    totalRequests?: number | null;
+    failedRequests?: number | null;
     coverageRatio: number | null;
     freshnessSeconds: number | null;
     generatorSaturated: boolean;
@@ -79,11 +85,19 @@ export function SloVerdictCard({
   runId,
   refreshKey,
   canEvaluate,
+  snapshotId,
+  warmupSeconds,
+  measurementSeconds,
+  cleanupVerified,
   onVerdict,
 }: {
   runId: string;
   refreshKey: string;
   canEvaluate: boolean;
+  snapshotId?: string;
+  warmupSeconds?: number | null;
+  measurementSeconds?: number | null;
+  cleanupVerified?: boolean;
   onVerdict?: (verdict: VerdictView | undefined) => void;
 }) {
   const [view, setView] = useState<VerdictView>();
@@ -214,19 +228,54 @@ export function SloVerdictCard({
 
         {!evalData ? (
           <div className={runStyles.aiBar}>
-            <p className={runStyles.cardNote}>
-              Execution status ({humanize(view.executionStatus)}) is separate from the SLO verdict.
-              {canEvaluate ? ' Run deterministic evaluation to validate evidence and check configured thresholds.' : ' Complete the run with saved evidence to evaluate.'}
-            </p>
-            {canEvaluate && (
-              <Button variant="secondary" busy={busy} onClick={() => void runEvaluate()}>
-                {busy ? 'Evaluating…' : 'Evaluate SLO'}
-              </Button>
-            )}
+            <div className={runStyles.cardNote}>
+              {view.executionStatus === 'COMPLETED' && (measurementSeconds ?? 0) > 0 && (warmupSeconds ?? 0) > 0 ? (
+                <>
+                  <p>
+                    This run configured a <strong>{measurementSeconds} s</strong> post-warm-up measurement window (after{' '}
+                    <strong>{warmupSeconds} s</strong> warm-up), but no post-warm-up worker log evidence was stored
+                    {cleanupVerified ? ' before worker cleanup' : ''}.
+                  </p>
+                  <p>
+                    {canEvaluate
+                      ? 'Re-evaluating from the saved whole-run summary cannot exclude warm-up and will record Insufficient data. Run an exact repeat to capture a fresh post-warm-up measurement window.'
+                      : 'No recoverable worker evidence remains for this historical run. Run an exact repeat to capture fresh measurement-window evidence.'}
+                  </p>
+                </>
+              ) : (
+                <p>
+                  Execution status ({humanize(view.executionStatus)}) is separate from the SLO verdict.
+                  {canEvaluate
+                    ? (warmupSeconds === 0
+                      ? ' Warm-up was 0 s, so deterministic evaluation can validate the saved whole-run summary against configured thresholds.'
+                      : ' Run deterministic evaluation to validate saved evidence against configured thresholds.')
+                    : ' Complete the run with saved evidence to evaluate.'}
+                </p>
+              )}
+            </div>
+            <div className={runStyles.aiBarActions}>
+              {view.executionStatus === 'COMPLETED' && snapshotId && (warmupSeconds ?? 0) > 0 && (
+                <Link className={controls.button} href={`/experiments/review/?snapshot=${encodeURIComponent(snapshotId)}&repeat=1`}>
+                  <Icon name="refresh" width={14} height={14} />Run exact repeat
+                </Link>
+              )}
+              {canEvaluate && (
+                <Button variant="secondary" busy={busy} onClick={() => void runEvaluate()}>
+                  {busy
+                    ? 'Evaluating…'
+                    : (warmupSeconds ?? 0) > 0 && (measurementSeconds ?? 0) > 0
+                      ? 'Record Insufficient data'
+                      : 'Evaluate SLO'}
+                </Button>
+              )}
+            </div>
           </div>
         ) : (
           <div className={runStyles.verdictBody}>
-            <p className={runStyles.cardNote}>{evalData.summary}</p>
+            <p className={runStyles.cardNote}>
+              {evalData.summary}
+              {view.evaluatedAt && <> · Evaluated {formatUtcDateTime(view.evaluatedAt)}</>}
+            </p>
 
             {!evalData.validity.valid && evalData.validity.reasons.length > 0 && (
               <Notice title="Evidence validity gate not met" tone="info">
@@ -239,6 +288,21 @@ export function SloVerdictCard({
             )}
 
             <dl className={runStyles.kvGridWide}>
+              {ev?.windowStartAt && ev?.windowEndAt && (
+                <div className={runStyles.kvItem}>
+                  <dt>Evaluated window</dt>
+                  <dd title={`${ev.windowStartAt} → ${ev.windowEndAt}`}>{formatUtcWindowRange(ev.windowStartAt, ev.windowEndAt)}</dd>
+                </div>
+              )}
+              {ev?.totalRequests != null && (
+                <div className={runStyles.kvItem}>
+                  <dt>Window HTTP requests</dt>
+                  <dd>
+                    {fmtNum(ev.totalRequests, 0)}
+                    {ev.failedRequests != null ? ` (${fmtNum(ev.failedRequests, 0)} failed)` : ''}
+                  </dd>
+                </div>
+              )}
               <div className={runStyles.kvItem}>
                 <dt>Requested vs achieved load</dt>
                 <dd>

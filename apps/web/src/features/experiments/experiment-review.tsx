@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { ApiError, api, mutate } from '../../lib/api';
-import { formatLoadUnit, humanize, UUID_PATTERN } from '../../lib/format';
+import { formatLoadUnit, formatUtcDateTime, humanize, UUID_PATTERN } from '../../lib/format';
 import { requestId } from '../../lib/request-id';
 import { Button, Notice } from '../../components/form-controls';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
@@ -199,19 +199,37 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
               : 'Runtime admission is unavailable'}>
               {readiness.message}
               {readiness.runtimeProfileSha256 && (
-                <> Profile hash: <code>{readiness.runtimeProfileSha256.slice(0, 12)}</code>.</>
+                <> Profile hash: <code>{readiness.runtimeProfileSha256.slice(0, 16)}</code>.</>
               )}
               {readiness.runtimeEvidenceValidUntil && (
-                <> Valid until: {new Date(readiness.runtimeEvidenceValidUntil).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC.</>
+                <> Receipt valid until: {formatUtcDateTime(readiness.runtimeEvidenceValidUntil)}.</>
+              )}
+              {readiness.workerTokenExpiresAt && (
+                <> Worker token expires: {formatUtcDateTime(readiness.workerTokenExpiresAt)}.</>
               )}
             </Notice>
-            {readiness.gate === 'WORKER_CONNECTION_NOT_READY' && (
-              <div className={summary.actions}>
-                <Link className={`${controls.button} ${controls.secondary}`} href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
-                  Renew worker credential <Icon name="arrow" width={14} height={14} />
-                </Link>
-              </div>
+            {readiness.gate === 'RUNTIME_EVIDENCE_MISSING' && (
+              <p className={summary.inlineNote}>
+                <strong>Recovery steps:</strong>{' '}
+                {readiness.runtimeEvidenceFailureKind === 'SIGNATURE_INVALID'
+                  ? 'Confirm the platform RUNTIME_TRUSTED_KEYS_JSON matches the Ed25519 issuer key, export the current scope from '
+                  : readiness.runtimeEvidenceFailureKind === 'POLICY_MISMATCH'
+                    ? 'The cluster or runtime policy changed since signing. Export a fresh scope from '
+                    : readiness.runtimeEvidenceFailureKind === 'EXPIRED'
+                      ? 'The previous signed receipt expired. Export the current scope from '
+                      : 'Export the probe scope from '}
+                <code>/api/experiments/snapshots/{snapshot.id}/runtime-probe-scope</code>, run{' '}
+                <code>runtime-probe-tool begin → prepare → capture → publish</code> for profile{' '}
+                <code>{readiness.runtimeProfileSha256 ? readiness.runtimeProfileSha256.slice(0, 16) : 'current'}</code>,
+                then click <strong>Check again</strong>.
+              </p>
             )}
+            <div className={summary.actions}>
+              <Link className={`${controls.button} ${controls.secondary}`} href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
+                {readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Renew worker credential' : 'Manage worker credential'}{' '}
+                <Icon name="arrow" width={14} height={14} />
+              </Link>
+            </div>
           </>
         )}
 
@@ -219,21 +237,28 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
           <>
             {readiness?.workerTokenExpiringSoon && readiness.workerTokenExpiresAt && (
               <Notice title="Worker token expires soon">
-                The saved worker token expires at {new Date(readiness.workerTokenExpiresAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC.{' '}
+                The saved worker token expires at {formatUtcDateTime(readiness.workerTokenExpiresAt)}.{' '}
                 <Link href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
                   Renew in service worker settings
                 </Link>{' '}
                 before starting a longer run.
               </Notice>
             )}
-            {!readiness?.workerTokenExpiringSoon && readiness?.workerTokenExpiresAt && (
+            {(readiness?.workerTokenExpiresAt || readiness?.runtimeProfileSha256 || readiness?.runtimeEvidenceValidUntil) && (
               <p className={summary.inlineNote}>
-                Worker credential verified · expires {new Date(readiness.workerTokenExpiresAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC.{' '}
-                <Link href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
-                  Manage worker credential
-                </Link>
+                {readiness.workerTokenExpiresAt && (
+                  <>
+                    Worker credential verified · expires {formatUtcDateTime(readiness.workerTokenExpiresAt)} ·{' '}
+                    <Link href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
+                      Manage worker credential
+                    </Link>
+                  </>
+                )}
+                {readiness.runtimeProfileSha256 && (
+                  <>{readiness.workerTokenExpiresAt ? ' · ' : ''}Profile <code>{readiness.runtimeProfileSha256.slice(0, 12)}</code></>
+                )}
                 {readiness.runtimeEvidenceValidUntil && (
-                  <> · Signed runtime receipt valid until {new Date(readiness.runtimeEvidenceValidUntil).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC.</>
+                  <> · Signed receipt valid until {formatUtcDateTime(readiness.runtimeEvidenceValidUntil)}</>
                 )}
               </p>
             )}
@@ -339,7 +364,7 @@ function InputDetails({ inputs, sha256 }: Preview) {
         <summary>Exact saved script source &amp; hashes</summary>
         <div className={summary.moreBody}>
           <SummaryRows rows={[
-            ['Approved by', `${scenario.approvedBy} · ${new Date(scenario.approvedAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC`],
+            ['Approved by', `${scenario.approvedBy} · ${formatUtcDateTime(scenario.approvedAt)}`],
             ['Policy version', scenario.policyVersion],
             ['Script SHA-256', <code>{scenario.script.sha256}</code>],
             ['Input SHA-256', <code>{sha256}</code>],

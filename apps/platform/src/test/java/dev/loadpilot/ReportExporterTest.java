@@ -63,8 +63,10 @@ class ReportExporterTest {
         assertThat(html).contains("Execution: COMPLETED");
         assertThat(html).contains("SLO Verdict: PASS");
         assertThat(html).contains("Restoration: RESTORED");
+        assertThat(html).contains("2026-12-10T15:00:00Z (UTC)");
 
         String csv = ReportExporter.toCsv(doc);
+        assertThat(csv).contains("metadata,generated_at_utc,2026-12-10T15:00:00Z,UTC");
         assertThat(csv).contains("'=cmd|'/C calc'!A0");
         assertThat(csv).contains("'+SUM(A1:A2)");
         assertThat(csv).doesNotContain("supersecret");

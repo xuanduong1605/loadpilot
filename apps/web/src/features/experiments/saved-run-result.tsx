@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAssistantDock } from '../../components/assistant-dock';
 import { api, mutate } from '../../lib/api';
-import { humanize, UUID_PATTERN } from '../../lib/format';
+import { formatUtcDateTime, formatUtcWindowRange, humanize, UUID_PATTERN } from '../../lib/format';
 import { requestId } from '../../lib/request-id';
 import { Button, Notice } from '../../components/form-controls';
 import { StatusBadge } from '../../components/console-ui';
@@ -65,6 +65,7 @@ export type SavedResultSnapshot = {
   verdictLatencyPercentile?: string | null;
   verdictLatencyMs?: number | null;
   verdictThroughputRps?: number | null;
+  verdictRequests?: number | null;
   verdictErrorRatio?: number | null;
   verdictWarmupExcluded?: boolean | null;
   verdictScope?: string | null;
@@ -73,23 +74,14 @@ export type SavedResultSnapshot = {
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 2 });
 
-function formatWindowRange(from: string, until: string) {
-  const start = new Date(from);
-  const end = new Date(until);
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return `${from} – ${until}`;
-  const seconds = Math.max(0, Math.round((end.getTime() - start.getTime()) / 1000));
-  const timeFmt = (d: Date) => d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
-  const dateFmt = (d: Date) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-  if (start.toDateString() === end.toDateString()) {
-    return `${dateFmt(start)}, ${timeFmt(start)} – ${timeFmt(end)} (${seconds} s)`;
-  }
-  return `${dateFmt(start)} ${timeFmt(start)} – ${dateFmt(end)} ${timeFmt(end)} (${seconds} s)`;
-}
-
-export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
+export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmupSeconds, measurementSeconds, cleanupVerified, onSnapshot }: {
   runId: string;
   refreshKey: string;
   completed: boolean;
+  snapshotId?: string;
+  warmupSeconds?: number | null;
+  measurementSeconds?: number | null;
+  cleanupVerified?: boolean;
   onSnapshot?: (snapshot: SavedResultSnapshot | undefined) => void;
 }) {
   const dock = useAssistantDock();
@@ -168,6 +160,7 @@ export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
       verdictLatencyPercentile: verdict?.evaluation?.selectedLatencyPercentile ?? null,
       verdictLatencyMs: verdict?.evaluation?.selectedLatencyMs ?? null,
       verdictThroughputRps: verdict?.evaluation?.totalThroughputRps ?? null,
+      verdictRequests: verdict?.evidence?.totalRequests ?? null,
       verdictErrorRatio: verdict?.evaluation?.errorRatio ?? null,
       verdictWarmupExcluded: verdict?.evidence?.warmupExcluded ?? null,
       verdictScope: verdict?.evidence?.scope ?? null,
@@ -258,7 +251,7 @@ export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
               <dl className={partial ? runStyles.kvGrid : runStyles.kvGridWide}>
                 <div className={partial ? `${runStyles.kvItem} ${runStyles.kvItemWide}` : runStyles.kvItem}>
                   <dt>Execution window</dt>
-                  <dd title={`${whole.startedAt} → ${whole.finishedAt}`}>{formatWindowRange(whole.startedAt, whole.finishedAt)}</dd>
+                  <dd title={`${whole.startedAt} → ${whole.finishedAt}`}>{formatUtcWindowRange(whole.startedAt, whole.finishedAt)}</dd>
                 </div>
                 <div className={runStyles.kvItem}>
                   <dt>HTTP requests</dt>
@@ -287,7 +280,13 @@ export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
                   <dd>
                     {wholeSummary.iterations != null ? number.format(wholeSummary.iterations) : 'Not reported'}
                     {' / '}
-                    {wholeSummary.droppedIterations != null ? number.format(wholeSummary.droppedIterations) : 'Not reported'}
+                    {wholeSummary.droppedIterations != null
+                      ? number.format(wholeSummary.droppedIterations)
+                      : (
+                        <abbr title="k6 omits the whole-run dropped_iterations counter when zero iterations were dropped or when the summary did not report it. Check the SLO verdict card below for the reconciled post-warm-up window count.">
+                          Not reported
+                        </abbr>
+                      )}
                   </dd>
                 </div>
               </dl>
@@ -314,7 +313,7 @@ export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
               <dl className={runStyles.kvGrid}>
                 <div className={`${runStyles.kvItem} ${runStyles.kvItemWide}`}>
                   <dt>Sample window</dt>
-                  <dd title={`${partial.windowFrom} → ${partial.windowUntil}`}>{formatWindowRange(partial.windowFrom, partial.windowUntil)}</dd>
+                  <dd title={`${partial.windowFrom} → ${partial.windowUntil}`}>{formatUtcWindowRange(partial.windowFrom, partial.windowUntil)}</dd>
                 </div>
                 <div className={runStyles.kvItem}>
                   <dt>Achieved rate</dt>
@@ -339,6 +338,10 @@ export function SavedRunResult({ runId, refreshKey, completed, onSnapshot }: {
         runId={runId}
         refreshKey={refreshKey}
         canEvaluate={completed && Boolean(wholeSummary)}
+        snapshotId={snapshotId}
+        warmupSeconds={warmupSeconds}
+        measurementSeconds={measurementSeconds}
+        cleanupVerified={cleanupVerified}
         onVerdict={handleVerdict}
       />
 
@@ -407,7 +410,7 @@ function RunComparisonPicker({ baseline, providerName, busy, disabled, error, an
         aria-describedby="run-comparison-disclosure" onChange={event => setSelected(event.target.value)}>
         <option value="">Choose a compatible run</option>
         {runs.items.map(run => <option key={run.id} value={run.id}>
-          {run.targetName ?? 'Unnamed service'} · {run.displayName ?? recordLabel(run)} · {new Date(run.listedAt).toLocaleString()}
+          {run.targetName ?? 'Unnamed service'} · {run.displayName ?? recordLabel(run)} · {formatUtcDateTime(run.listedAt)}
         </option>)}
       </select>
     </>}
@@ -428,7 +431,7 @@ function RunComparisonPicker({ baseline, providerName, busy, disabled, error, an
           <ul className={runStyles.cardNote}>
             {mismatches.slice(0, 3).map(item => (
               <li key={item.id}>
-                <strong>{item.scriptName ?? 'Run'}</strong> ({new Date(item.listedAt).toLocaleString()}): {item.reasons.join(' ')}
+                <strong>{item.scriptName ?? 'Run'}</strong> ({formatUtcDateTime(item.listedAt)}): {item.reasons.join(' ')}
               </li>
             ))}
           </ul>

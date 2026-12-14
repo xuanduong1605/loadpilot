@@ -61,12 +61,17 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
             The whole-run summary includes warm-up. A partial HTTP window is a historical sample. Only a valid
             MEASUREMENT_WINDOW (and COMPARISON_MEASUREMENT_WINDOW) excludes warm-up. Treat error and latency metrics as
             scoped to their own evidence. Respect k6DurationSeconds vs podSpanSeconds and the labeled rateDenominator when
-            interpreting throughput and counts. Do not infer a confirmed cause, add numeric limits, propose other changes in
-            free text, or advise starting an unreviewed experiment.
+            interpreting throughput and counts. Clearly distinguish observed metrics from candidate causes: never label a
+            low steady requested rate as "peak load" and never assert unmeasured internals (such as thread pools, locks, or
+            request serialization) as established causes. Tie every suggestedCheck strictly to concrete observable data or
+            telemetry it would collect (such as target pod CPU/memory metrics, server-side latency traces, or a controlled
+            repeat run). Do not infer a confirmed cause, add numeric limits, propose other changes in free text, or advise
+            starting an unreviewed experiment.
             When COMPARISON_WHOLE_RUN or COMPARISON_MEASUREMENT_WINDOW is present, cite both runs for each finding.
             The common configured rate describes requested load. Actual achieved load and comparable system conditions are
             unverified unless measured. Use windowSeconds to interpret counts and do not treat unequal windows as matched.
-            Do not recommend CPU or replica changes. If the evidence supports no defensible hypothesis and check, return an empty findings array.
+            Do not recommend CPU or replica changes. When the supplied metrics only show a threshold breach without deeper
+            system telemetry, keep findings minimal or return an empty findings array rather than speculating.
             """;
     private static final String SCRIPT_INSTRUCTIONS = """
             Interpret a read-only goal as GET or HEAD checks. Each check has only a method and an expectedStatus.

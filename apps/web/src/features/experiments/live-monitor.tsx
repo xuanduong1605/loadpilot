@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { api, mutate } from '../../lib/api';
-import { formatLoadUnit, humanize, UUID_PATTERN } from '../../lib/format';
+import { formatLoadUnit, formatUtcDateTime, humanize, UUID_PATTERN } from '../../lib/format';
 import { Button, Notice } from '../../components/form-controls';
 import { Icon } from '../../components/icon';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
@@ -60,6 +60,7 @@ type Metric = {
   };
   http: {
     state: string; message: string; requestsPerSecond: number | null; p95LatencyMs: number | null; errorRatio: number | null;
+    requestCount?: number | null;
     collectedAt: string; windowFrom: string | null; windowUntil: string | null; source: string; coverage: string;
     identity: { runId: string; attemptId: string; shardId: string; jobUid: string } | null;
   };
@@ -74,6 +75,7 @@ type RunSnapshot = {
     mode: string;
     loadUnit: string;
     measurementRate?: number;
+    measurementSeconds?: number;
     target: { name: string; environment: string; namespace: string; deployment: string; container: string; baseUrl: string };
     scenario: { script: { name: string; version: number } };
     settings: Record<string, number>;
@@ -254,20 +256,33 @@ export function LiveMonitor() {
         ? 'Partial / live sample'
         : `Awaiting ${sloPercentile.toLowerCase()}`;
 
-  const headlineRps = savedSummary?.verdictThroughputRps
-    ?? (httpReady ? metrics?.http.requestsPerSecond : null)
-    ?? savedSummary?.wholeRps
-    ?? savedSummary?.partialRps
-    ?? null;
-  const rpsScope = savedSummary?.verdictThroughputRps != null
-    ? 'Measurement window'
+  const throughput = savedSummary?.verdictThroughputRps != null
+    ? {
+        rate: savedSummary.verdictThroughputRps,
+        count: savedSummary.verdictRequests ?? null,
+        scope: savedSummary.verdictWarmupExcluded ? 'Measurement window' : 'Evaluated whole run',
+      }
     : httpReady && metrics?.http.requestsPerSecond != null
-      ? 'Live sample'
+      ? {
+          rate: metrics.http.requestsPerSecond,
+          count: metrics.http.requestCount ?? null,
+          scope: 'Live sample',
+        }
       : savedSummary?.wholeRps != null
-        ? 'Whole-run average'
+        ? {
+            rate: savedSummary.wholeRps,
+            count: savedSummary.wholeRequests ?? null,
+            scope: 'Whole-run average',
+          }
         : savedSummary?.partialRps != null
-          ? 'Partial sample'
-          : null;
+          ? {
+              rate: savedSummary.partialRps,
+              count: savedSummary.partialRequests ?? null,
+              scope: 'Partial sample',
+            }
+          : { rate: null, count: null, scope: null };
+  const headlineRps = throughput.rate;
+  const rpsScope = throughput.scope;
 
   const headlineError = savedSummary?.verdictErrorRatio
     ?? savedSummary?.wholeErrorRatio
@@ -404,7 +419,7 @@ export function LiveMonitor() {
                   <> Reason: {monitoring.monitor.lastObservationReason}</>
                 )}
                 {monitoring?.monitor.lastObservedAt && (
-                  <> ({new Date(monitoring.monitor.lastObservedAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC)</>
+                  <> ({formatUtcDateTime(monitoring.monitor.lastObservedAt)})</>
                 )}
               </Notice>
             )}
@@ -471,9 +486,11 @@ export function LiveMonitor() {
                   {headlineRps != null ? <>{fmtNum(headlineRps)}<span className={runStyles.kpiUnit}>req/s</span></> : '—'}
                 </dd>
                 <span className={runStyles.kpiSub}>
-                  {savedSummary?.wholeRequests != null
-                    ? `${savedSummary.wholeRequests.toLocaleString('en')} requests${rpsScope ? ` · ${rpsScope}` : ''}`
-                    : requestedRate != null ? `Scheduled ${fmtNum(requestedRate)} ${requestedUnitLabel}` : 'Awaiting samples'}
+                  {throughput.count != null
+                    ? `${throughput.count.toLocaleString('en')} requests${rpsScope ? ` · ${rpsScope}` : ''}`
+                    : rpsScope
+                      ? rpsScope
+                      : requestedRate != null ? `Scheduled ${fmtNum(requestedRate)} ${requestedUnitLabel}` : 'Awaiting samples'}
                 </span>
               </div>
               <div className={runStyles.kpiCard}>
@@ -545,6 +562,10 @@ export function LiveMonitor() {
                 runId={runId}
                 refreshKey={`${run.revision}-${monitoring?.monitor.finished ? 'done' : 'open'}-${retry}`}
                 completed={run.status === 'COMPLETED'}
+                snapshotId={run.snapshotId}
+                warmupSeconds={snapshot?.inputs.settings.warmupSeconds ?? null}
+                measurementSeconds={snapshot?.inputs.measurementSeconds ?? null}
+                cleanupVerified={cleanupVerified}
                 onSnapshot={setSavedSummary}
               />
             )}
@@ -590,8 +611,8 @@ export function LiveMonitor() {
                     <dd>{metrics?.resources.source ?? 'Unavailable'}</dd>
                   </div>
                   <div className={runStyles.kvItem}>
-                    <dt>Deadline (UTC)</dt>
-                    <dd>{new Date(run.deadlineAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC</dd>
+                    <dt>Deadline</dt>
+                    <dd>{formatUtcDateTime(run.deadlineAt)}</dd>
                   </div>
                 </dl>
                 <div className={runStyles.provenanceActions}>
