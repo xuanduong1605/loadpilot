@@ -31,11 +31,12 @@ function displayValue(field: string, value: number | null | undefined) {
   return field === 'latencyPercentile' ? `p${value}` : String(value);
 }
 
-export function SettingsAssistant({ read, apply, labels, disabled }: {
+export function SettingsAssistant({ read, apply, labels, disabled, providerName }: {
   read: () => SettingsSnapshot;
   apply: (changes: SettingsChange[], profile?: LoadProfile) => void;
   labels: Readonly<Record<string, string>>;
   disabled: boolean;
+  providerName?: string;
 }) {
   const [goal, setGoal] = useState('');
   const [busy, setBusy] = useState(false);
@@ -92,7 +93,9 @@ export function SettingsAssistant({ read, apply, labels, disabled }: {
           aria-describedby="settings-goal-hint" onChange={event => {
             event.stopPropagation(); setGoal(event.target.value); setResult(undefined); setError(''); setNotice('');
           }} />
-        <span id="settings-goal-hint" className={controls.hint}>Keep credentials out of the goal text.</span>
+        <span id="settings-goal-hint" className={controls.hint}>
+          Provider: {providerName ?? 'Google Gemini'} · Sends only your goal text and current numeric form bounds (no credentials or URLs). Preview is not saved to chat history.
+        </span>
       </div>
       <div className={summary.actions}>
         <Button variant="secondary" busy={busy} disabled={disabled || !goal.trim()} onClick={() => void requestPreview()}>

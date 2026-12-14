@@ -610,11 +610,25 @@ export function ExperimentSettingsForm({
                   {scriptError && <Notice title="Cannot load script" tone="error">{scriptError}</Notice>}
                   {script && (
                     <div className={styles.selectionPreview}>
-                      <strong>{script.name}</strong>
+                      <strong>{script.name} (v{script.version})</strong>
                       <div className={styles.previewBadges}>
                         <StatusBadge tone={script.approved ? 'success' : 'warning'}>
                           {script.approved ? 'Approved' : 'Needs approval'}
                         </StatusBadge>
+                        {(listedScript?.latestVersion ?? latest?.version ?? script.version) > script.version && (
+                          <Button
+                            variant="secondary"
+                            onClick={() => {
+                              const newest = listedScript?.latestVersion ?? latest?.version;
+                              if (newest) {
+                                setScenarioVersion(String(newest));
+                                setDirty(true); setSaved(false); setReview(undefined);
+                              }
+                            }}
+                          >
+                            Use latest (v{listedScript?.latestVersion ?? latest?.version})
+                          </Button>
+                        )}
                         <Link className={styles.inlineLink} href={`/scenarios/editor/?id=${encodeURIComponent(script.scenarioId)}`}>
                           Open editor <Icon name="arrow" width={13} height={13} />
                         </Link>

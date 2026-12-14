@@ -284,15 +284,27 @@ export function LiveMonitor() {
 
   const cleanupVerified = Boolean(monitoring?.monitor.finished && monitoring.monitor.cleanupVerified);
   const noWorkerCreated = Boolean(monitoring?.monitor.finished && monitoring.monitor.outcome === 'NO_WORKER');
-  const cleanupPending = Boolean(monitoring?.enabled && isFinished && !monitoring.monitor.finished);
+  const cleanupPending = Boolean(!isFinished || (monitoring?.enabled && isFinished && !monitoring.monitor.finished));
   const cleanupLabel = cleanupVerified
     ? 'Cleanup verified'
     : noWorkerCreated
       ? 'No worker created'
-      : cleanupPending
-        ? 'Verifying cleanup…'
-        : 'Cleanup unverified';
-  const cleanupTone = cleanupVerified ? 'success' : cleanupPending ? 'warning' : 'neutral';
+      : !isFinished
+        ? 'Cleanup pending'
+        : cleanupPending
+          ? 'Verifying cleanup…'
+          : 'Cleanup unverified';
+  const cleanupTone = cleanupVerified ? 'success' : !isFinished ? 'info' : cleanupPending ? 'warning' : 'neutral';
+
+  const resourceDiagnostic = isFinished
+    ? 'Live polling ended (separate from HTTP SLO)'
+    : metrics?.resources.state === 'SCOPE_CHANGED'
+      ? 'Target metadata changed (separate from HTTP SLO)'
+      : metrics?.resources.state === 'INCOMPLETE'
+        ? 'Incomplete or stale pod metrics (separate from HTTP SLO)'
+        : metrics?.resources.state === 'UNAVAILABLE' || metrics?.resources.state === 'WAITING'
+          ? (metrics.resources.message || 'Resource metrics unavailable (separate from HTTP SLO)')
+          : 'Metrics API unavailable (separate from HTTP SLO)';
 
   const runDisplay = snapshot
     ? resolveRunResultName(
@@ -385,10 +397,11 @@ export function LiveMonitor() {
                 tone={monitoring?.reconcilingAutomatically ? 'info' : 'error'}
               >
                 {monitoring?.reconcilingAutomatically
-                  ? 'The platform is retrying worker observation and cleanup in the background. No manual action is needed unless this persists.'
+                  ? 'The platform is retrying worker observation and cleanup in the background without starting a duplicate run. No manual action is needed unless this persists.'
                   : 'Automatic reconciliation is paused or blocked. Check the worker connection and cluster namespace before retrying.'}
+                {' '}Last verified worker state: <strong>{run.workerState ? humanize(run.workerState) : 'Not observed'}</strong>.
                 {monitoring?.monitor.lastObservationReason && (
-                  <> Last observation: {monitoring.monitor.lastObservationReason}</>
+                  <> Reason: {monitoring.monitor.lastObservationReason}</>
                 )}
                 {monitoring?.monitor.lastObservedAt && (
                   <> ({new Date(monitoring.monitor.lastObservedAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC)</>
@@ -476,7 +489,7 @@ export function LiveMonitor() {
                   {cpuMillicores != null ? <>{fmtNum(cpuMillicores)}<span className={runStyles.kpiUnit}>mCPU</span></> : '—'}
                 </dd>
                 <span className={runStyles.kpiSub}>
-                  {cpuRequestSum != null ? `${fmtNum(cpuRequestSum)} mCPU requested` : metrics?.resources.container ? `Container: ${metrics.resources.container}` : 'Unavailable'}
+                  {cpuRequestSum != null ? `${fmtNum(cpuRequestSum)} mCPU requested` : cpuReady && metrics?.resources.container ? `Container: ${metrics.resources.container}` : resourceDiagnostic}
                 </span>
               </div>
               <div className={runStyles.kpiCard}>
@@ -485,7 +498,7 @@ export function LiveMonitor() {
                   {memoryMiB != null ? <>{fmtNum(memoryMiB)}<span className={runStyles.kpiUnit}>MiB</span></> : '—'}
                 </dd>
                 <span className={runStyles.kpiSub}>
-                  {cpuReady && metrics?.resources.pods.length ? `${metrics.resources.pods.length} pods · ${metrics.resources.source}` : 'Unavailable'}
+                  {cpuReady && metrics?.resources.pods.length ? `${metrics.resources.pods.length} pods · ${metrics.resources.source}` : resourceDiagnostic}
                 </span>
               </div>
             </dl>
@@ -493,11 +506,16 @@ export function LiveMonitor() {
             {showLiveCharts && (
               <section aria-label="Live telemetry">
                 <div className={runStyles.sectionHeader}>
-                  <h2>Live telemetry</h2>
+                  <h2>{isFinished ? 'Retained live telemetry' : 'Live telemetry'}</h2>
                   <StatusBadge tone={isFinished ? 'neutral' : 'info'}>
-                    {isFinished ? 'Observed during run' : 'Live · polling'}
+                    {isFinished ? 'Live polling ended' : 'Live · polling'}
                   </StatusBadge>
                 </div>
+                {isFinished && (
+                  <p className={runStyles.cardNote}>
+                    Live polling ended when the run finished. Authoritative counts, percentiles, and SLO verdicts are preserved in the saved results and verdict cards below.
+                  </p>
+                )}
                 <div className={runStyles.chartsGrid}>
                   <section className={runStyles.card}>
                     <div className={runStyles.cardHead}>

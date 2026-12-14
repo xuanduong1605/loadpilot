@@ -13,8 +13,8 @@ type ScriptDraft = { source: string | null; method: Check['method'] | null; expe
   errors: string[]; steps?: (Check & { path: string })[] };
 const PAGE_SIZE = 20;
 
-export function ScriptDraftAssistant({ readSource, version, disabled, apply }: {
-  readSource: () => string; version: string; disabled: boolean; apply: (source: string) => void;
+export function ScriptDraftAssistant({ readSource, version, disabled, apply, providerName }: {
+  readSource: () => string; version: string; disabled: boolean; apply: (source: string) => void; providerName?: string;
 }) {
   const { scopedSystems, systems: allSystems, total: scopedTotal, loading: scopeLoading, selectedSystem } = useSystemScope();
   const [extraTargets, setExtraTargets] = useState<TargetPage>();
@@ -116,7 +116,9 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply }: {
         <textarea id="script-draft-goal" className={controls.input} value={goal} readOnly={disabled || busy} rows={3} maxLength={2000}
           placeholder="Example: GET /products and check for HTTP 200." aria-describedby="script-draft-sharing"
           onChange={event => { setGoal(event.target.value); clearPreview(); }} />
-        <span id="script-draft-sharing" className={controls.hint}>Keep credentials out of the goal text.</span>
+        <span id="script-draft-sharing" className={controls.hint}>
+          Provider: {providerName ?? 'Google Gemini'} · Sends only your goal text and path count; selected service URL and paths stay local in Loadpilot. Preview is not saved to chat history.
+        </span>
       </div>
 
       <details className={styles.subDisclosure}>

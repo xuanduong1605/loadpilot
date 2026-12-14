@@ -7,6 +7,7 @@ import { BrowserTransportNotice } from '../../components/browser-transport-notic
 import { api, ApiError, mutate } from '../../lib/api';
 import { requestId } from '../../lib/request-id';
 import { AssistantRunReport } from './assistant-run-report';
+import { SanitizedMarkdown } from './markdown-view';
 import {
   answerHref,
   providerIssueMessage,
@@ -214,7 +215,7 @@ export function AssistantChat({
         </div>
       </div>
       <p id={hintId} className={styles.hint}>
-        Advisory only · Keep secrets out of chat.
+        {capabilities?.providerName ? `Provider: ${capabilities.providerName} · ` : ''}Advisory only · Saved in Loadpilot history · Keep secrets out of chat.
       </p>
       <BrowserTransportNotice className={styles.transport} />
     </form>
@@ -248,7 +249,7 @@ export function AssistantChat({
           <div className={styles.welcome}>
             <div className={styles.welcomeHead}>
               {compact ? <h2>Assistant</h2> : <h1>Assistant</h1>}
-              {capabilities?.enabled === false && (
+              {(capabilities?.enabled === false || capabilities?.providerAvailable === false) && (
                 <p className={styles.offlineNotice}>Provider offline — check AI settings or retry later.</p>
               )}
             </div>
@@ -338,14 +339,14 @@ function Exchange({ turn, onAsk, onRetry, disabled }: { turn: Turn; onAsk: () =>
       <article className={styles.answer} aria-label="Assistant reply">
         {turn.reply.suggestion ? (
           <>
-            <p className={styles.copy}>{turn.reply.suggestion}</p>
+            <SanitizedMarkdown text={turn.reply.suggestion} className={styles.copy} />
             <details className={styles.guidance}>
               <summary>Details</summary>
-              <p className={styles.copy}>{turn.reply.text}</p>
+              <SanitizedMarkdown text={turn.reply.text} className={styles.copy} />
             </details>
           </>
         ) : (
-          <p className={styles.copy}>{turn.reply.text}</p>
+          <SanitizedMarkdown text={turn.reply.text} className={styles.copy} />
         )}
         {turn.reply.analysis && (
           <AssistantRunReport id={turn.requestId} report={turn.reply.analysis} onAsk={onAsk} disabled={disabled} />

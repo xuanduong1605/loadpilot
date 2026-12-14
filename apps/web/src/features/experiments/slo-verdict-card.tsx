@@ -35,6 +35,11 @@ export type VerdictView = {
     coverageRatio: number | null;
     freshnessSeconds: number | null;
     generatorSaturated: boolean;
+    iterations?: number | null;
+    droppedIterations?: number | null;
+    checksPassed?: number | null;
+    checksFailed?: number | null;
+    captureNote?: string | null;
   } | null;
   evaluation: {
     outcome: string;
@@ -82,6 +87,8 @@ export function SloVerdictCard({
   onVerdict?: (verdict: VerdictView | undefined) => void;
 }) {
   const [view, setView] = useState<VerdictView>();
+  const [loadError, setLoadError] = useState('');
+  const [loadRetry, setLoadRetry] = useState(0);
   const [busy, setBusy] = useState(false);
   const [evalError, setEvalError] = useState('');
   const [exporting, setExporting] = useState<'html' | 'json' | 'csv'>();
@@ -117,21 +124,24 @@ export function SloVerdictCard({
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
+    setLoadError('');
     void api<VerdictView>(`/api/experiments/runs/${runId}/verdict`, { signal: controller.signal })
       .then(data => {
         if (active && data.runId === runId) {
           setView(data);
+          setLoadError('');
           onVerdict?.(data);
         }
       })
-      .catch(() => {
-        if (active) {
+      .catch(reason => {
+        if (active && !controller.signal.aborted) {
           setView(undefined);
+          setLoadError(reason instanceof Error ? reason.message : 'Could not load the SLO verdict details.');
           onVerdict?.(undefined);
         }
       });
     return () => { active = false; controller.abort(); };
-  }, [runId, refreshKey, onVerdict]);
+  }, [runId, refreshKey, loadRetry, onVerdict]);
 
   async function runEvaluate() {
     if (busy) return;
@@ -150,6 +160,27 @@ export function SloVerdictCard({
     } finally {
       if (mounted.current) setBusy(false);
     }
+  }
+
+  if (loadError) {
+    return (
+      <section className={runStyles.card} aria-labelledby="slo-verdict-title">
+        <div className={runStyles.cardHead}>
+          <div className={runStyles.cardTitleRow}>
+            <Icon name="shield" width={15} height={15} />
+            <h2 id="slo-verdict-title">Deterministic SLO verdict</h2>
+          </div>
+          <Button variant="secondary" onClick={() => setLoadRetry(n => n + 1)}>
+            <Icon name="refresh" width={14} height={14} />Retry verdict
+          </Button>
+        </div>
+        <div className={runStyles.cardBody}>
+          <Notice title="Cannot load SLO verdict details" tone="error">
+            {loadError} Whole-run evidence remains preserved above.
+          </Notice>
+        </div>
+      </section>
+    );
   }
 
   if (!view) return null;
@@ -203,6 +234,10 @@ export function SloVerdictCard({
               </Notice>
             )}
 
+            {ev?.captureNote && (
+              <p className={runStyles.cardNote}>{ev.captureNote}</p>
+            )}
+
             <dl className={runStyles.kvGridWide}>
               <div className={runStyles.kvItem}>
                 <dt>Requested vs achieved load</dt>
@@ -227,6 +262,22 @@ export function SloVerdictCard({
                 <dt>Algorithm &amp; warm-up</dt>
                 <dd>{view.algorithmVersion} · {ev?.warmupExcluded ? 'Warm-up excluded' : 'Includes warm-up'}</dd>
               </div>
+              <div className={runStyles.kvItem}>
+                <dt>Iterations / dropped</dt>
+                <dd>
+                  {ev?.iterations != null ? fmtNum(ev.iterations, 0) : 'Not reported'}
+                  {' / '}
+                  {ev?.droppedIterations != null ? fmtNum(ev.droppedIterations, 0) : 'Not reported'}
+                </dd>
+              </div>
+              {(ev?.checksPassed != null || ev?.checksFailed != null) && (
+                <div className={runStyles.kvItem}>
+                  <dt>Fixture checks</dt>
+                  <dd>
+                    {fmtNum(ev.checksPassed ?? 0, 0)} passed / {fmtNum(ev.checksFailed ?? 0, 0)} failed
+                  </dd>
+                </div>
+              )}
             </dl>
 
             <div className={runStyles.tableWrap}>

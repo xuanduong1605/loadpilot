@@ -40,7 +40,81 @@ export function AssistantDockPanel() {
   const [threadsLoading, setThreadsLoading] = useState(false);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [dragging, setDragging] = useState(false);
+  const [isOverlay, setIsOverlay] = useState(false);
   const threadsMenuRef = useRef<HTMLDivElement>(null);
+  const dockRef = useRef<HTMLElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 999px)');
+    const sync = () => setIsOverlay(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
+  // Modal focus management + background inertness when acting as an overlay (<= 999px)
+  useEffect(() => {
+    if (!visible) return;
+    if (!isOverlay) return;
+
+    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const backgroundNodes: HTMLElement[] = [];
+    const main = document.getElementById('main-content');
+    const nav = document.getElementById('workspace-navigation')?.closest('aside');
+    if (main instanceof HTMLElement) backgroundNodes.push(main);
+    if (nav instanceof HTMLElement) backgroundNodes.push(nav);
+    for (const node of backgroundNodes) {
+      node.setAttribute('inert', '');
+      node.setAttribute('aria-hidden', 'true');
+    }
+
+    const focusTimer = window.requestAnimationFrame(() => {
+      const target = dockRef.current?.querySelector<HTMLElement>('textarea, input, button:not([disabled])') ?? closeBtnRef.current;
+      target?.focus({ preventScroll: true });
+    });
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        close();
+        return;
+      }
+      if (event.key !== 'Tab' || !dockRef.current) return;
+      const focusable = Array.from(
+        dockRef.current.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter(el => el.offsetParent !== null);
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey) {
+        if (document.activeElement === first || !dockRef.current.contains(document.activeElement)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || !dockRef.current.contains(document.activeElement)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      window.cancelAnimationFrame(focusTimer);
+      window.removeEventListener('keydown', onKeyDown);
+      for (const node of backgroundNodes) {
+        node.removeAttribute('inert');
+        node.removeAttribute('aria-hidden');
+      }
+      if (openerRef.current && document.contains(openerRef.current)) {
+        openerRef.current.focus({ preventScroll: true });
+      }
+      openerRef.current = null;
+    };
+  }, [visible, isOverlay, close]);
 
   useEffect(() => {
     if (!visible || capabilities) return;
@@ -138,9 +212,12 @@ export function AssistantDockPanel() {
     <>
       <div className={styles.mobileScrim} aria-hidden="true" onClick={close} />
       <aside
+        ref={dockRef}
         className={styles.dock}
         data-dragging={dragging || undefined}
-        aria-label="AI Assistant side panel"
+        role={isOverlay ? 'dialog' : undefined}
+        aria-modal={isOverlay ? true : undefined}
+        aria-label={isOverlay ? 'AI Assistant' : 'AI Assistant side panel'}
       >
         <div
           className={styles.resizeHandle}
@@ -256,6 +333,7 @@ export function AssistantDockPanel() {
             </button>
 
             <button
+              ref={closeBtnRef}
               type="button"
               className={styles.iconBtn}
               aria-label="Close Assistant panel"
@@ -276,6 +354,7 @@ export function AssistantDockPanel() {
                   version={pageBridge.version}
                   disabled={pageBridge.disabled}
                   apply={pageBridge.apply}
+                  providerName={capabilities?.providerName}
                 />
               ) : (
                 <SettingsAssistant
@@ -283,6 +362,7 @@ export function AssistantDockPanel() {
                   apply={pageBridge.apply}
                   labels={pageBridge.labels}
                   disabled={pageBridge.disabled}
+                  providerName={capabilities?.providerName}
                 />
               )}
             </div>

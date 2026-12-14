@@ -7,10 +7,13 @@ const evidenceLabel = {
   WHOLE_RUN: 'Whole-run k6 summary',
   PARTIAL_HTTP: 'Partial HTTP window',
   COMPARISON_WHOLE_RUN: 'Comparison whole-run summary',
+  MEASUREMENT_WINDOW: 'Post-warm-up measurement window',
+  COMPARISON_MEASUREMENT_WINDOW: 'Comparison post-warm-up window',
 } satisfies Record<EvidenceId, string>;
 
 const changeDescription = {
   CAPTURE_POST_WARMUP_WINDOW: 'Plan a stable phase after warm-up and collect its full measurement window.',
+  CHECK_MEASUREMENT_CAPTURE: 'Verify completed-pod log capture and persisted SLO verdict retrieval rather than re-configuring the window.',
   ISOLATE_FAILING_REQUEST: 'Isolate the failing request in a separate diagnostic script for review.',
   REPEAT_MATCHED_RUN: 'Repeat with the same approved inputs and record the full measurement window.',
 } satisfies Record<SuggestedRunChange, string>;
@@ -29,7 +32,12 @@ function verdictTone(verdict: string): 'neutral' | 'success' | 'warning' | 'dang
 
 export function AssistantRunReport({ id, report, onAsk, disabled }: { id: string; report: RunAnalysis; onAsk: () => void; disabled: boolean }) {
   const evidenceAnchor = (scope: EvidenceId) => `evidence-${id}-${scope.toLowerCase()}`;
-  const scopeLabel = (scope: EvidenceId) => report.comparison && scope === 'WHOLE_RUN' ? 'Baseline summary' : evidenceLabel[scope];
+  const scopeLabel = (scope: EvidenceId) => {
+    if (report.comparison && scope === 'WHOLE_RUN') return 'Baseline whole-run summary (fallback)';
+    if (report.comparison && scope === 'MEASUREMENT_WINDOW') return 'Baseline post-warm-up window';
+    return evidenceLabel[scope];
+  };
+  const hasMeasurement = report.observations.some(o => o.id === 'MEASUREMENT_WINDOW' || o.id === 'COMPARISON_MEASUREMENT_WINDOW');
 
   return (
     <section className={styles.runReport} aria-labelledby={`analysis-${id}`}>
@@ -83,8 +91,14 @@ export function AssistantRunReport({ id, report, onAsk, disabled }: { id: string
                   <dd>{number.format(item.httpRequests)}</dd>
                 </div>
                 <div>
-                  <dt>p95</dt>
-                  <dd>{number.format(item.p95LatencyMs)} ms</dd>
+                  <dt>p90 / p95 / p99</dt>
+                  <dd>
+                    {item.p90LatencyMs != null ? number.format(item.p90LatencyMs) : '—'}
+                    {' / '}
+                    {number.format(item.p95LatencyMs)}
+                    {' / '}
+                    {item.p99LatencyMs != null ? number.format(item.p99LatencyMs) : '—'} ms
+                  </dd>
                 </div>
                 <div>
                   <dt>{item.id === 'PARTIAL_HTTP' ? 'Error ratio' : 'Failure rate'}</dt>
@@ -93,15 +107,31 @@ export function AssistantRunReport({ id, report, onAsk, disabled }: { id: string
                 {item.httpRequestsPerSecond != null && (
                   <div>
                     <dt>Throughput</dt>
-                    <dd>{number.format(item.httpRequestsPerSecond)} req/s</dd>
+                    <dd>
+                      {number.format(item.httpRequestsPerSecond)} req/s
+                      {item.k6DurationSeconds != null && (
+                        <> ({number.format(item.k6DurationSeconds)} s{item.podSpanSeconds != null ? `; ${number.format(item.podSpanSeconds)} s pod span` : ''})</>
+                      )}
+                    </dd>
                   </div>
                 )}
               </dl>
             </div>
           ))}
-          <p className={styles.runNote}>
-            Includes warm-up; SLO verdicts require a validated measurement window.
-          </p>
+          {report.sloContext && (
+            <p className={styles.runNote}>
+              Configured SLO: {report.sloContext.latencyPercentile.toLowerCase()} ≤ {number.format(report.sloContext.latencyThresholdMs)} ms,
+              {' '}error ≤ {percent.format(report.sloContext.maximumErrorRatio)} ({report.sloContext.plannedWarmupSeconds} s warm-up, {report.sloContext.plannedMeasurementSeconds} s window).
+              {' '}{report.sloContext.coverageGapReason}
+            </p>
+          )}
+          {!report.sloContext && (
+            <p className={styles.runNote}>
+              {hasMeasurement
+                ? 'Post-warm-up measurement windows exclude warm-up.'
+                : 'Whole-run summaries include warm-up; SLO verdicts require a validated post-warm-up measurement window.'}
+            </p>
+          )}
         </div>
       )}
 

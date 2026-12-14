@@ -37,6 +37,7 @@ type StartReadiness = {
   workerTokenExpiringSoon?: boolean;
   runtimeProfileSha256?: string | null;
   runtimeEvidenceValidUntil?: string | null;
+  runtimeEvidenceFailureKind?: 'MISSING' | 'EXPIRED' | 'SIGNATURE_INVALID' | 'POLICY_MISMATCH' | 'UNCONFIGURED' | null;
 };
 type StartResponse = { id: string; snapshotId: string; requestKey: string };
 
@@ -190,17 +191,24 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
           <>
             <Notice title={readiness.gate === 'MONITOR_DISABLED' ? 'Execution monitoring is disabled'
               : readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Worker connection needs attention'
-              : readiness.gate === 'RUNTIME_EVIDENCE_MISSING' ? 'Signed runtime evidence required'
+              : readiness.gate === 'RUNTIME_EVIDENCE_MISSING'
+                ? (readiness.runtimeEvidenceFailureKind === 'EXPIRED' ? 'Signed runtime evidence expired'
+                  : readiness.runtimeEvidenceFailureKind === 'SIGNATURE_INVALID' ? 'Signed runtime evidence signature invalid'
+                  : readiness.runtimeEvidenceFailureKind === 'POLICY_MISMATCH' ? 'Signed runtime evidence policy mismatch'
+                  : 'Signed runtime evidence missing')
               : 'Runtime admission is unavailable'}>
               {readiness.message}
               {readiness.runtimeProfileSha256 && (
                 <> Profile hash: <code>{readiness.runtimeProfileSha256.slice(0, 12)}</code>.</>
               )}
+              {readiness.runtimeEvidenceValidUntil && (
+                <> Valid until: {new Date(readiness.runtimeEvidenceValidUntil).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC.</>
+              )}
             </Notice>
             {readiness.gate === 'WORKER_CONNECTION_NOT_READY' && (
               <div className={summary.actions}>
                 <Link className={`${controls.button} ${controls.secondary}`} href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
-                  Open service worker settings <Icon name="arrow" width={14} height={14} />
+                  Renew worker credential <Icon name="arrow" width={14} height={14} />
                 </Link>
               </div>
             )}
@@ -217,6 +225,17 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
                 </Link>{' '}
                 before starting a longer run.
               </Notice>
+            )}
+            {!readiness?.workerTokenExpiringSoon && readiness?.workerTokenExpiresAt && (
+              <p className={summary.inlineNote}>
+                Worker credential verified · expires {new Date(readiness.workerTokenExpiresAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC.{' '}
+                <Link href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
+                  Manage worker credential
+                </Link>
+                {readiness.runtimeEvidenceValidUntil && (
+                  <> · Signed runtime receipt valid until {new Date(readiness.runtimeEvidenceValidUntil).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC.</>
+                )}
+              </p>
             )}
             {repeatMode && (
               <Notice title="Repeat run from immutable snapshot">

@@ -8,6 +8,10 @@ export const starterPrompts: string[] = [
 
 export type Capabilities = {
   enabled?: boolean;
+  providerAvailable?: boolean;
+  providerName?: string;
+  storedInPlatform?: boolean;
+  analysisFields?: string[];
   model?: string;
   provider?: string;
 };
@@ -35,8 +39,8 @@ export type Summary = { id: string; title: string; turnCount: number; updatedAt:
 type Destination = 'SYSTEMS' | 'SCRIPTS' | 'SCRIPT_EDITOR' | 'RUNS' | 'RUN_MONITOR' | 'RUN_EVIDENCE' | 'INPUTS' | 'INPUT_REVIEW' | 'SETUP';
 type AnswerLink = { destination: Destination; recordId: string | null; version: number | null; label: string };
 export type Message = { text: string; task: Task; recordId: string | null; requestId: string; expectedTurns: number };
-export type EvidenceId = 'WHOLE_RUN' | 'PARTIAL_HTTP' | 'COMPARISON_WHOLE_RUN';
-export type SuggestedRunChange = 'CAPTURE_POST_WARMUP_WINDOW' | 'ISOLATE_FAILING_REQUEST' | 'REPEAT_MATCHED_RUN';
+export type EvidenceId = 'WHOLE_RUN' | 'PARTIAL_HTTP' | 'COMPARISON_WHOLE_RUN' | 'MEASUREMENT_WINDOW' | 'COMPARISON_MEASUREMENT_WINDOW';
+export type SuggestedRunChange = 'CAPTURE_POST_WARMUP_WINDOW' | 'CHECK_MEASUREMENT_CAPTURE' | 'ISOLATE_FAILING_REQUEST' | 'REPEAT_MATCHED_RUN';
 type ProviderIssue = 'BUSY' | 'TIMEOUT' | 'REQUEST_REJECTED' | 'INVALID_RESPONSE' | 'UNAVAILABLE';
 
 export function providerIssueMessage(issue?: ProviderIssue) {
@@ -54,9 +58,31 @@ export type RunAnalysis = {
   runStatus: string;
   verdict: string;
   providerIssue?: ProviderIssue;
+  sloContext?: {
+    latencyPercentile: string;
+    latencyThresholdMs: number;
+    maximumErrorRatio: number;
+    plannedWarmupSeconds: number;
+    plannedMeasurementSeconds: number;
+    measurementWindowCaptured: boolean;
+    coverageGapReason: string;
+    evidenceGapKind?: 'CAPTURED' | 'CAPTURE_OR_PERSISTENCE_FAILED' | 'NOT_CONFIGURED';
+  };
   comparison?: { runId: string; runStatus: string; verdict: string; requestedIterationsPerSecond: number };
-  observations: { id: EvidenceId; from: string; until: string; httpRequests: number; p95LatencyMs: number;
-    httpFailureRatio: number; httpRequestsPerSecond: number | null }[];
+  observations: {
+    id: EvidenceId;
+    from: string;
+    until: string;
+    httpRequests: number;
+    p90LatencyMs?: number | null;
+    p95LatencyMs: number;
+    p99LatencyMs?: number | null;
+    httpFailureRatio: number;
+    httpRequestsPerSecond: number | null;
+    podSpanSeconds?: number | null;
+    k6DurationSeconds?: number | null;
+    rateDenominator?: string | null;
+  }[];
   findings: { hypothesis: string; suggestedCheck: string; evidenceIds: EvidenceId[]; suggestedChange?: SuggestedRunChange }[];
 };
 export type Turn = Omit<Message, 'expectedTurns'> & {
