@@ -77,7 +77,10 @@ public final class K6MeasurementWindow {
                     null,
                     null,
                     false,
-                    false
+                    false,
+                    complete ? checksPassed : null,
+                    complete ? checksFailed : null,
+                    note
             );
         }
     }

@@ -202,8 +202,10 @@ public class AssistantApi {
             }
         }
         var savedVerdict = measurements == null ? null : measurements.find(input.runId());
+        var candidateVerdict = comparing && measurements != null ? measurements.find(comparisonId) : null;
         var report = comparing ? runAnalysis.compare(operator, view, guide.ownedRunResult(comparisonId, operator),
-                runInputs, guide.runInputs(comparisonId)) : runAnalysis.analyze(operator, view, runInputs, savedVerdict);
+                runInputs, guide.runInputs(comparisonId), savedVerdict, candidateVerdict)
+                : runAnalysis.analyze(operator, view, runInputs, savedVerdict);
         var links = comparing ? List.of(new Link(Destination.RUN_EVIDENCE, input.runId(), null, "Open baseline evidence"),
                 new Link(Destination.RUN_EVIDENCE, comparisonId, null, "Open comparison evidence"))
                 : List.of(new Link(Destination.RUN_EVIDENCE, input.runId(), null, "Open run evidence"));

@@ -5,13 +5,16 @@ import dev.loadpilot.integrations.k6.*;
 import dev.loadpilot.measurements.*;
 import java.time.Instant;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
 
-/** One scoped final collection, no scheduling/mutation or public evidence-write endpoint. */
+/** Scoped final collection for whole-run summaries and post-warm-up measurement verdicts. */
 @Service
 public class WorkerResultService {
+    private static final Logger log = LoggerFactory.getLogger(WorkerResultService.class);
     private final RunIntents runs;
     private final ExecutionPlans plans;
     private final ExecutionClusterClients clients;
@@ -36,47 +39,146 @@ public class WorkerResultService {
         this.measurements = measurements;
     }
 
-    /** Returns null only when a complete terminal Job read verifies that there are no worker Pods. */
+    /**
+     * Collects immutable whole-run results and, for completed runs, captures bounded completed-pod
+     * logs under a dedicated Access.METRICS scope to evaluate and persist the deterministic SLO verdict.
+     * Retries can still complete measurement capture when whole-run evidence is already saved.
+     * Returns null only when a complete terminal Job read verifies that there are no worker Pods.
+     */
     @Transactional(propagation = Propagation.NEVER)
     public RunResults.Saved collect(UUID runId) {
         var existing = results.saved(runId);
-        if (existing != null) return existing;
+        boolean needsMeasurement = measurements != null && snapshots != null && measurements.find(runId) == null;
+        if (existing != null && !needsMeasurement) return existing;
+
         var run = runs.get(runId);
         if (!run.status().terminal() || run.workerUid() == null)
             throw new ExperimentDrafts.Problem(409, "A terminal run with a bound worker is required for final results.");
+        if (existing != null && run.status() != RunLifecycle.Status.COMPLETED) return existing;
+
         var plan = plans.get(runId);
         var binding = plans.clusterBinding(runId);
         var job = plans.workerJob(run);
         if (run.operations().stream().noneMatch(op -> op.kind().equals("SUBMIT") && op.id().equals(plan.submitOperationId()) && op.status().equals("CONFIRMED")))
             throw new ExperimentDrafts.Problem(409, "Confirmed submission is required for final results.");
         var ticket = new RunDispatch.Ticket(run.id(), run.snapshotId(), run.revision(), run.attemptId(), run.shardId(), plan.submitOperationId(), run.workerName(), run.maximumSeconds(), run.deadlineAt());
-        var scope = new ExecutionClusterClients.Scope(run.targetId(), binding.connectionRevision(), binding.namespace(), run.workerName(), run.workerUid(), ExecutionClusterClients.Access.READ);
-        K6TerminalSummary.Collected collected;
-        String completedLogs = null;
-        try (var session = clients.openBound(scope, binding); var collector = new KubernetesWorkerCollector(session.client())) {
-            collected = collector.collectFinal(ticket, job, run.workerUid(), json);
-            if (collected != null && measurements != null && snapshots != null) {
-                completedLogs = collector.collectCompletedLogs(ticket, job, run.workerUid());
+        var readScope = new ExecutionClusterClients.Scope(run.targetId(), binding.connectionRevision(), binding.namespace(), run.workerName(), run.workerUid(), ExecutionClusterClients.Access.READ);
+
+        K6TerminalSummary.Collected collected = null;
+        KubernetesWorkerLogs.PodIdentity terminatedPod = null;
+        try (var session = clients.openBound(readScope, binding); var collector = new KubernetesWorkerCollector(session.client())) {
+            if (existing == null) {
+                collected = collector.collectFinal(ticket, job, run.workerUid(), json);
+                if (collected == null) return null;
+            }
+            if (needsMeasurement && run.status() == RunLifecycle.Status.COMPLETED) {
+                terminatedPod = collector.terminatedPod(ticket, job, run.workerUid());
             }
         }
-        if (collected == null) return null;
-        var saved = results.record(runId, run.revision(), run.workerUid(), collected);
-        if (completedLogs != null && !completedLogs.isBlank() && measurements != null && snapshots != null) {
-            try {
-                var snap = snapshots.get(run.snapshotId());
-                var inputs = snap.inputs();
-                var parsed = new K6MeasurementWindow(json).parse(
-                        completedLogs, collected.startedAt(), collected.finishedAt(),
-                        inputs.settings().warmupSeconds(), inputs.measurementSeconds());
-                Double reqRate = inputs.measurementRate() != null ? inputs.measurementRate().doubleValue() : null;
-                var evidence = parsed.toEvidence(
-                        run.id(), run.attemptId(), run.shardId(), run.snapshotId(),
-                        inputs.measurementSeconds(), reqRate, inputs.loadUnit(), Instant.now());
-                measurements.evaluateAndPersist(run.id(), evidence, ValidityPolicy.defaults(), "worker-results");
-            } catch (RuntimeException ignored) {
-                // Whole-run evidence is already durably saved; operator can still inspect or re-evaluate via MeasurementApi.
-            }
+
+        var saved = existing != null ? existing : results.record(runId, run.revision(), run.workerUid(), collected);
+        if (!needsMeasurement || run.status() != RunLifecycle.Status.COMPLETED) {
+            return saved;
         }
+
+        collectAndPersistMeasurement(run, saved, binding, job, ticket, terminatedPod);
         return saved;
+    }
+
+    private void collectAndPersistMeasurement(
+            RunIntents.Run run,
+            RunResults.Saved saved,
+            ExecutionClusterClients.Binding binding,
+            io.kubernetes.client.openapi.models.V1Job job,
+            RunDispatch.Ticket ticket,
+            KubernetesWorkerLogs.PodIdentity terminatedPod) {
+        var snap = snapshots.get(run.snapshotId());
+        var inputs = snap.inputs();
+        if (inputs.sloPolicy() == null) {
+            return;
+        }
+        Double reqRate = inputs.measurementRate() != null ? inputs.measurementRate().doubleValue() : null;
+        Instant startedAt = saved.evidence().startedAt();
+        Instant finishedAt = saved.evidence().finishedAt();
+
+        if (terminatedPod == null) {
+            log.warn("measurement_capture_unavailable run_id={} reason=pod_missing_before_log_read", run.id());
+            persistCaptureFailure(run, inputs, reqRate, startedAt, finishedAt,
+                    "Completed worker Pod was no longer present when post-warm-up log capture ran.");
+            return;
+        }
+
+        var logScope = new ExecutionClusterClients.Scope(run.targetId(), binding.connectionRevision(), binding.namespace(),
+                run.workerName(), run.workerUid(), ExecutionClusterClients.Access.METRICS);
+        String completedLogs;
+        try (var logSession = clients.openCompletedWorkerLogs(logScope, binding, terminatedPod)) {
+            if (logSession == null) {
+                // Unstubbed mock client in unit/protocol tests that do not exercise completed-log capture.
+                return;
+            }
+            try (var reader = new KubernetesWorkerLogs(logSession.client(), json)) {
+                completedLogs = reader.readCompletedLogs(ticket, job, terminatedPod);
+            }
+        } catch (ExecutionClusterClients.Problem denied) {
+            if (denied.status() == 403 || denied.status() == 409) {
+                log.warn("measurement_capture_denied run_id={} status={} reason=cluster_scope_rejected", run.id(), denied.status());
+                persistCaptureFailure(run, inputs, reqRate, startedAt, finishedAt,
+                        "Completed worker log capture was denied by execution cluster scope (HTTP " + denied.status() + ").");
+                return;
+            }
+            log.warn("measurement_capture_retryable run_id={} status={} reason=cluster_client_unavailable", run.id(), denied.status());
+            throw denied;
+        } catch (KubernetesWorkerCollector.Problem failed) {
+            if (failed.status() == 403 || failed.status() == 404) {
+                log.warn("measurement_capture_terminal run_id={} status={} reason=pod_log_unavailable", run.id(), failed.status());
+                persistCaptureFailure(run, inputs, reqRate, startedAt, finishedAt, failed.getMessage());
+                return;
+            }
+            log.warn("measurement_capture_retryable run_id={} status={} reason=transient_log_read_failure", run.id(), failed.status());
+            throw failed;
+        }
+
+        var parsed = new K6MeasurementWindow(json).parse(
+                completedLogs, startedAt, finishedAt,
+                inputs.settings().warmupSeconds(), inputs.measurementSeconds());
+        var evidence = parsed.toEvidence(
+                run.id(), run.attemptId(), run.shardId(), run.snapshotId(),
+                inputs.measurementSeconds(), reqRate, inputs.loadUnit(), Instant.now());
+        var verdict = measurements.evaluateAndPersist(run.id(), evidence, ValidityPolicy.defaults(), "worker-results");
+        if (!parsed.complete()) {
+            log.warn("measurement_window_incomplete run_id={} outcome={} note={}", run.id(), verdict.outcome(), parsed.note());
+        } else {
+            log.info("measurement_verdict_persisted run_id={} outcome={} requests={}", run.id(), verdict.outcome(), parsed.totalRequests());
+        }
+    }
+
+    private void persistCaptureFailure(
+            RunIntents.Run run,
+            ExperimentSnapshots.Inputs inputs,
+            Double reqRate,
+            Instant startedAt,
+            Instant finishedAt,
+            String reason) {
+        Instant windowStart = startedAt == null ? null : startedAt.plusSeconds(inputs.settings().warmupSeconds());
+        Instant windowEnd = windowStart == null ? finishedAt : windowStart.plusSeconds(inputs.measurementSeconds());
+        var evidence = new MeasurementEvidence(
+                run.id(), run.attemptId(), run.shardId(), run.snapshotId(),
+                K6MeasurementWindow.SOURCE, K6MeasurementWindow.SCOPE,
+                windowStart, windowEnd, Instant.now(),
+                false,
+                (double) inputs.measurementSeconds(),
+                0.0,
+                0L,
+                reqRate,
+                inputs.loadUnit(),
+                null,
+                0L, 0L, 0L, 0L,
+                false, null, null,
+                null, null, null,
+                null, null, null,
+                false, false,
+                null, null, reason
+        );
+        measurements.evaluateAndPersist(run.id(), evidence, ValidityPolicy.defaults(), "worker-results");
     }
 }

@@ -79,9 +79,15 @@ class AssistantScriptDraft {
             JsonNode proposal = json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
                     DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(response);
             List<Check> checks = checks(proposal, paths.size());
-            if (checks.isEmpty()) return new Draft(null, null, null, null, null, List.of(paths.isEmpty()
-                    ? "Describe one GET or HEAD request to the selected system and its optional expected HTTP status."
-                    : "Describe a GET or HEAD check for each path in order, with optional exact HTTP statuses."), null);
+            if (checks.isEmpty()) {
+                String rejected = detectUnsupportedMethod(goal);
+                String msg = rejected != null
+                        ? "HTTP " + rejected + " is not supported for automated script drafts. Loadpilot script drafts support read-only GET or HEAD requests only."
+                        : (paths.isEmpty()
+                            ? "Describe one GET or HEAD request to the selected system and its optional expected HTTP status."
+                            : "Describe a GET or HEAD check for each path in order, with optional exact HTTP statuses.");
+                return new Draft(null, null, null, null, null, List.of(msg), null);
+            }
             List<Step> steps = paths.isEmpty() ? null : new ArrayList<>();
             if (steps != null) {
                 for (int index = 0; index < paths.size(); index++) {
@@ -178,6 +184,13 @@ class AssistantScriptDraft {
         var status = properties.putObject("expectedStatus").put("minimum", 200).put("maximum", 599);
         status.putArray("type").add("integer").add("null");
         return schema;
+    }
+
+    private static final java.util.regex.Pattern UNSUPPORTED_METHOD = java.util.regex.Pattern.compile("(?i)\\b(POST|PUT|PATCH|DELETE|OPTIONS)\\b");
+
+    private static String detectUnsupportedMethod(String goal) {
+        var matcher = UNSUPPORTED_METHOD.matcher(goal);
+        return matcher.find() ? matcher.group(1).toUpperCase(Locale.ROOT) : null;
     }
 
     private static ResponseStatusException malformed() {

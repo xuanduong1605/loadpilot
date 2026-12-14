@@ -65,24 +65,23 @@ public final class KubernetesWorkerCollector implements AutoCloseable {
             return new K6TerminalSummary.Collected(pod.getMetadata().getUid(),started,finished,ended.getExitCode(),summary);
         } catch(RuntimeException invalid) {throw new Problem(503,"Final worker identity or termination could not be verified.");}
     }
-    /** Reads the terminated worker Pod's bounded k6 JSON log stream for post-warm-up SLO evaluation. Returns null if unavailable. */
-    public String collectCompletedLogs(RunDispatch.Ticket ticket,V1Job expected,String boundJobUid) {
-        if(boundJobUid==null) return null;
+    /** Proves a single terminated Job-owned worker Pod identity under Access.READ so a separate Access.METRICS completed-log session can read its log. */
+    public KubernetesWorkerLogs.PodIdentity terminatedPod(RunDispatch.Ticket ticket,V1Job expected,String boundJobUid) {
+        if(boundJobUid==null) throw new Problem(409,"A bound worker UID is required for final results.");
+        var read=inspect(ticket,expected,boundJobUid);
+        if(!read.observation().allWorkersTerminated()) throw new Problem(409,"Worker termination is required for final results.");
+        if(read.pods().getItems().isEmpty()) return null;
+        if(read.pods().getItems().size()!=1) throw new Problem(409,"Exactly one worker Pod is required for final results.");
         try {
-            var first=inspect(ticket,expected,boundJobUid);
-            if(!first.observation().allWorkersTerminated() || first.pods().getItems().size()!=1) return null;
-            var pod=first.pods().getItems().getFirst();
-            if(pod.getMetadata()==null || pod.getMetadata().getName()==null || pod.getMetadata().getNamespace()==null) return null;
-            String text=pods.readNamespacedPodLog(pod.getMetadata().getName(),pod.getMetadata().getNamespace())
-                    .container("k6").follow(false).previous(false).timestamps(true)
-                    .limitBytes(K6MeasurementWindow.MAX_LOG_BYTES).execute();
-            var last=inspect(ticket,expected,boundJobUid);
-            if(!last.observation().allWorkersTerminated() || last.pods().getItems().size()!=1
-                    || !Objects.equals(pod.getMetadata().getUid(),last.pods().getItems().getFirst().getMetadata().getUid())) return null;
-            return text;
-        } catch(Exception unavailable) {
-            return null;
+            return KubernetesWorkerLogs.terminatedIdentity(ticket,expected,boundJobUid,read.pods().getItems().getFirst());
+        } catch(IllegalArgumentException invalid) {
+            throw new Problem(503,"Terminated worker Pod identity could not be verified for log capture.");
         }
+    }
+    /** @deprecated Use terminatedPod(...) under Access.READ followed by ExecutionClusterClients.openCompletedWorkerLogs(...) under Access.METRICS. */
+    @Deprecated
+    public String collectCompletedLogs(RunDispatch.Ticket ticket,V1Job expected,String boundJobUid) {
+        return null;
     }
     public KubernetesWorkerLogs.PodIdentity metricsPod(RunDispatch.Ticket ticket,V1Job expected,String boundJobUid) {
         var read=inspect(ticket,expected,boundJobUid);

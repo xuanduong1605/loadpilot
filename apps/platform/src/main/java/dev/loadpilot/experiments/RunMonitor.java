@@ -51,6 +51,8 @@ public class RunMonitor {
                     }
                 } catch(RuntimeException unavailable) {
                     if(recovery==null)throw unavailable;
+                    try { queue.recordObservationNote(run.id(), "Waiting to capture completed worker logs for SLO evaluation; background monitor will retry before cleanup."); }
+                    catch (RuntimeException ignored) {}
                 }
                 if(recovery==null) {
                     outcome=resultSaved?RESULT_SAVED:run.workerUid()==null?NO_WORKER:CLEANED_NO_RESULT;

@@ -30,10 +30,17 @@ public class RunStarts {
             java.time.Instant workerTokenExpiresAt,
             boolean workerTokenExpiringSoon,
             String runtimeProfileSha256,
-            java.time.Instant runtimeEvidenceValidUntil
+            java.time.Instant runtimeEvidenceValidUntil,
+            String runtimeEvidenceFailureKind
     ) {
         public Readiness(Gate gate, String message, UUID existingRunId, WorkerCredentialVerifier.State workerState) {
-            this(gate, message, existingRunId, workerState, null, false, null, null);
+            this(gate, message, existingRunId, workerState, null, false, null, null, null);
+        }
+        public Readiness(Gate gate, String message, UUID existingRunId, WorkerCredentialVerifier.State workerState,
+                         java.time.Instant workerTokenExpiresAt, boolean workerTokenExpiringSoon,
+                         String runtimeProfileSha256, java.time.Instant runtimeEvidenceValidUntil) {
+            this(gate, message, existingRunId, workerState, workerTokenExpiresAt, workerTokenExpiringSoon,
+                    runtimeProfileSha256, runtimeEvidenceValidUntil, null);
         }
     }
     public static class Unavailable extends RuntimeException {
@@ -84,7 +91,7 @@ public class RunStarts {
                 evidenceValidUntil = preflight.validUntil();
                 if (!preflight.ready()) {
                     return new Readiness(Gate.RUNTIME_EVIDENCE_MISSING, preflight.reason(), null, worker.state(),
-                            worker.tokenExpiresAt(), worker.expiringSoon(), profileHash, evidenceValidUntil);
+                            worker.tokenExpiresAt(), worker.expiringSoon(), profileHash, evidenceValidUntil, preflight.failureKind());
                 }
             } catch (RuntimeException unavailable) {
                 return new Readiness(Gate.RUNTIME_EVIDENCE_MISSING,

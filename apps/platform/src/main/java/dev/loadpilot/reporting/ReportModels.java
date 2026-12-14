@@ -1,5 +1,6 @@
 package dev.loadpilot.reporting;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import dev.loadpilot.measurements.SloVerdict;
 import java.time.Instant;
 import java.util.List;
@@ -46,8 +47,33 @@ public final class ReportModels {
             Double errorRatio,
             List<String> validityReasons,
             List<SloVerdict.ConditionResult> conditions,
-            List<String> limitations
-    ) {}
+            List<String> limitations,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String measurementScope,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Double p90LatencyMs,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Double p99LatencyMs,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Long iterations,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Long droppedIterations,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Long checksPassed,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Long checksFailed
+    ) {
+        public ReportDocument(
+                UUID reportId, String schemaVersion, Instant generatedAt, String generatedBy,
+                UUID runId, UUID attemptId, UUID shardId, UUID snapshotId, String snapshotSha256,
+                String targetName, String environment, String namespace, String deployment, String container,
+                String scriptName, int scriptVersion, String scriptSha256, String mode, String loadUnit,
+                Integer requestedLoadRate, Double achievedLoadRate, int warmupSeconds, int measurementSeconds,
+                String executionStatus, String sloVerdict, String restorationOutcome,
+                Long totalRequests, Long failedRequests, Double totalThroughputRps, Double successfulThroughputRps,
+                Double p95LatencyMs, Double errorRatio, List<String> validityReasons,
+                List<SloVerdict.ConditionResult> conditions, List<String> limitations) {
+            this(reportId, schemaVersion, generatedAt, generatedBy, runId, attemptId, shardId, snapshotId,
+                    snapshotSha256, targetName, environment, namespace, deployment, container, scriptName,
+                    scriptVersion, scriptSha256, mode, loadUnit, requestedLoadRate, achievedLoadRate,
+                    warmupSeconds, measurementSeconds, executionStatus, sloVerdict, restorationOutcome,
+                    totalRequests, failedRequests, totalThroughputRps, successfulThroughputRps, p95LatencyMs,
+                    errorRatio, validityReasons, conditions, limitations, null, null, null, null, null, null, null);
+        }
+    }
 
     public record CompatibilityReport(
             UUID baselineRunId,

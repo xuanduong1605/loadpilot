@@ -87,12 +87,19 @@ public final class ReportExporter {
         row(sb, "outcomes", "restoration_outcome", doc.restorationOutcome(), "", doc.restorationOutcome(), "");
         row(sb, "load", "requested_rate", num(doc.requestedLoadRate()), doc.loadUnit(), "", "");
         row(sb, "load", "achieved_rate", num(doc.achievedLoadRate()), doc.loadUnit(), "", "");
+        row(sb, "metrics", "measurement_scope", str(doc.measurementScope()), "", "", "");
         row(sb, "metrics", "total_requests", num(doc.totalRequests()), "count", "", "");
         row(sb, "metrics", "failed_requests", num(doc.failedRequests()), "count", "", "");
         row(sb, "metrics", "total_throughput_rps", num(doc.totalThroughputRps()), "req/s", "", "");
         row(sb, "metrics", "successful_throughput_rps", num(doc.successfulThroughputRps()), "req/s", "", "");
+        row(sb, "metrics", "p90_latency_ms", num(doc.p90LatencyMs()), "ms", "", "");
         row(sb, "metrics", "p95_latency_ms", num(doc.p95LatencyMs()), "ms", "", "");
+        row(sb, "metrics", "p99_latency_ms", num(doc.p99LatencyMs()), "ms", "", "");
         row(sb, "metrics", "error_ratio", num(doc.errorRatio()), "ratio", "", "");
+        row(sb, "metrics", "iterations", num(doc.iterations()), "count", "", "");
+        row(sb, "metrics", "dropped_iterations", num(doc.droppedIterations()), "count", "", "");
+        row(sb, "metrics", "checks_passed", num(doc.checksPassed()), "count", "", "");
+        row(sb, "metrics", "checks_failed", num(doc.checksFailed()), "count", "", "");
         if (doc.conditions() != null) {
             for (SloVerdict.ConditionResult c : doc.conditions()) {
                 row(sb, "slo_condition", c.metric(), num(c.actualValue()), c.unit(), c.status().name(),
@@ -134,10 +141,13 @@ public final class ReportExporter {
         sb.append("</tbody></table></section>");
 
         sb.append("<section><h2>Measured Metrics</h2><table><tbody>");
+        htmlRow(sb, "Evidence Scope", doc.measurementScope() != null ? doc.measurementScope() : "Unavailable");
         htmlRow(sb, "Total / Failed Requests", num(doc.totalRequests()) + " / " + num(doc.failedRequests()));
         htmlRow(sb, "Total / Successful Throughput", num(doc.totalThroughputRps()) + " / " + num(doc.successfulThroughputRps()) + " req/s");
-        htmlRow(sb, "p95 Latency", num(doc.p95LatencyMs()) + " ms");
+        htmlRow(sb, "p90 / p95 / p99 Latency", num(doc.p90LatencyMs()) + " / " + num(doc.p95LatencyMs()) + " / " + num(doc.p99LatencyMs()) + " ms");
         htmlRow(sb, "Error Ratio", num(doc.errorRatio()));
+        htmlRow(sb, "Iterations / Dropped", num(doc.iterations()) + " / " + num(doc.droppedIterations()));
+        htmlRow(sb, "Fixture Checks (Passed / Failed)", num(doc.checksPassed()) + " / " + num(doc.checksFailed()));
         sb.append("</tbody></table></section>");
 
         if (doc.conditions() != null && !doc.conditions().isEmpty()) {

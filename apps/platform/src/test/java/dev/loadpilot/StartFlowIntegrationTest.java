@@ -72,6 +72,7 @@ class StartFlowIntegrationTest {
   when(clients.openActivationPatch(any(),any(),any())).thenAnswer(c->real.openActivationPatch(c.getArgument(0),c.getArgument(1),c.getArgument(2)));
   when(clients.openBound(any(),any())).thenAnswer(c->real.openBound(c.getArgument(0),c.getArgument(1)));
   when(clients.openWorkerLogs(any(),any(),any())).thenAnswer(c->real.openWorkerLogs(c.getArgument(0),c.getArgument(1),c.getArgument(2)));
+  when(clients.openCompletedWorkerLogs(any(),any(),any())).thenAnswer(c->real.openCompletedWorkerLogs(c.getArgument(0),c.getArgument(1),c.getArgument(2)));
   when(clients.openRecovery(any(),any(),any(),any(),any())).thenAnswer(c->real.openRecovery(c.getArgument(0),c.getArgument(1),c.getArgument(2),c.getArgument(3),c.getArgument(4)));
   when(inspector.resources(target)).thenAnswer(c->{var now=Instant.now();var ready=new Inspection.Check("READY","fixture",now,"Kubernetes PodMetrics",200);return new Inspection(target,1,1,now,null,ready,ready,null,null,List.of(new Inspection.Pod("target-api","Running",true,0,null,null,null,null,new Inspection.Usage("READY",now,"30s",java.math.BigDecimal.valueOf(50),java.math.BigDecimal.valueOf(67108864)))));});
   return request;
@@ -191,7 +192,9 @@ class StartFlowIntegrationTest {
      .andExpect(jsonPath("$.monitor.finished").value(true))
      .andExpect(jsonPath("$.monitor.cleanupVerified").value(true));
   server.close();clearInvocations(clients);
-  mvc.perform(get("/api/experiments/runs/"+id+"/result")).andExpect(status().isOk()).andExpect(jsonPath("$.resultState").value("AVAILABLE")).andExpect(jsonPath("$.verdict").value("UNEVALUATED")).andExpect(jsonPath("$.result.evidence.summary.httpRequests").value(100));verifyNoInteractions(clients);
+  mvc.perform(get("/api/experiments/runs/"+id+"/result")).andExpect(status().isOk()).andExpect(jsonPath("$.resultState").value("AVAILABLE")).andExpect(jsonPath("$.verdict").value("INSUFFICIENT_DATA")).andExpect(jsonPath("$.result.evidence.summary.httpRequests").value(100));
+  mvc.perform(get("/api/experiments/runs/"+id+"/verdict")).andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("INSUFFICIENT_DATA"));
+  verifyNoInteractions(clients);
  }
  @Test void workerFailureWithoutSummaryKeepsTerminationEvidenceAndFinishesCleanup() throws Exception {
   UUID id=start(input());processor.process(id);

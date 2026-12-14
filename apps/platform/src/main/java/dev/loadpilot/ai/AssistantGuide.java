@@ -7,11 +7,14 @@ import dev.loadpilot.experiments.ExperimentDrafts;
 import dev.loadpilot.experiments.ExperimentSnapshots;
 import dev.loadpilot.experiments.RunIntents;
 import dev.loadpilot.experiments.RunResults;
+import dev.loadpilot.measurements.MeasurementService;
 import dev.loadpilot.scenarios.ScenarioStore;
+import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -28,15 +31,24 @@ class AssistantGuide {
     private final ExperimentSnapshots.Store snapshots;
     private final RunIntents runs;
     private final RunResults results;
+    private final MeasurementService measurements;
 
     AssistantGuide(JdbcTemplate db, ScenarioStore scripts, ExperimentDrafts.Store drafts,
                    ExperimentSnapshots.Store snapshots, RunIntents runs, RunResults results) {
+        this(db, scripts, drafts, snapshots, runs, results, null);
+    }
+
+    @Autowired
+    AssistantGuide(JdbcTemplate db, ScenarioStore scripts, ExperimentDrafts.Store drafts,
+                   ExperimentSnapshots.Store snapshots, RunIntents runs, RunResults results,
+                   MeasurementService measurements) {
         this.db = db;
         this.scripts = scripts;
         this.drafts = drafts;
         this.snapshots = snapshots;
         this.runs = runs;
         this.results = results;
+        this.measurements = measurements;
     }
 
     record Answer(String text, List<Link> links, String facts, boolean offerAdvice) {}
@@ -145,22 +157,78 @@ class AssistantGuide {
     private Answer result(UUID id) {
         if (id == null) return answer("Your experiment history has no runs to analyze yet. Saved results appear after the platform collects evidence for a run.", false, link(Destination.RUNS, "Open experiment history"));
         var view = results.read(id);
+        var savedVerdict = measurements == null ? null : measurements.find(id);
+        ExperimentSnapshots.Inputs runInputs = null;
+        try { runInputs = runInputs(id); } catch (RuntimeException unavailable) { runInputs = null; }
         var evidence = new Link(Destination.RUN_EVIDENCE, id, null, "Open run evidence");
         String state = "Run status: %s. SLO verdict: %s.".formatted(label(view.status()), label(view.verdict()));
+        var facts = new StringBuilder(state);
+        if (runInputs != null && runInputs.settings() != null) {
+            String pct = runInputs.sloPolicy() != null && runInputs.sloPolicy().latencyPercentile() != null
+                    ? runInputs.sloPolicy().latencyPercentile().name().toLowerCase(Locale.ROOT) : "p95";
+            int latMs = runInputs.sloPolicy() != null && runInputs.sloPolicy().latencyThresholdMs() != null
+                    ? runInputs.sloPolicy().latencyThresholdMs() : runInputs.settings().p95LatencyMs();
+            double maxErr = runInputs.sloPolicy() != null && runInputs.sloPolicy().maximumErrorRatio() != null
+                    ? runInputs.sloPolicy().maximumErrorRatio() : runInputs.settings().maximumErrorRatio();
+            facts.append(String.format(Locale.ROOT,
+                    " Configured SLO: %s <= %d ms, max error <= %.2f%%, planned warm-up %d s, measurement window %d s.",
+                    pct, latMs, maxErr * 100, runInputs.settings().warmupSeconds(), runInputs.measurementSeconds()));
+        }
+        if (savedVerdict != null && savedVerdict.evidence() != null && savedVerdict.evaluation() != null) {
+            var ev = savedVerdict.evidence();
+            var eval = savedVerdict.evaluation();
+            facts.append(String.format(Locale.ROOT,
+                    " Persisted measurement window (%s, warm-up excluded=%s, coverage=%.1f%%): %d requests, %s=%.2f ms, error=%.2f%%, throughput=%.2f req/s, outcome=%s.",
+                    ev.scope(), ev.warmupExcluded(),
+                    ev.coverageRatio() == null ? 0.0 : ev.coverageRatio() * 100.0,
+                    ev.totalRequests() == null ? 0L : ev.totalRequests(),
+                    eval.selectedLatencyPercentile() == null ? "p95" : eval.selectedLatencyPercentile().toLowerCase(Locale.ROOT),
+                    eval.selectedLatencyMs() == null ? 0.0 : eval.selectedLatencyMs(),
+                    eval.errorRatio() == null ? 0.0 : eval.errorRatio() * 100.0,
+                    eval.totalThroughputRps() == null ? 0.0 : eval.totalThroughputRps(),
+                    savedVerdict.outcome().name()));
+            if (ev.captureNote() != null && !ev.captureNote().isBlank()) {
+                facts.append(" Capture note: ").append(ev.captureNote());
+            }
+        } else if (runInputs != null && runInputs.measurementSeconds() > 0) {
+            facts.append(" Post-warm-up measurement window was configured, but no persisted measurement-window verdict row exists yet (check completed-pod log capture and verdict persistence).");
+        }
         if (view.result() != null && "AVAILABLE".equals(view.resultState())) {
             var saved = view.result().evidence();
             var summary = saved.summary();
-            return answer(state + String.format(Locale.ROOT,
-                    "\n\nThe k6 whole-run summary includes warm-up. It recorded %,d HTTP requests, p95 HTTP duration of %.2f ms and a %.2f%% k6 HTTP failure rate. The summary covers %s to %s and cannot establish an SLO verdict.",
-                    summary.httpRequests(), summary.httpDurationMs().p95(), summary.k6HttpFailureRate() * 100,
-                    saved.startedAt(), saved.finishedAt()), true, evidence);
+            Double k6Secs = summary.durationMs() != null && summary.durationMs() > 0 ? summary.durationMs() / 1000.0 : null;
+            Double podSecs = saved.startedAt() != null && saved.finishedAt() != null
+                    ? Duration.between(saved.startedAt(), saved.finishedAt()).toMillis() / 1000.0 : null;
+            Double rps = k6Secs != null ? summary.httpRequests() / k6Secs : null;
+            String p99Part = summary.httpDurationMs().p99() != null
+                    ? String.format(Locale.ROOT, ", p99 %.2f ms", summary.httpDurationMs().p99()) : "";
+            String rpsPart = rps != null ? String.format(Locale.ROOT, " (%.2f req/s over %.2f s k6 duration", rps, k6Secs)
+                    + (podSecs != null ? String.format(Locale.ROOT, "; %.1f s pod span)", podSecs) : ")") : "";
+            facts.append(String.format(Locale.ROOT,
+                    " Whole-run k6 summary (includes warm-up): %,d HTTP requests%s, p95 %.2f ms%s, failure rate %.2f%%.",
+                    summary.httpRequests(), rpsPart, summary.httpDurationMs().p95(), p99Part,
+                    summary.k6HttpFailureRate() * 100));
+            String text = state + String.format(Locale.ROOT,
+                    "\n\nThe k6 whole-run summary includes warm-up. It recorded %,d HTTP requests%s, p95 HTTP duration of %.2f ms%s and a %.2f%% k6 HTTP failure rate. The summary covers %s to %s and cannot by itself replace a validated post-warm-up measurement window.",
+                    summary.httpRequests(), rpsPart, summary.httpDurationMs().p95(), p99Part,
+                    summary.k6HttpFailureRate() * 100, saved.startedAt(), saved.finishedAt());
+            if (savedVerdict != null && savedVerdict.evaluation() != null) {
+                text += "\n\nPersisted measurement-window verdict: " + savedVerdict.evaluation().summary();
+            }
+            return new Answer(text, List.of(evidence), facts.toString(), true);
         }
         var window = view.partialHttp();
         String availability = state + " Whole-run evidence: " + label(view.resultState()) + ".";
-        if (window != null) return answer(availability + String.format(Locale.ROOT,
-                "\n\nThe saved partial window from %s to %s recorded %,d HTTP requests, %.2f requests/s, p95 HTTP duration of %.2f ms and a %.2f%% error ratio. This window is a historical sample and cannot establish an SLO verdict.",
-                window.windowFrom(), window.windowUntil(), window.requestCount(), window.requestsPerSecond(), window.p95LatencyMs(), window.errorRatio() * 100), true, evidence);
-        return answer(availability + " There is insufficient recorded evidence to analyze performance.", false, evidence);
+        if (window != null) {
+            facts.append(String.format(Locale.ROOT,
+                    " Saved partial HTTP window: %,d requests, %.2f req/s, p95 %.2f ms, error %.2f%%.",
+                    window.requestCount(), window.requestsPerSecond(), window.p95LatencyMs(), window.errorRatio() * 100));
+            String text = availability + String.format(Locale.ROOT,
+                    "\n\nThe saved partial window from %s to %s recorded %,d HTTP requests, %.2f requests/s, p95 HTTP duration of %.2f ms and a %.2f%% error ratio. This window is a historical sample and cannot establish an SLO verdict.",
+                    window.windowFrom(), window.windowUntil(), window.requestCount(), window.requestsPerSecond(), window.p95LatencyMs(), window.errorRatio() * 100);
+            return new Answer(text, List.of(evidence), facts.toString(), true);
+        }
+        return new Answer(availability + " There is insufficient recorded evidence to analyze performance.", List.of(evidence), facts.toString(), false);
     }
 
     private Answer runAnswer(UUID id, String text, String operator, boolean results) {

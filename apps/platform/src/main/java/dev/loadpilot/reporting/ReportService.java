@@ -97,16 +97,30 @@ public class ReportService {
         limitations.add("Historical snapshot is immutable; subsequent target or script edits do not alter this report.");
 
         Double achievedRate = verdict != null ? verdict.evidence().achievedLoadRate() : null;
+        var summary = savedResult != null && savedResult.evidence() != null ? savedResult.evidence().summary() : null;
+        String measurementScope = verdict != null ? verdict.evidence().scope()
+                : (summary != null ? savedResult.evidence().scope() : null);
         Long totalReqs = verdict != null ? verdict.evidence().totalRequests()
-                : (savedResult != null && savedResult.evidence().summary() != null ? savedResult.evidence().summary().httpRequests() : null);
+                : (summary != null ? summary.httpRequests() : null);
         Long failedReqs = verdict != null ? verdict.evidence().failedRequests() : null;
-        Double totalRps = verdict != null ? verdict.evaluation().totalThroughputRps() : null;
+        Double totalRps = verdict != null ? verdict.evaluation().totalThroughputRps()
+                : (summary != null && summary.httpRequests() != null && summary.durationMs() != null && summary.durationMs() > 0
+                    ? summary.httpRequests() / (summary.durationMs() / 1000.0) : null);
         Double successRps = verdict != null ? verdict.evaluation().successfulThroughputRps() : null;
+        Double p90 = verdict != null ? verdict.evidence().p90LatencyMs()
+                : (summary != null && summary.httpDurationMs() != null ? summary.httpDurationMs().p90() : null);
         Double p95 = verdict != null ? verdict.evidence().p95LatencyMs()
-                : (savedResult != null && savedResult.evidence().summary() != null && savedResult.evidence().summary().httpDurationMs() != null
-                    ? savedResult.evidence().summary().httpDurationMs().p95() : null);
+                : (summary != null && summary.httpDurationMs() != null ? summary.httpDurationMs().p95() : null);
+        Double p99 = verdict != null ? verdict.evidence().p99LatencyMs()
+                : (summary != null && summary.httpDurationMs() != null ? summary.httpDurationMs().p99() : null);
         Double errRatio = verdict != null ? verdict.evaluation().errorRatio()
-                : (savedResult != null && savedResult.evidence().summary() != null ? savedResult.evidence().summary().k6HttpFailureRate() : null);
+                : (summary != null ? summary.k6HttpFailureRate() : null);
+        Long iterations = verdict != null ? verdict.evidence().iterations()
+                : (summary != null ? summary.iterations() : null);
+        Long droppedIterations = verdict != null ? verdict.evidence().droppedIterations()
+                : (summary != null ? summary.droppedIterations() : null);
+        Long checksPassed = verdict != null ? verdict.evidence().checksPassed() : null;
+        Long checksFailed = verdict != null ? verdict.evidence().checksFailed() : null;
 
         UUID reportId = UUID.randomUUID();
         var doc = new ReportDocument(
@@ -144,7 +158,14 @@ public class ReportService {
                 errRatio,
                 verdict == null ? List.of() : verdict.evaluation().validity().reasons(),
                 verdict == null ? List.of() : verdict.evaluation().conditions(),
-                List.copyOf(limitations)
+                List.copyOf(limitations),
+                measurementScope,
+                p90,
+                p99,
+                iterations,
+                droppedIterations,
+                checksPassed,
+                checksFailed
         );
 
         String encoded = encode(doc);

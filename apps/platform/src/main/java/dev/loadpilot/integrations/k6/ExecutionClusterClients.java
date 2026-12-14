@@ -29,6 +29,7 @@ public class ExecutionClusterClients {
     private record Grant(long revision,URI origin,List<InetAddress> addresses,String namespace,Set<Access> operations) {}
     private record Preparation(String path,JsonNode body) {}
     private record Activation(JsonNode patch) {}
+    private record LogScope(KubernetesWorkerLogs.PodIdentity pod,boolean completed) {}
     private record Recovery(Set<String> paths,JsonNode body) {
         Recovery(String path,JsonNode body){this(Set.of(path),body);}
     }
@@ -83,12 +84,20 @@ public class ExecutionClusterClients {
         try {return openBound(scope,expected,null,null,new Activation(strict.readTree(command.patchJson())),null);}
         catch(com.fasterxml.jackson.core.JsonProcessingException invalid) {throw new Problem(403,"Exact saved activation patch is required.");}
     }
-    /** Exact Pod reads/logs only. The collector must prove the Pod's Job ownership before opening this scope. */
+    /** Exact running-Pod reads/logs only (20s lookback, 256 KiB cap). The collector must prove Job ownership first. */
     public Session openWorkerLogs(Scope scope,Binding expected,KubernetesWorkerLogs.PodIdentity pod) {
+        validateLogScope(scope,pod);
+        return openBound(scope,expected,null,new LogScope(pod,false),null,null);
+    }
+    /** Exact terminated-Pod completed log read only (4 MiB cap, no lookback). Used for post-warm-up SLO evidence. */
+    public Session openCompletedWorkerLogs(Scope scope,Binding expected,KubernetesWorkerLogs.PodIdentity pod) {
+        validateLogScope(scope,pod);
+        return openBound(scope,expected,null,new LogScope(pod,true),null,null);
+    }
+    private void validateLogScope(Scope scope,KubernetesWorkerLogs.PodIdentity pod) {
         if(scope==null || scope.access()!=Access.METRICS || pod==null || !name(pod.name()) || !Objects.equals(scope.namespace(),pod.namespace())
                 || !pod.name().startsWith(scope.workerName()+"-") || pod.uid()==null || !pod.uid().matches("[A-Za-z0-9._:-]{1,128}") || !Objects.equals(scope.jobUid(),pod.jobUid()))
             throw new Problem(403,"An exact proven metric Pod scope is required.");
-        return openBound(scope,expected,null,pod,null,null);
     }
     /** Resource-specific permission from exact saved plan bytes; never grants activation or arbitrary creates. */
     public Session openPreparation(Scope scope,Binding expected,K6PlanEnvelope.Prepared plan,KubernetesWorkerPreparer.Resource resource) {
@@ -163,7 +172,7 @@ public class ExecutionClusterClients {
             return openBound(scope,expected,null,null,null,new Recovery(path,null));
         }catch(Problem known){throw known;}catch(Exception invalid){throw new Problem(403,"Exact fixed probe inspection scope is required.");}
     }
-    private Session openBound(Scope scope,Binding expected,Preparation preparation,KubernetesWorkerLogs.PodIdentity logs,Activation activation,Recovery recovery) {
+    private Session openBound(Scope scope,Binding expected,Preparation preparation,LogScope logs,Activation activation,Recovery recovery) {
         if(scope==null) throw new Problem(403,"Execution cluster scope is not allowed.");
         if(expected==null || !expected.equals(binding(scope.targetId(),scope.namespace())) || scope.connectionRevision()!=expected.connectionRevision())
             throw new Problem(409,"Execution cluster binding changed after plan review.");
@@ -175,7 +184,7 @@ public class ExecutionClusterClients {
     public Session open(Scope scope) {
         return open(scope,null,null,null,null);
     }
-    private Session open(Scope scope,Preparation preparation,KubernetesWorkerLogs.PodIdentity logs,Activation activation,Recovery recovery) {
+    private Session open(Scope scope,Preparation preparation,LogScope logs,Activation activation,Recovery recovery) {
         if(grants.isEmpty()) throw new Problem(503,"Execution cluster access is not configured.");
         if(scope==null || !name(scope.namespace()) || !name(scope.workerName()) || scope.access()==null) throw new Problem(403,"Execution cluster scope is not allowed.");
         if(scope.access()==Access.PREPARE && preparation==null) throw new Problem(403,"Exact saved resource permission is required for preparation.");
@@ -207,11 +216,18 @@ public class ExecutionClusterClients {
                                 || (url.encodedPath().equals(pods) && "17".equals(url.queryParameter("limit")) && url.queryParameterNames().equals(Set.of("limit"))));
                         boolean stop=scope.access()==Access.STOP && request.method().equals("DELETE") && url.encodedPath().equals(job) && url.query()==null;
                         boolean prepare=scope.access()==Access.PREPARE && preparation!=null && request.method().equals("POST") && url.encodedPath().equals(preparation.path()) && url.query()==null;
-                        String pod=logs==null?"":"/api/v1/namespaces/"+logs.namespace()+"/pods/"+logs.name();
-                        boolean metrics=scope.access()==Access.METRICS && logs!=null && request.method().equals("GET") && ((url.encodedPath().equals(pod) && url.query()==null)
+                        String pod=logs==null?"":"/api/v1/namespaces/"+logs.pod().namespace()+"/pods/"+logs.pod().name();
+                        boolean liveMetrics=scope.access()==Access.METRICS && logs!=null && !logs.completed() && request.method().equals("GET")
+                                && ((url.encodedPath().equals(pod) && url.query()==null)
                                 || (url.encodedPath().equals(pod+"/log") && url.querySize()==6 && url.queryParameterNames().equals(Set.of("container","follow","previous","timestamps","sinceSeconds","limitBytes"))
                                 && "k6".equals(url.queryParameter("container")) && "false".equals(url.queryParameter("follow")) && "false".equals(url.queryParameter("previous"))
                                 && "true".equals(url.queryParameter("timestamps")) && "20".equals(url.queryParameter("sinceSeconds")) && "262144".equals(url.queryParameter("limitBytes"))));
+                        boolean completedLogs=scope.access()==Access.METRICS && logs!=null && logs.completed() && request.method().equals("GET")
+                                && ((url.encodedPath().equals(pod) && url.query()==null)
+                                || (url.encodedPath().equals(pod+"/log") && url.querySize()==5 && url.queryParameterNames().equals(Set.of("container","follow","previous","timestamps","limitBytes"))
+                                && "k6".equals(url.queryParameter("container")) && "false".equals(url.queryParameter("follow")) && "false".equals(url.queryParameter("previous"))
+                                && "true".equals(url.queryParameter("timestamps")) && String.valueOf(K6MeasurementWindow.MAX_LOG_BYTES).equals(url.queryParameter("limitBytes"))));
+                        boolean metrics=liveMetrics || completedLogs;
                         boolean activationRead=scope.access()==Access.ACTIVATE && activation!=null && activation.patch()==null && request.method().equals("GET") && url.query()==null
                                 && Set.of(job,"/api/v1/namespaces/"+scope.namespace()+"/configmaps/"+scope.workerName(),"/apis/networking.k8s.io/v1/namespaces/"+scope.namespace()+"/networkpolicies/"+scope.workerName()).contains(url.encodedPath());
                         boolean activationPatch=scope.access()==Access.ACTIVATE && activation!=null && activation.patch()!=null && request.method().equals("PATCH") && url.query()==null && url.encodedPath().equals(job);

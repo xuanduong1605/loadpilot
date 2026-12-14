@@ -1,20 +1,35 @@
 package dev.loadpilot;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.loadpilot.ai.AssistantApi;
 import dev.loadpilot.ai.AssistantProvider;
 import dev.loadpilot.experiments.*;
+import dev.loadpilot.integrations.ConnectionStore;
 import dev.loadpilot.integrations.WorkerConnections;
 import dev.loadpilot.integrations.WorkerCredentialVerifier;
 import dev.loadpilot.integrations.k6.ExecutionClusterClients;
 import dev.loadpilot.integrations.k6.ExecutionDestinationPolicy;
 import dev.loadpilot.integrations.k6.K6MeasurementWindow;
+import dev.loadpilot.integrations.k6.K6TerminalSummary;
+import dev.loadpilot.integrations.k6.KubernetesWorkerCollector;
+import dev.loadpilot.integrations.k6.KubernetesWorkerLogs;
 import dev.loadpilot.integrations.k6.RuntimeAdmission;
 import dev.loadpilot.measurements.MeasurementService;
+import io.kubernetes.client.openapi.models.V1ContainerState;
+import io.kubernetes.client.openapi.models.V1ContainerStateTerminated;
+import io.kubernetes.client.openapi.models.V1ContainerStatus;
+import io.kubernetes.client.openapi.models.V1JobCondition;
+import io.kubernetes.client.openapi.models.V1JobStatus;
+import io.kubernetes.client.openapi.models.V1Pod;
+import io.kubernetes.client.openapi.models.V1PodStatus;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -27,8 +42,9 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -68,8 +84,12 @@ class E2eFixesIntegrationTest {
     @Autowired ObjectMapper json;
     @Autowired ExperimentSnapshots.Store snapshots;
     @Autowired RunIntents runs;
+    @Autowired RunResults runResults;
     @Autowired RunMonitorStore monitorStore;
     @Autowired MeasurementService measurements;
+    @Autowired ExecutionPlans executionPlans;
+    @Autowired ExecutionPreflight executionPreflight;
+    @Autowired WorkerResultService workerResultService;
 
     @MockitoBean RuntimeAdmission admission;
     @MockitoBean ExecutionClusterClients clients;
@@ -371,6 +391,287 @@ class E2eFixesIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].id").value(run1Id.toString()))
                 .andExpect(jsonPath("$[0].reasons").isNotEmpty());
+    }
+
+    @Test
+    void verdictEndpointReturns200InReadOnlyTransactionAcrossMissingValidAndInvalidGrafanaUrlsAndExportsMetrics() throws Exception {
+        UUID snapshotId = createFinalizedSnapshot("Catalog verdict read-only check", 2, SloPolicy.Percentile.P99, 5);
+        String sha256 = snapshots.get(snapshotId).sha256();
+        String runBody = mvc.perform(post("/api/experiments/runs").with(csrf())
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(startReq(snapshotId, sha256, UUID.randomUUID(), false))))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString();
+        UUID runId = UUID.fromString(json.readTree(runBody).path("id").asText());
+        var savedRun = runs.get(runId);
+        db.update("UPDATE experiment_run SET status='COMPLETED' WHERE id=?", runId);
+
+        // 1. Legacy/unevaluated run with missing Grafana ref -> HTTP 200 (never 500 SQLSTATE 25006).
+        mvc.perform(get("/api/experiments/runs/" + runId + "/verdict"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.outcome").value("UNEVALUATED"))
+                .andExpect(jsonPath("$.grafanaUrl").doesNotExist());
+
+        // 2. Valid Grafana URL -> HTTP 200 with contextual var-namespace/var-deployment/var-run parameters.
+        db.update("UPDATE registered_target SET monitoring_ref=? WHERE id=?", "https://grafana.example.test/d/catalog", targetId);
+        mvc.perform(get("/api/experiments/runs/" + runId + "/verdict"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.grafanaUrl").value(org.hamcrest.Matchers.allOf(
+                        org.hamcrest.Matchers.containsString("https://grafana.example.test/d/catalog?"),
+                        org.hamcrest.Matchers.containsString("var-namespace=shop"),
+                        org.hamcrest.Matchers.containsString("var-deployment=catalog-api"),
+                        org.hamcrest.Matchers.containsString("var-run=" + runId))));
+
+        // 3. Invalid/malformed Grafana URL -> HTTP 200 with null grafanaUrl (isolated from read-only transaction).
+        db.update("UPDATE registered_target SET monitoring_ref=? WHERE id=?", "not a valid uri %%%", targetId);
+        mvc.perform(get("/api/experiments/runs/" + runId + "/verdict"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.grafanaUrl").doesNotExist());
+
+        // 4. Persist evaluated FAIL verdict (p99 breach + fixture checks + 0 dropped) and verify verdict + CSV/HTML export.
+        Instant start = Instant.parse("2026-12-14T08:00:00Z");
+        StringBuilder ndjson = new StringBuilder();
+        for (int s = 0; s < 5; s++) {
+            ndjson.append(point("http_reqs", start.plusSeconds(s), 1.0, "200", ""));
+            ndjson.append(point("http_req_duration", start.plusSeconds(s), 2.0, "200", ""));
+        }
+        for (int i = 0; i < 50; i++) {
+            Instant t = start.plusMillis(5000 + i * 480L);
+            ndjson.append(point("http_reqs", t, 1.0, "200", ""));
+            ndjson.append(point("http_req_duration", t, i == 49 ? 11.2 : 3.0, "200", ""));
+            ndjson.append(point("iterations", t, 1.0, "200", ""));
+            ndjson.append("{\"type\":\"Point\",\"metric\":\"checks\",\"data\":{\"time\":\"" + t + "\",\"value\":1,\"tags\":{\"scenario\":\"trial\"}}}\n");
+        }
+        var parsed = new K6MeasurementWindow(json).parse(ndjson.toString(), start, start.plusSeconds(30), 5, 25);
+        assertThat(parsed.complete()).isTrue();
+        var evidence = parsed.toEvidence(runId, savedRun.attemptId(), savedRun.shardId(), snapshotId,
+                25, 2.0, "iterations/s", start.plusSeconds(35));
+        measurements.evaluateAndPersist(runId, evidence, dev.loadpilot.measurements.ValidityPolicy.defaults(), "worker-results");
+
+        db.update("UPDATE registered_target SET monitoring_ref=? WHERE id=?", "https://grafana.example.test/d/catalog", targetId);
+        mvc.perform(get("/api/experiments/runs/" + runId + "/verdict"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.outcome").value("FAIL"))
+                .andExpect(jsonPath("$.evidence.checksPassed").value(50))
+                .andExpect(jsonPath("$.evidence.checksFailed").value(0))
+                .andExpect(jsonPath("$.evidence.droppedIterations").value(0))
+                .andExpect(jsonPath("$.grafanaUrl").value(org.hamcrest.Matchers.containsString("&from=")));
+
+        // Immutable report creation + CSV export must include checks_passed, dropped_iterations, p99_latency_ms, and scope.
+        String reportBody = mvc.perform(post("/api/reports/runs/" + runId).with(csrf())
+                        .contentType("application/json").content("{}"))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        String reportId = json.readTree(reportBody).path("id").asText();
+        String csv = mvc.perform(get("/api/reports/" + reportId + "/export?format=csv"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(csv)
+                .contains("measurement_scope,MEASUREMENT_WINDOW_EXCLUDING_WARMUP")
+                .contains("p99_latency_ms")
+                .contains("dropped_iterations,0")
+                .contains("checks_passed,50")
+                .contains("checks_failed,0");
+    }
+
+    @Test
+    void realClusterInterceptorAllowsCompletedPodLogScopeAndRetryPersistsVerdictAfterWholeRunExists() throws Exception {
+        try (var fixture = new KubernetesWorkerActivatorTest().new Fixture()) {
+            var store = mock(ConnectionStore.class);
+            when(store.view(targetId)).thenReturn(new ConnectionStore.View(1, fixture.origin(), fixture.ca, true, "", "", false, null));
+            when(store.kubernetesMaterial(targetId)).thenReturn(new ConnectionStore.KubernetesMaterial(1, fixture.origin(), fixture.ca, "fixture-token"));
+            String grantJson = json.writeValueAsString(List.of(Map.of(
+                    "targetId", targetId.toString(),
+                    "connectionRevision", 1,
+                    "origin", fixture.origin(),
+                    "addresses", List.of("127.0.0.1"),
+                    "namespace", "loadpilot-runners",
+                    "operations", List.of("READ", "STOP", "PREPARE", "ACTIVATE", "METRICS", "RECOVER", "RUNTIME", "PROBE_READ"))));
+            var realClients = new ExecutionClusterClients(grantJson, json, store);
+            var binding = realClients.binding(targetId, "loadpilot-runners");
+
+            // Prepare a real snapshot, run, and persisted execution plan bound to the fixture's Job/Pod.
+            UUID snapshotId = createFinalizedSnapshot("Catalog real-interceptor verdict", 2, SloPolicy.Percentile.P99, 5);
+            String sha256 = snapshots.get(snapshotId).sha256();
+            String runBody = mvc.perform(post("/api/experiments/runs").with(csrf())
+                            .contentType("application/json")
+                            .content(json.writeValueAsString(startReq(snapshotId, sha256, UUID.randomUUID(), false))))
+                    .andExpect(status().isAccepted())
+                    .andReturn().getResponse().getContentAsString();
+            UUID runId = UUID.fromString(json.readTree(runBody).path("id").asText());
+            var run = runs.get(runId);
+
+            // Wire the mocked clients bean to delegate to the REAL ExecutionClusterClients (real OkHttp scope interceptor!).
+            when(clients.binding(any(), any())).thenAnswer(c -> realClients.binding(c.getArgument(0), c.getArgument(1)));
+            when(clients.openBound(any(), any())).thenAnswer(c -> realClients.openBound(c.getArgument(0), c.getArgument(1)));
+            when(clients.openWorkerLogs(any(), any(), any())).thenAnswer(c -> realClients.openWorkerLogs(c.getArgument(0), c.getArgument(1), c.getArgument(2)));
+            when(clients.openCompletedWorkerLogs(any(), any(), any())).thenAnswer(c -> realClients.openCompletedWorkerLogs(c.getArgument(0), c.getArgument(1), c.getArgument(2)));
+
+            // Build & save execution plan + bind confirmed SUBMIT + terminal COMPLETED status on the fixture Job/Pod.
+            runs.claimSubmission(runId);
+            var candidate = executionPreflight.prepare(runId);
+            var savedPlan = executionPreflight.persist(runId, candidate.plan().sha256(), candidate.destination(), "admin");
+            fixture.configure(candidate.plan());
+            fixture.job.getSpec().suspend(false);
+            fixture.job.status(new V1JobStatus().succeeded(1).active(0).failed(0)
+                    .conditions(List.of(new V1JobCondition().type("Complete").status("True"))));
+            String jobUid = fixture.job.getMetadata().getUid();
+            db.update("UPDATE experiment_attempt SET worker_uid=?, worker_state='SUCCEEDED' WHERE id=?", jobUid, run.attemptId());
+            db.update("UPDATE experiment_operation SET status='CONFIRMED' WHERE id=?", savedPlan.submitOperationId());
+            db.update("UPDATE experiment_run SET status='COMPLETED' WHERE id=?", runId);
+            run = runs.get(runId);
+
+            Instant started = Instant.now().minusSeconds(40).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+            Instant finished = started.plusSeconds(30);
+            var summaryObj = new K6TerminalSummary.Summary(
+                    K6TerminalSummary.SCHEMA, runId, run.attemptId(), run.shardId(),
+                    sha256, snapshots.get(snapshotId).inputs().scenario().script().sha256(),
+                    30000.0, 60L, 0.0, 60L, 0L,
+                    new K6TerminalSummary.DurationMs(2.0, 12.0, 3.5, 3.0, 4.0, 4.5, 11.5));
+            String summaryJson = json.writeValueAsString(summaryObj);
+            V1Pod terminatedPod = fixture.selectedPod();
+            terminatedPod.spec(fixture.job.getSpec().getTemplate().getSpec());
+            terminatedPod.setStatus(new V1PodStatus()
+                    .phase("Succeeded")
+                    .containerStatuses(List.of(new V1ContainerStatus()
+                            .name("k6")
+                            .image(fixture.job.getSpec().getTemplate().getSpec().getContainers().getFirst().getImage())
+                            .imageID("sha256:" + "a".repeat(64))
+                            .ready(false)
+                            .restartCount(0)
+                            .state(new V1ContainerState().terminated(new V1ContainerStateTerminated()
+                                    .exitCode(0)
+                                    .startedAt(OffsetDateTime.ofInstant(started, ZoneOffset.UTC))
+                                    .finishedAt(OffsetDateTime.ofInstant(finished, ZoneOffset.UTC))
+                                    .message(summaryJson))))));
+            fixture.overridePod = terminatedPod;
+
+            // Build completed k6 JSON log with 5s warmup + 25s measured p99 breach (11.5ms > 5ms).
+            StringBuilder completedLog = new StringBuilder();
+            for (int s = 0; s < 5; s++) {
+                Instant ts = started.plusSeconds(s);
+                completedLog.append(ts).append(" ").append(point("http_reqs", ts, 1.0, "200", ""));
+                completedLog.append(ts).append(" ").append(point("http_req_duration", ts, 2.0, "200", ""));
+            }
+            for (int i = 0; i < 50; i++) {
+                Instant ts = started.plusMillis(5000 + i * 480L);
+                completedLog.append(ts).append(" ").append(point("http_reqs", ts, 1.0, "200", ""));
+                completedLog.append(ts).append(" ").append(point("http_req_duration", ts, i == 49 ? 11.5 : 2.8, "200", ""));
+                completedLog.append(ts).append(" ").append(point("iterations", ts, 1.0, "200", ""));
+                completedLog.append(ts).append(" {\"type\":\"Point\",\"metric\":\"checks\",\"data\":{\"time\":\"" + ts + "\",\"value\":1,\"tags\":{\"scenario\":\"trial\"}}}\n");
+            }
+            fixture.metricLogOverride = completedLog.toString();
+
+            // 1. Prove Access.READ strictly rejects /log requests at the real OkHttp interceptor.
+            var readScope = new ExecutionClusterClients.Scope(targetId, 1, "loadpilot-runners", run.workerName(), jobUid, ExecutionClusterClients.Access.READ);
+            try (var readSession = realClients.openBound(readScope, binding)) {
+                var core = new io.kubernetes.client.openapi.apis.CoreV1Api(readSession.client());
+                assertThatThrownBy(() -> core.readNamespacedPodLog(terminatedPod.getMetadata().getName(), "loadpilot-runners")
+                        .container("k6").follow(false).previous(false).timestamps(true).limitBytes(K6MeasurementWindow.MAX_LOG_BYTES).execute())
+                        .hasMessageContaining("scope rejected");
+            }
+
+            // 2. Simulate whole-run summary ALREADY saved earlier without a verdict (retry scenario!).
+            var parsedSummary = new K6TerminalSummary(json).parse(summaryJson,
+                    new RunDispatch.Ticket(runId, snapshotId, run.revision(), run.attemptId(), run.shardId(), savedPlan.submitOperationId(), run.workerName(), run.maximumSeconds(), run.deadlineAt()),
+                    executionPlans.workerJob(run));
+            runResults.record(runId, run.revision(), jobUid, new K6TerminalSummary.Collected(terminatedPod.getMetadata().getUid(), started, finished, 0, parsedSummary));
+            assertThat(measurements.find(runId)).isNull();
+
+            // 3. Call WorkerResultService.collect(runId) -> must NOT short-circuit; must read completed logs via Access.METRICS and persist FAIL verdict!
+            var saved = workerResultService.collect(runId);
+            assertThat(saved).isNotNull();
+            var persistedVerdict = measurements.find(runId);
+            assertThat(persistedVerdict).isNotNull();
+            assertThat(persistedVerdict.outcome().name()).isEqualTo("FAIL");
+            assertThat(persistedVerdict.evidence().warmupExcluded()).isTrue();
+            assertThat(persistedVerdict.evidence().checksPassed()).isEqualTo(50L);
+            assertThat(persistedVerdict.evidence().droppedIterations()).isZero();
+            assertThat(fixture.requests).anyMatch(req -> req.contains("/log?") && req.contains("limitBytes=" + K6MeasurementWindow.MAX_LOG_BYTES));
+
+            // 4. Verdict detail endpoint returns HTTP 200 with persisted FAIL verdict.
+            mvc.perform(get("/api/experiments/runs/" + runId + "/verdict"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.outcome").value("FAIL"))
+                    .andExpect(jsonPath("$.executionStatus").value("COMPLETED"));
+        }
+    }
+
+    @Test
+    void latestRunChatGroundsProviderWithSavedFactsAndScriptDraftNamesUnsupportedMethod() throws Exception {
+        UUID snapshotId = createFinalizedSnapshot("Catalog chat grounding", 2, SloPolicy.Percentile.P99, 5);
+        String sha256 = snapshots.get(snapshotId).sha256();
+        String runBody = mvc.perform(post("/api/experiments/runs").with(csrf())
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(startReq(snapshotId, sha256, UUID.randomUUID(), false))))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString();
+        UUID runId = UUID.fromString(json.readTree(runBody).path("id").asText());
+        var run = runs.get(runId);
+
+        // Persist a whole-run summary directly so latest-run chat has saved metrics.
+        Instant started = Instant.now().minusSeconds(45).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        Instant finished = started.plusSeconds(41);
+        runs.claimSubmission(runId);
+        var candidate = executionPreflight.prepare(runId);
+        var savedPlan = executionPreflight.persist(runId, candidate.plan().sha256(), candidate.destination(), "admin");
+        db.update("UPDATE experiment_attempt SET worker_uid='job-uid-1', worker_state='SUCCEEDED' WHERE id=?", run.attemptId());
+        db.update("UPDATE experiment_operation SET status='CONFIRMED' WHERE id=?", savedPlan.submitOperationId());
+        db.update("UPDATE experiment_run SET status='COMPLETED' WHERE id=?", runId);
+        run = runs.get(runId);
+        var summaryObj = new K6TerminalSummary.Summary(
+                K6TerminalSummary.SCHEMA, runId, run.attemptId(), run.shardId(),
+                sha256, snapshots.get(snapshotId).inputs().scenario().script().sha256(),
+                40007.0, 121L, 0.0, 121L, 0L,
+                new K6TerminalSummary.DurationMs(1.5, 12.0, 3.0, 2.8, 5.1, 6.63, 10.29));
+        var parsedSummary = new K6TerminalSummary(json).parse(json.writeValueAsString(summaryObj),
+                new RunDispatch.Ticket(runId, snapshotId, run.revision(), run.attemptId(), run.shardId(), savedPlan.submitOperationId(), run.workerName(), run.maximumSeconds(), run.deadlineAt()),
+                executionPlans.workerJob(run));
+        runResults.record(runId, run.revision(), "job-uid-1", new K6TerminalSummary.Collected("pod-uid-1", started, finished, 0, parsedSummary));
+
+        when(provider.advise(any())).thenReturn("Latest run recorded 121 requests with p95 6.63 ms and p99 10.29 ms.");
+        UUID chatId = UUID.randomUUID();
+        mvc.perform(post("/api/assistant/conversations/" + chatId + "/messages").with(csrf())
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(new AssistantApi.Message(UUID.randomUUID(), 0, "What do my latest run results show?", AssistantApi.Task.ASK, null))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.turn.reply.suggestion").value(org.hamcrest.Matchers.containsString("121")));
+
+        var reqCaptor = ArgumentCaptor.forClass(AssistantProvider.Request.class);
+        verify(provider).advise(reqCaptor.capture());
+        String facts = reqCaptor.getValue().facts();
+        assertThat(facts)
+                .contains("121")
+                .contains("6.63")
+                .contains("10.29")
+                .contains("p99 <= 5 ms")
+                .doesNotContain(runId.toString());
+
+        // Analysis when post-warmup window is configured but not captured must emit CAPTURE_OR_PERSISTENCE_FAILED and CHECK_MEASUREMENT_CAPTURE.
+        when(provider.analyzeRun(any(), any())).thenReturn("{\"findings\":[{\"hypothesis\":\"Capture missed post-warm-up logs.\",\"suggestedCheck\":\"Check terminal log scope.\",\"evidenceIds\":[\"WHOLE_RUN\"],\"suggestedChange\":\"CHECK_MEASUREMENT_CAPTURE\"}]}");
+        mvc.perform(post("/api/assistant/conversations/" + UUID.randomUUID() + "/analysis").with(csrf())
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(new AssistantApi.AnalysisRequest(UUID.randomUUID(), 0, runId, null))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.turn.reply.analysis.sloContext.evidenceGapKind").value("CAPTURE_OR_PERSISTENCE_FAILED"))
+                .andExpect(jsonPath("$.turn.reply.analysis.observations[0].podSpanSeconds").value(41.0))
+                .andExpect(jsonPath("$.turn.reply.analysis.observations[0].k6DurationSeconds").value(40.007))
+                .andExpect(jsonPath("$.turn.reply.analysis.observations[0].rateDenominator").value("k6_duration_seconds"))
+                .andExpect(jsonPath("$.turn.reply.analysis.findings[0].suggestedChange").value("CHECK_MEASUREMENT_CAPTURE"));
+
+        // Unsupported POST script draft goal must explicitly name HTTP POST and valid GET/HEAD methods.
+        when(provider.proposeScript(any(), any())).thenReturn("{\"method\":\"UNSUPPORTED\",\"expectedStatus\":null}");
+        mvc.perform(post("/api/assistant/script-draft").with(csrf())
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(Map.of(
+                                "goal", "Send a POST request to /orders expecting 201",
+                                "targetId", targetId.toString(),
+                                "requestTimeoutMs", 2000))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.source").doesNotExist())
+                .andExpect(jsonPath("$.errors[0]").value(org.hamcrest.Matchers.allOf(
+                        org.hamcrest.Matchers.containsString("HTTP POST is not supported"),
+                        org.hamcrest.Matchers.containsString("GET or HEAD"))));
     }
 
     private static String point(String metric, Instant time, double value, String status, String errorCode) {

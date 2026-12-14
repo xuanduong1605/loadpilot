@@ -219,7 +219,8 @@ public class MeasurementService {
 
     private String buildGrafanaUrl(RunIntents.Run run, SavedVerdict saved) {
         try {
-            var target = targets.forReview(run.targetId());
+            // Non-locking read: read() runs in a readOnly transaction where SELECT ... FOR SHARE fails on PostgreSQL (25006).
+            var target = targets.get(run.targetId());
             String ref = target.monitoringRef();
             if (ref == null || ref.isBlank()) return null;
             URI uri = URI.create(ref.trim());
