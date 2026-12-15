@@ -103,6 +103,8 @@ class ScenarioIntegrationTest {
         mvc.perform(get("/api/scenarios/" + id + "/versions/1/validation")).andExpect(status().isOk()).andExpect(jsonPath("$.sha256").value(saved.get("sha256").asText()));
         mvc.perform(get("/api/scenarios/" + id + "/versions/2/validation")).andExpect(status().isNotFound());
         mvc.perform(get("/api/scenarios/" + id)).andExpect(jsonPath("$.approved").value(false));
+        mvc.perform(get("/api/scenarios/" + id + "/latest-approved")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(1)).andExpect(jsonPath("$.approved").value(true));
         assertThat(db.queryForObject("SELECT count(*) FROM scenario_validation WHERE scenario_id=?::uuid", Integer.class, id)).isEqualTo(1);
         mvc.perform(post("/api/scenarios/" + id + "/versions/2/approval").with(csrf()).contentType("application/json").content(approval.toString())).andExpect(status().isConflict());
         var second = json.readTree(mvc.perform(get("/api/scenarios/" + id)).andReturn().getResponse().getContentAsString());

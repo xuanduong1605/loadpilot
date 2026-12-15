@@ -331,8 +331,9 @@ class E2eFixesIntegrationTest {
                 .andExpect(jsonPath("$.runtimeEvidenceFailureKind").value("SIGNATURE_INVALID"));
     }
 
-    @Test
-    void transientObservationFailurePreservesLastVerifiedWorkerStateAndRecoversWithSingleSubmission() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = RunLifecycle.WorkerState.class, names = {"UNREACHABLE", "PENDING"})
+    void transientObservationFailurePreservesLastVerifiedWorkerStateAndRecoversWithSingleSubmission(RunLifecycle.WorkerState gap) throws Exception {
         UUID snapshotId = createFinalizedSnapshot("Catalog transient observation", 2, SloPolicy.Percentile.P99, 5);
         String sha256 = snapshots.get(snapshotId).sha256();
         String runBody = mvc.perform(post("/api/experiments/runs").with(csrf())
@@ -353,7 +354,7 @@ class E2eFixesIntegrationTest {
         // 2. Transient Kubernetes API observation gap records UNREACHABLE -> RECOVERY_REQUIRED.
         var unreachable = observations.record(runId, new RunObservations.Observation(
                 UUID.randomUUID(), running.attemptId(), submitOp.id(), running.revision(),
-                running.workerName(), running.workerUid(), RunLifecycle.WorkerState.UNREACHABLE, false));
+                running.workerName(), running.workerUid(), gap, false));
         assertThat(unreachable.status()).isEqualTo(RunLifecycle.Status.RECOVERY_REQUIRED);
         monitorStore.recordObservationNote(runId, "Transient worker observation gap; retrying automatically.");
 
@@ -364,7 +365,22 @@ class E2eFixesIntegrationTest {
                 .andExpect(jsonPath("$.operatorActionRequired").value(false))
                 .andExpect(jsonPath("$.monitor.lastVerifiedWorkerState").value("RUNNING"))
                 .andExpect(jsonPath("$.monitor.lastVerifiedWorkerAt").isNotEmpty())
-                .andExpect(jsonPath("$.monitor.observationUnavailable").value(true));
+                .andExpect(jsonPath("$.monitor.latestObservationState").value(gap.name()))
+                .andExpect(jsonPath("$.monitor.observationUnavailable").value(gap == RunLifecycle.WorkerState.UNREACHABLE));
+
+        if (gap == RunLifecycle.WorkerState.PENDING) {
+            assertThat(unreachable.workerState()).isEqualTo("RUNNING");
+            var retry = observations.record(runId, new RunObservations.Observation(
+                    UUID.randomUUID(), running.attemptId(), submitOp.id(), unreachable.revision(),
+                    running.workerName(), running.workerUid(), gap, false));
+            assertThat(retry.status()).isEqualTo(RunLifecycle.Status.RECOVERY_REQUIRED);
+            var done = observations.record(runId, new RunObservations.Observation(
+                    UUID.randomUUID(), running.attemptId(), submitOp.id(), retry.revision(),
+                    running.workerName(), running.workerUid(), RunLifecycle.WorkerState.SUCCEEDED, true));
+            assertThat(done.status()).isEqualTo(RunLifecycle.Status.COMPLETED);
+            assertThat(done.operations().stream().filter(op -> op.kind().equals("SUBMIT")).count()).isOne();
+            return;
+        }
 
         // 3. Subsequent observation recovers to RUNNING and then COMPLETED with only one SUBMIT operation.
         var recovered = observations.record(runId, new RunObservations.Observation(

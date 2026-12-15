@@ -45,12 +45,18 @@ public class RunObservations {
         if(run.workerUid()!=null && !Objects.equals(run.workerUid(),input.workerUid()))
             throw new ExperimentDrafts.Problem(409,"Worker UID changed. Keep recovery protection and reconcile the worker identity.");
         var next=run.status().observe(input.state(),input.allWorkersTerminated());
+        // A Job can lose its active count before the terminal condition is published.
+        // Retain the raw observation for replay, without restarting the submission lifecycle.
+        boolean pendingAfterStart = input.state() == RunLifecycle.WorkerState.PENDING && Boolean.TRUE.equals(
+                db.queryForObject("SELECT startup_observed_at IS NOT NULL FROM experiment_attempt WHERE id=?",
+                        Boolean.class, run.attemptId()));
+        if (pendingAfterStart && next != RunLifecycle.Status.STOPPING) next = RunLifecycle.Status.RECOVERY_REQUIRED;
         if(next==RunLifecycle.Status.CANCELLED && Set.of("DEADLINE","STARTUP","EXECUTION").contains(Objects.toString(db.queryForObject("SELECT stop_reason FROM experiment_run WHERE id=?",String.class,runId),"")))
             next=RunLifecycle.Status.FAILED;
         if(db.update("INSERT INTO experiment_worker_observation(id,run_id,attempt_id,submit_operation_id,expected_revision,worker_name,worker_uid,state,all_workers_terminated) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT (id) DO NOTHING",
                 input.id(),runId,input.attemptId(),input.submitOperationId(),input.expectedRevision(),input.workerName(),input.workerUid(),input.state().name(),input.allWorkersTerminated())!=1)
             throw new ExperimentDrafts.Problem(409,"Observation identity was reused for different evidence.");
-        db.update("UPDATE experiment_attempt SET worker_uid=COALESCE(worker_uid,?),worker_state=? WHERE id=?",input.workerUid(),input.state().name(),run.attemptId());
+        db.update("UPDATE experiment_attempt SET worker_uid=COALESCE(worker_uid,?),worker_state=? WHERE id=?",input.workerUid(),pendingAfterStart ? "RUNNING" : input.state().name(),run.attemptId());
         if(input.state()==RunLifecycle.WorkerState.RUNNING)
             db.update("UPDATE experiment_attempt SET startup_observed_at=COALESCE(startup_observed_at,clock_timestamp()) WHERE id=?",run.attemptId());
         db.update("UPDATE experiment_run SET status=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",next.name(),runId);

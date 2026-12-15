@@ -34,16 +34,29 @@ public class RunMetrics {
         String state=observed.metrics()==null?"UNAVAILABLE":observed.metrics().state();
         boolean valid=kubeReady && "READY".equals(state) && !pods.isEmpty();
         Instant now=Instant.now(),oldest=null,newest=null;BigDecimal cpu=BigDecimal.ZERO,memory=BigDecimal.ZERO;var names=new HashSet<String>();
+        var gaps = new java.util.LinkedHashSet<String>();
+        if (!kubeReady) gaps.add("Workload discovery unavailable. Check Kubernetes access.");
+        if (!"READY".equals(state) && !"INCOMPLETE".equals(state))
+            gaps.add("PodMetrics source " + state + ". Check the metrics API and read permissions.");
+        else if (pods.isEmpty()) gaps.add("No target pods found. Check deployment readiness.");
         for(var pod:pods) {
             var usage=pod==null?null:pod.usage();
             if(usage==null || pod.name()==null || !names.add(pod.name()) || !"READY".equals(usage.state()) || usage.timestamp()==null || usage.timestamp().isBefore(now.minusSeconds(120)) || usage.timestamp().isAfter(now.plusSeconds(5))
-                    || usage.cpuMillicores()==null || usage.memoryBytes()==null || usage.cpuMillicores().signum()<0 || usage.memoryBytes().signum()<0) {valid=false;continue;}
+                    || usage.cpuMillicores()==null || usage.memoryBytes()==null || usage.cpuMillicores().signum()<0 || usage.memoryBytes().signum()<0) {
+                valid=false;
+                if (usage == null || "MISSING".equals(usage.state()))
+                    gaps.add("Missing container sample. Check pod selection and metrics coverage.");
+                else if ("STALE".equals(usage.state()) || (usage.timestamp()!=null && usage.timestamp().isBefore(now.minusSeconds(120))))
+                    gaps.add("Stale sample (over 120 seconds). Check the metrics scrape interval.");
+                else gaps.add("Invalid or duplicate sample. Check pod identity, units and timestamps.");
+                continue;
+            }
             cpu=cpu.add(usage.cpuMillicores());memory=memory.add(usage.memoryBytes());
             if(oldest==null || usage.timestamp().isBefore(oldest)) oldest=usage.timestamp();
             if(newest==null || usage.timestamp().isAfter(newest)) newest=usage.timestamp();
         }
         if(!valid && "READY".equals(state)) state="INCOMPLETE";
-        var resources=new Resources(state,valid?"Current selected-container samples; not the experiment measurement window.":"Required selected-container samples are missing, stale or unavailable.",
+        var resources=new Resources(state,valid?"Current selected-container samples; not the experiment measurement window.":gaps.isEmpty() ? "Check PodMetrics coverage for all selected containers." : String.join(" ", gaps),
                 "Kubernetes PodMetrics","CURRENT_TARGET_SELECTED_CONTAINER",target.namespace(),target.deployment(),target.container(),observed.workload()==null?null:observed.workload().uid(),target.revision(),observed.connectionRevision(),observed.collectedAt(),oldest,newest,
                 kubeReady?pods.size():null,kubeReady?(int)pods.stream().filter(Objects::nonNull).filter(p->Boolean.TRUE.equals(p.ready())).count():null,valid?cpu:null,valid?memory:null,pods);
         return view(current,input,resources);

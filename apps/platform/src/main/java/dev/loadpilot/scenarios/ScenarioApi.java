@@ -27,6 +27,9 @@ public class ScenarioApi {
     public ScenarioApi(ScenarioStore store) { this.store = store; }
     @GetMapping public Page list(@RequestParam(defaultValue="0") int offset, @RequestParam(defaultValue="12") int limit) { return store.list(offset, limit); }
     @GetMapping("/{id}") public Version latest(@PathVariable UUID id) { return store.latest(id); }
+    @GetMapping("/{id}/latest-approved") public ResponseEntity<Version> latestApproved(@PathVariable UUID id) {
+        return ResponseEntity.of(store.latestApproved(id));
+    }
     @GetMapping("/{id}/versions/{version}") public Version version(@PathVariable UUID id, @PathVariable int version) { return store.version(id, version); }
     @PostMapping public ResponseEntity<Version> create(@Valid @RequestBody Input input, Principal actor) {
         var version = store.save(null, input, actor.getName());

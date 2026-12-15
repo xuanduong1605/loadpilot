@@ -34,6 +34,16 @@ public class ScenarioStore {
                 limit, offset),
                 db.queryForObject("SELECT count(*) FROM scenario", Long.class), offset, limit);
     }
+    @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)
+    public java.util.Optional<ScenarioApi.Version> latestApproved(UUID id) {
+        Integer approved = db.queryForObject("""
+                SELECT max(v.version) FROM scenario_version v JOIN scenario_approval a
+                  ON a.scenario_id=v.scenario_id AND a.version=v.version AND a.sha256=v.sha256
+                WHERE v.scenario_id=? AND a.policy_version='static-review-v1' AND a.parser_version='8.19.0'
+                """, Integer.class, id);
+        return java.util.Optional.ofNullable(approved).map(number -> version(id, number));
+    }
+
     public ScenarioApi.Version latest(UUID id) {
         var versions = db.query("SELECT latest_version FROM scenario WHERE id=?", (row, index) -> row.getInt(1), id);
         if (versions.isEmpty()) throw new Problem(404, "Scenario not found.");

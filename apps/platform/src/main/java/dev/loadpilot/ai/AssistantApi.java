@@ -218,6 +218,14 @@ public class AssistantApi {
                 ? (comparing ? "Both runs need a saved whole-run HTTP summary for comparison." : "There is insufficient saved HTTP evidence for analysis.")
                 : (comparing ? "Review the paired historical HTTP observations and each recorded SLO verdict."
                 : "Review the saved HTTP observations and recorded SLO verdict.");
+        if (report.sloContext() != null) {
+            text += " " + (comparing ? "Baseline: " : "") + report.sloContext().coverageGapReason();
+            if (comparing && report.comparison().sloContext() != null) {
+                text += " Comparison: " + report.comparison().sloContext().coverageGapReason();
+                if (report.observations().stream().anyMatch(o -> o.id() == AssistantRunAnalysis.EvidenceId.WHOLE_RUN))
+                    text += " Whole-run figures include warm-up and cannot establish SLO breaches.";
+            }
+        }
         var reply = new Reply(text, links, null,
                 report.status() == AssistantRunAnalysis.Status.PROVIDER_UNAVAILABLE, report, report.providerIssue(), null);
         return analysisReplay(history.append(id, operator, request, reply), comparisonId);

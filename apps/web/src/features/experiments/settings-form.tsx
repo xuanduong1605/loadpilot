@@ -8,6 +8,7 @@ import { Button, Notice, TextField } from '../../components/form-controls';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
 import { Icon, type IconName } from '../../components/icon';
 import { useSystemScope } from '../../components/system-scope';
+import { changedScriptLines } from './snapshot-comparison';
 import { api, mutate } from '../../lib/api';
 import { humanize } from '../../lib/format';
 import type { Target } from '../targets/types';
@@ -127,7 +128,7 @@ const defaultPreset = starterPresets[0];
 
 type Review = { valid: boolean; errors: string[]; maximumAttemptSeconds: number; reservedAttemptsPerLoad: number };
 type ScenarioPage = { items: { id: string; name: string; latestVersion: number }[]; total: number };
-type ScriptVersion = { scenarioId: string; name: string; version: number; sha256: string; approved: boolean };
+type ScriptVersion = { source: string; scenarioId: string; name: string; version: number; sha256: string; approved: boolean };
 
 export function ExperimentSettingsForm({
   clone = false,
@@ -199,6 +200,7 @@ export function ExperimentSettingsForm({
   const [scenarioError, setScenarioError] = useState('');
   const [script, setScript] = useState<ScriptVersion>();
   const [scriptError, setScriptError] = useState('');
+  const [approved, setApproved] = useState<ScriptVersion>();
   const [latestScript, setLatestScript] = useState<ScriptVersion>();
 
   const listedTarget = visibleTargets.find(item => item.id === targetId);
@@ -206,6 +208,7 @@ export function ExperimentSettingsForm({
   const resolvedTarget = knownTarget ?? (selectedTarget?.id === targetId ? selectedTarget : undefined);
   const listedScript = scenarios?.items.find(item => item.id === scenarioId);
   const targetName = resolvedTarget?.name;
+  const latestApproved = approved?.scenarioId === scenarioId ? approved : undefined;
   const latest = latestScript?.scenarioId === scenarioId ? latestScript : undefined;
   const scriptName = listedScript?.name ?? latest?.name ?? (script?.scenarioId === scenarioId ? script.name : undefined);
 
@@ -263,6 +266,12 @@ export function ExperimentSettingsForm({
     let active = true;
     const controller = new AbortController();
     setScript(undefined); setScriptError('');
+    setApproved(undefined);
+    if (scenarioId) {
+      void api<ScriptVersion>(`/api/scenarios/${encodeURIComponent(scenarioId)}/latest-approved`, { signal: controller.signal })
+        .then(value => { if (active && value.approved && value.scenarioId === scenarioId) setApproved(value); })
+        .catch(() => { /* No verified upgrade available. Keep the pinned version. */ });
+    }
     if (scenarioId && Number.isInteger(Number(scenarioVersion)) && Number(scenarioVersion) > 0) {
       void api<ScriptVersion>(`/api/scenarios/${encodeURIComponent(scenarioId)}/versions/${encodeURIComponent(scenarioVersion)}`, { signal: controller.signal })
         .then(value => { if (active) setScript(value); })
@@ -593,7 +602,7 @@ export function ExperimentSettingsForm({
                     }}>
                       <option value="">Choose a script (required to finalize)</option>
                       {scenarioId && !listedScript && <option value={scenarioId}>{scriptName ?? 'Selected script'}</option>}
-                      {scenarios?.items.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                      {scenarios?.items.map(item => <option key={item.id} value={item.id}>{item.name} · v{item.latestVersion} · {item.id.slice(0, 8)}</option>)}
                     </select>
                   </div>
                   {!scenarios && !scenarioError && <p role="status">Loading scripts…</p>}
@@ -610,23 +619,33 @@ export function ExperimentSettingsForm({
                   {scriptError && <Notice title="Cannot load script" tone="error">{scriptError}</Notice>}
                   {script && (
                     <div className={styles.selectionPreview}>
-                      <strong>{script.name} (v{script.version})</strong>
+                      <strong>{script.name} · Pinned v{script.version}</strong>
+                      {latestApproved && (
+                        <div>
+                          Latest approved v{latestApproved.version}
+                          {latestApproved.version !== script.version && (
+                            <details>
+                              <summary>Review source changes from v{script.version} to v{latestApproved.version}</summary>
+                              <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                                {changedScriptLines(script.source, latestApproved.source)}
+                              </pre>
+                            </details>
+                          )}
+                        </div>
+                      )}
                       <div className={styles.previewBadges}>
                         <StatusBadge tone={script.approved ? 'success' : 'warning'}>
                           {script.approved ? 'Approved' : 'Needs approval'}
                         </StatusBadge>
-                        {(listedScript?.latestVersion ?? latest?.version ?? script.version) > script.version && (
+                        {latestApproved && latestApproved.version !== script.version && (
                           <Button
                             variant="secondary"
                             onClick={() => {
-                              const newest = listedScript?.latestVersion ?? latest?.version;
-                              if (newest) {
-                                setScenarioVersion(String(newest));
-                                setDirty(true); setSaved(false); setReview(undefined);
-                              }
+                              setScenarioVersion(String(latestApproved.version));
+                              setDirty(true); setSaved(false); setReview(undefined);
                             }}
                           >
-                            Use latest (v{listedScript?.latestVersion ?? latest?.version})
+                            Use approved v{latestApproved.version}
                           </Button>
                         )}
                         <Link className={styles.inlineLink} href={`/scenarios/editor/?id=${encodeURIComponent(script.scenarioId)}`}>

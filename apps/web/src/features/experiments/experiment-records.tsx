@@ -8,7 +8,7 @@ import { Icon, type IconName } from '../../components/icon';
 import { useSystemScope } from '../../components/system-scope';
 import controls from '../../components/form-controls.module.css';
 import { api } from '../../lib/api';
-import { formatRelativeTime, humanize } from '../../lib/format';
+import { formatUtcDateTime, formatRelativeTime, humanize } from '../../lib/format';
 import {
   defaultExperimentName,
   resolveExperimentName,
@@ -65,7 +65,8 @@ export function recordLabel(entry: Entry) {
 }
 
 export function snapshotOption(entry: Entry) {
-  return `${entry.targetName ?? 'Unnamed service'} · ${recordLabel(entry)} (${formatRelativeTime(entry.listedAt)})`;
+  const version = entry.scriptVersion == null ? '' : ` · v${entry.scriptVersion}`;
+  return `${entry.targetName ?? 'Unnamed service'} · ${recordLabel(entry)}${version} (${formatUtcDateTime(entry.listedAt)})`;
 }
 
 export function useExperimentRecords(kind: Kind, limit = 20) {
@@ -221,7 +222,7 @@ function RecordRow({
 
       <span className={styles.meta}>
         <StatusBadge tone={statusTones[entry.status]}>{humanStatus(entry.status, kind)}</StatusBadge>
-        <time dateTime={entry.listedAt} title={new Date(entry.listedAt).toLocaleString()}>
+        <time dateTime={entry.listedAt} title={formatUtcDateTime(entry.listedAt)}>
           {formatRelativeTime(entry.listedAt)}
         </time>
       </span>

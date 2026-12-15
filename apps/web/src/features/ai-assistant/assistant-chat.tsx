@@ -333,11 +333,20 @@ function Question({ text }: { text: string }) {
 }
 
 function Exchange({ turn, onAsk, onRetry, disabled }: { turn: Turn; onAsk: () => void; onRetry: () => void; disabled: boolean }) {
+  const hasSavedEvidence = turn.reply.links.some(link => link.destination === 'RUN_EVIDENCE');
   return (
     <div className={styles.exchange}>
       <Question text={turn.text} />
       <article className={styles.answer} aria-label="Assistant reply">
-        {turn.reply.suggestion ? (
+        {turn.reply.suggestion && hasSavedEvidence ? (
+          <>
+            <SanitizedMarkdown text={turn.reply.text} className={styles.copy} />
+            <details className={styles.guidance}>
+              <summary>Gemini suggestions</summary>
+              <SanitizedMarkdown text={turn.reply.suggestion} className={styles.copy} />
+            </details>
+          </>
+        ) : turn.reply.suggestion ? (
           <>
             <SanitizedMarkdown text={turn.reply.suggestion} className={styles.copy} />
             <details className={styles.guidance}>

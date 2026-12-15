@@ -10,6 +10,7 @@ import dev.loadpilot.ai.AssistantProvider.Issue;
 import dev.loadpilot.experiments.ExperimentSnapshots.Inputs;
 import dev.loadpilot.experiments.RunResults;
 import dev.loadpilot.measurements.MeasurementService.SavedVerdict;
+import dev.loadpilot.measurements.SloVerdict;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -48,7 +49,7 @@ class AssistantRunAnalysis {
             return switch (this) {
                 case CAPTURE_POST_WARMUP_WINDOW -> !cited.isEmpty() && !hasMeasurement
                         && (sloContext == null || sloContext.evidenceGapKind() == EvidenceGapKind.NOT_CONFIGURED);
-                case CHECK_MEASUREMENT_CAPTURE -> !cited.isEmpty() && !hasMeasurement
+                case CHECK_MEASUREMENT_CAPTURE -> !comparing && !cited.isEmpty() && !hasMeasurement
                         && sloContext != null && sloContext.evidenceGapKind() == EvidenceGapKind.CAPTURE_OR_PERSISTENCE_FAILED;
                 case ISOLATE_FAILING_REQUEST -> cited.stream().anyMatch(observation -> observation.httpFailureRatio() > 0);
                 case REPEAT_MATCHED_RUN -> comparing && cited.size() == 2;
@@ -59,13 +60,14 @@ class AssistantRunAnalysis {
     record SloContext(String latencyPercentile, int latencyThresholdMs, double maximumErrorRatio,
                       int plannedWarmupSeconds, int plannedMeasurementSeconds,
                       boolean measurementWindowCaptured, String coverageGapReason,
-                      @JsonInclude(JsonInclude.Include.NON_NULL) EvidenceGapKind evidenceGapKind) {
+                      @JsonInclude(JsonInclude.Include.NON_NULL) EvidenceGapKind evidenceGapKind,
+                      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean verdictValid) {
         SloContext(String latencyPercentile, int latencyThresholdMs, double maximumErrorRatio,
                    int plannedWarmupSeconds, int plannedMeasurementSeconds,
                    boolean measurementWindowCaptured, String coverageGapReason) {
             this(latencyPercentile, latencyThresholdMs, maximumErrorRatio, plannedWarmupSeconds, plannedMeasurementSeconds,
                     measurementWindowCaptured, coverageGapReason,
-                    measurementWindowCaptured ? EvidenceGapKind.CAPTURED : EvidenceGapKind.CAPTURE_OR_PERSISTENCE_FAILED);
+                    measurementWindowCaptured ? EvidenceGapKind.CAPTURED : EvidenceGapKind.CAPTURE_OR_PERSISTENCE_FAILED, null);
         }
     }
     record Observation(EvidenceId id, Instant from, Instant until, long httpRequests, double p95LatencyMs,
@@ -86,7 +88,7 @@ class AssistantRunAnalysis {
     }
     record Finding(String hypothesis, String suggestedCheck, List<EvidenceId> evidenceIds,
                    @JsonInclude(JsonInclude.Include.NON_NULL) SuggestedChange suggestedChange) {}
-    record Comparison(UUID runId, String runStatus, String verdict, int requestedIterationsPerSecond) {}
+    record Comparison(UUID runId, String runStatus, String verdict, int requestedIterationsPerSecond, SloContext sloContext) {}
     record Report(Status status, String runStatus, String verdict, List<Observation> observations, List<Finding> findings,
                   @JsonInclude(JsonInclude.Include.NON_NULL) Comparison comparison,
                   @JsonInclude(JsonInclude.Include.NON_NULL) Issue providerIssue,
@@ -125,7 +127,7 @@ class AssistantRunAnalysis {
                    SavedVerdict candidateVerdict) {
         if (!comparable(first, second)) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                 "Choose runs with the same registered system revision, script content, requested load, and measurement and execution settings.");
-        var comparison = new Comparison(candidate.runId(), candidate.status(), candidate.verdict(), first.measurementRate());
+        var comparison = new Comparison(candidate.runId(), candidate.status(), candidate.verdict(), first.measurementRate(), buildSloContext(second, candidateVerdict));
         var paired = new ArrayList<Observation>();
         var firstMeasure = measurementObservation(baselineVerdict, EvidenceId.MEASUREMENT_WINDOW);
         var secondMeasure = measurementObservation(candidateVerdict, EvidenceId.COMPARISON_MEASUREMENT_WINDOW);
@@ -138,7 +140,7 @@ class AssistantRunAnalysis {
             wholeObservation(candidate, EvidenceId.COMPARISON_WHOLE_RUN).ifPresent(paired::add);
         }
         var observations = List.copyOf(paired);
-        SloContext sloContext = buildSloContext(first, matchedMeasurement ? baselineVerdict : null);
+        SloContext sloContext = buildSloContext(first, baselineVerdict);
         if (observations.size() != 2 || !"COMPLETED".equals(baseline.status()) || !"COMPLETED".equals(candidate.status())) {
             return report(Status.INSUFFICIENT_DATA, baseline, observations, List.of(), comparison, sloContext);
         }
@@ -164,7 +166,7 @@ class AssistantRunAnalysis {
     }
 
     private Report askProvider(String operator, RunResults.View view, List<Observation> observations, Comparison comparison, SloContext sloContext) {
-        var evidence = evidence(observations, comparison, sloContext);
+        var evidence = evidence(observations, comparison, sloContext, view.verdict());
         var reply = suggestions.analyzeRun(operator, evidence, schema(observations, comparison != null, sloContext));
         Issue issue = reply.issue();
         if (issue == null) {
@@ -192,24 +194,20 @@ class AssistantRunAnalysis {
     }
 
     ObjectNode followUp(Report report) {
-        var context = evidence(report.observations(), report.comparison(), report.sloContext());
+        var context = evidence(report.observations(), report.comparison(), report.sloContext(), report.verdict());
         context.set("findings", json.valueToTree(report.findings()));
         return context;
     }
 
-    private ObjectNode evidence(List<Observation> observations, Comparison comparison, SloContext sloContext) {
-        var evidence = json.createObjectNode();
-        if (comparison != null) evidence.put("requestedIterationsPerSecond", comparison.requestedIterationsPerSecond());
-        if (sloContext != null) {
-            var sloNode = evidence.putObject("configuredSlo");
-            sloNode.put("latencyPercentile", sloContext.latencyPercentile());
-            sloNode.put("latencyThresholdMs", sloContext.latencyThresholdMs());
-            sloNode.put("maximumErrorRatio", sloContext.maximumErrorRatio());
-            sloNode.put("plannedWarmupSeconds", sloContext.plannedWarmupSeconds());
-            sloNode.put("plannedMeasurementSeconds", sloContext.plannedMeasurementSeconds());
-            sloNode.put("measurementWindowCaptured", sloContext.measurementWindowCaptured());
-            sloNode.put("evidenceGapKind", (sloContext.evidenceGapKind() == null ? EvidenceGapKind.NOT_CONFIGURED : sloContext.evidenceGapKind()).name());
-            sloNode.put("coverageGapReason", sloContext.coverageGapReason());
+    private ObjectNode evidence(List<Observation> observations, Comparison comparison, SloContext sloContext, String verdict) {
+        var evidence = json.createObjectNode().put("verdict", verdict);
+        if (sloContext != null) evidence.set("configuredSlo", json.valueToTree(sloContext));
+        if (comparison != null) {
+            evidence.put("requestedIterationsPerSecond", comparison.requestedIterationsPerSecond());
+            evidence.put("comparisonVerdict", comparison.verdict());
+            evidence.set("comparisonSlo", json.valueToTree(comparison.sloContext()));
+            if (observations.size() == 2) evidence.put("comparisonScope", observations.stream().anyMatch(o -> o.id() == EvidenceId.WHOLE_RUN)
+                    ? "WHOLE_RUN_INCLUDING_WARMUP_NOT_SLO" : "MEASUREMENT_WINDOW");
         }
         var metrics = evidence.putArray("observations");
         for (var item : observations) {
@@ -237,13 +235,12 @@ class AssistantRunAnalysis {
                 ? inputs.sloPolicy().maximumErrorRatio() : inputs.settings().maximumErrorRatio();
         int warmup = inputs.settings().warmupSeconds();
         int measurement = inputs.measurementSeconds();
-        boolean captured = verdict != null && verdict.evidence() != null && verdict.evidence().warmupExcluded()
-                && verdict.evaluation() != null && verdict.evaluation().validity().valid();
+        boolean captured = measurementObservation(verdict, EvidenceId.MEASUREMENT_WINDOW).isPresent();
         EvidenceGapKind gapKind;
         String gap;
         if (captured) {
             gapKind = EvidenceGapKind.CAPTURED;
-            gap = "Post-warm-up measurement window (" + measurement + " s) was captured and evaluated (" + verdict.outcome().name() + ").";
+            gap = capturedSummary(verdict);
         } else if (measurement > 0) {
             gapKind = EvidenceGapKind.CAPTURE_OR_PERSISTENCE_FAILED;
             String captureDetail = verdict != null && verdict.evidence() != null && verdict.evidence().captureNote() != null
@@ -253,7 +250,27 @@ class AssistantRunAnalysis {
             gapKind = EvidenceGapKind.NOT_CONFIGURED;
             gap = "No post-warm-up measurement window was configured for this run.";
         }
-        return new SloContext(pct, latMs, maxErr, warmup, measurement, captured, gap, gapKind);
+        return new SloContext(pct, latMs, maxErr, warmup, measurement, captured, gap, gapKind,
+                verdict == null || verdict.evaluation() == null || verdict.evaluation().validity() == null
+                        ? null : verdict.evaluation().validity().valid());
+    }
+
+    static String capturedSummary(SavedVerdict verdict) {
+        if (measurementObservation(verdict, EvidenceId.MEASUREMENT_WINDOW).isEmpty()) return "";
+        var evaluation = verdict.evaluation();
+        String summary = "Captured post-warm-up HTTP window with " + verdict.evidence().totalRequests()
+                + " requests. Saved verdict: " + verdict.outcome() + ".";
+        if (evaluation == null) return summary;
+        var reasons = new java.util.LinkedHashSet<String>();
+        if (evaluation.conditions() != null) {
+            for (var condition : evaluation.conditions()) {
+                if (condition.status() == SloVerdict.ConditionStatus.INSUFFICIENT_DATA)
+                    reasons.add(condition.metric() + ": " + condition.reason());
+            }
+        }
+        if (evaluation.validity() != null && !evaluation.validity().valid() && evaluation.validity().reasons() != null)
+            reasons.addAll(evaluation.validity().reasons());
+        return reasons.isEmpty() ? summary : summary + " " + String.join(" ", reasons);
     }
 
     private static Optional<Observation> measurementObservation(SavedVerdict savedVerdict, EvidenceId id) {

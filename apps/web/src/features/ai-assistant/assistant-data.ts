@@ -65,10 +65,11 @@ export type RunAnalysis = {
     plannedWarmupSeconds: number;
     plannedMeasurementSeconds: number;
     measurementWindowCaptured: boolean;
+    verdictValid?: boolean;
     coverageGapReason: string;
     evidenceGapKind?: 'CAPTURED' | 'CAPTURE_OR_PERSISTENCE_FAILED' | 'NOT_CONFIGURED';
   };
-  comparison?: { runId: string; runStatus: string; verdict: string; requestedIterationsPerSecond: number };
+  comparison?: { runId: string; runStatus: string; verdict: string; requestedIterationsPerSecond: number; sloContext?: RunAnalysis['sloContext'] };
   observations: {
     id: EvidenceId;
     from: string;

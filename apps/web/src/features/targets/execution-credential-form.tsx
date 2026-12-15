@@ -10,8 +10,8 @@ import type { Target } from './types';
 import detail from './system-detail.module.css';
 import styles from './targets.module.css';
 
-export function ExecutionCredentialForm({ target, connection, encryptionAvailable, onSaved }: {
-  target: Target; connection: ConnectionView; encryptionAvailable: boolean; onSaved: (view: ConnectionView) => void;
+export function ExecutionCredentialForm({ target, connection, encryptionAvailable, onSaved, renewalOnly = false }: {
+  target: Pick<Target, 'id' | 'revision'>; renewalOnly?: boolean; connection: ConnectionView; encryptionAvailable: boolean; onSaved: (view: ConnectionView) => void;
 }) {
   const [secure, setSecure] = useState<boolean>();
   const worker = connection.worker;
@@ -29,9 +29,9 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
 
   useEffect(() => setSecure(window.isSecureContext), []);
   useEffect(() => {
-    if (editing) document.getElementById('worker-api-url')?.focus();
+    if (editing) document.getElementById(renewalOnly ? 'worker-execution-token' : 'worker-api-url')?.focus();
     else if (saved) document.getElementById('edit-worker-token')?.focus();
-  }, [editing, saved]);
+  }, [editing, saved, renewalOnly]);
 
   function edit() {
     setUrl(worker?.url ?? '');
@@ -100,7 +100,7 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
             </Button>
           )}
           <Button id="edit-worker-token" variant="secondary" disabled={!secure || !encryptionAvailable || checking} onClick={edit}>
-            {worker ? (worker.inherited ? 'Override for service' : 'Edit worker connection') : 'Set up worker connection'}
+            {renewalOnly ? 'Renew token for this worker' : worker ? (worker.inherited ? 'Override for service' : 'Edit worker connection') : 'Set up worker connection'}
           </Button>
         </div>
       )}
@@ -136,12 +136,12 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
         <form className={styles.form} onSubmit={save} aria-busy={busy} autoComplete="off">
           {error && <Notice title="Worker token was not saved" tone="error">{error}</Notice>}
           <TextField id="worker-api-url" label="Worker Kubernetes API URL" type="url" maxLength={2048} required
-            disabled={busy} value={url} onChange={event => setUrl(event.target.value)} />
+            disabled={busy || renewalOnly} value={url} onChange={event => setUrl(event.target.value)} />
           <TextField id="worker-runner-namespace" label="Runner namespace" maxLength={63} required
-            disabled={busy} value={namespace} onChange={event => setNamespace(event.target.value)} />
+            disabled={busy || renewalOnly} value={namespace} onChange={event => setNamespace(event.target.value)} />
           <div>
             <label htmlFor="worker-api-ca">Worker CA certificate</label>
-            <textarea id="worker-api-ca" rows={3} maxLength={16384} value={ca} disabled={busy}
+            <textarea id="worker-api-ca" rows={3} maxLength={16384} value={ca} disabled={busy || renewalOnly}
               onChange={event => setCa(event.target.value)} aria-describedby="worker-api-ca-hint" />
             <p id="worker-api-ca-hint" className={styles.hint}>Paste the PEM certificate when the worker cluster uses a private CA.</p>
           </div>

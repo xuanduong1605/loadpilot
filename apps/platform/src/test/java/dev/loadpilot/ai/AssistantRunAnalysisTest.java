@@ -1,12 +1,20 @@
 package dev.loadpilot.ai;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.loadpilot.experiments.ExperimentSnapshots;
+import dev.loadpilot.experiments.ExperimentSettingsApi;
+import dev.loadpilot.experiments.ExecutionBounds;
+import dev.loadpilot.experiments.LoadProfile;
+import dev.loadpilot.experiments.SloPolicy;
+import dev.loadpilot.scenarios.ScenarioApi;
+import dev.loadpilot.scenarios.ScenarioStore;
 import dev.loadpilot.experiments.RunPartialResults;
 import dev.loadpilot.experiments.RunResults;
 import dev.loadpilot.integrations.k6.K6LiveHttpMetrics;
 import dev.loadpilot.integrations.k6.K6TerminalSummary;
 import dev.loadpilot.measurements.MeasurementEvidence;
 import dev.loadpilot.measurements.MeasurementService;
+import dev.loadpilot.measurements.SloEvaluator;
 import dev.loadpilot.measurements.SloVerdict;
 import dev.loadpilot.measurements.ValidityPolicy;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -121,6 +129,69 @@ class AssistantRunAnalysisTest {
                 assertThat(report.providerIssue()).isEqualTo(AssistantProvider.Issue.INVALID_RESPONSE);
                 assertThat(report.findings()).isEmpty();
                 assertThat(report.observations()).hasSize(3);
+            }
+        } finally {
+            suggestions.close();
+        }
+    }
+
+    private static ExperimentSnapshots.Inputs fixtureInputs(SloPolicy policy) {
+        int rate = 3;
+        var at = OffsetDateTime.parse("2026-11-15T00:00:00Z");
+        var target = new ExperimentSnapshots.TargetInput(UUID.randomUUID(), "Fixture", "https://fixture.invalid", "STAGING", "fixture", "api", "api", 1);
+        var script = new ScenarioApi.Version(UUID.randomUUID(), "Script", 1, "fixture script", "a".repeat(64), "admin", at, true);
+        var approved = new ScenarioStore.ApprovedVersion(script, UUID.randomUUID(), UUID.randomUUID(), "static-review-v1", "8.19.0", "admin", at);
+        var settings = new ExperimentSettingsApi.Settings(rate, rate, 40, 10, policy.latencyThresholdMs(), policy.maximumErrorRatio(), 1, 2, 120);
+        var bounds = new ExecutionBounds(null, 2, 10, 1, 250, 128, 500, 10, 5, 1);
+        var profile = new LoadProfile(LoadProfile.Mode.SINGLE_RUN, LoadProfile.Shape.STEADY, rate, List.of(new LoadProfile.Stage(40, rate)), 30);
+        return new ExperimentSnapshots.Inputs("experiment-input-v5", UUID.randomUUID(), 1, "SINGLE_RUN", target, approved,
+                settings, "iterations/s", "constant-arrival-rate", 30, "<=", bounds, 55L, 1, profile, rate, policy);
+    }
+
+    @Test
+    void capturedHttpWithMissingCpuPreservesReasonAndMixedComparisonsKeepBothScopes() throws Exception {
+        var provider = mock(AssistantProvider.class);
+        when(provider.analyzeRun(any(), any())).thenReturn("{\"findings\":[]}");
+        var suggestions = newSuggestions(provider);
+        try {
+            var analysis = new AssistantRunAnalysis(json, suggestions);
+            var view = viewWithWholeAndPartial();
+            var cpu = new SloPolicy.ResourceCondition(SloPolicy.ResourceMetric.CPU_USAGE_MILLICORES, 100.0,
+                    SloPolicy.ResourceScope.SELECTED_CONTAINER_ALL_DEPLOYMENT_PODS,
+                    SloPolicy.ResourceAggregation.MAXIMUM_OF_POD_SUM_OVER_MEASUREMENT_WINDOW, SloPolicy.ResourceOperator.LE);
+            var success = SloPolicy.SuccessDefinition.HTTP_200_399_WITHOUT_TRANSPORT_ERROR;
+            var policy = new SloPolicy(SloPolicy.Percentile.P90, 250, 0.005, success,
+                    SloPolicy.ThroughputKind.SUCCESSFUL, 2.0, SloPolicy.ThroughputOperator.GE, List.of(cpu));
+            var end = view.result().evidence().startedAt().plusSeconds(40);
+            var evidence = new MeasurementEvidence(view.runId(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                    "k6_measurement_window", "POST_WARMUP_MEASUREMENT_WINDOW", end.minusSeconds(30), end, end,
+                    true, 30.0, 1.0, 0L, 3.0, "iterations/s", 3.0, 90L, 0L, 90L, 0L, false, null, null,
+                    2.94, 3.2, 5.0, null, null, null, false, false, 90L, 0L, null);
+            var evaluation = SloEvaluator.evaluate(policy, evidence);
+            assertThat(evaluation.outcome()).isEqualTo(SloVerdict.Outcome.INSUFFICIENT_DATA);
+            assertThat(evaluation.validity().reasons()).singleElement().asString().contains("CPU_USAGE_MILLICORES");
+            var missing = new MeasurementService.SavedVerdict(UUID.randomUUID(), view.runId(), evidence.attemptId(),
+                    evidence.snapshotId(), evaluation.algorithmVersion(), evaluation.outcome(), evidence, evaluation,
+                    "d".repeat(64), OffsetDateTime.now());
+            var cpuView = new RunResults.View(view.runId(), "COMPLETED", evaluation.outcome().name(), "AVAILABLE", view.result(), null);
+            var report = analysis.analyze("admin", cpuView, fixtureInputs(policy), missing);
+            assertThat(report.sloContext().measurementWindowCaptured()).isTrue();
+            assertThat(report.sloContext().verdictValid()).isFalse();
+            assertThat(analysis.followUp(report).toString()).contains(evaluation.validity().reasons().getFirst(), "90 requests")
+                    .doesNotContain("CAPTURE_OR_PERSISTENCE_FAILED");
+
+            var saved = failedMeasurementVerdict();
+            var input = fixtureInputs(new SloPolicy(SloPolicy.Percentile.P99, 5, 0.005, success, null, null, null, List.of()));
+            var other = viewWithWholeAndPartial();
+            var legacy = new RunResults.View(other.runId(), "COMPLETED", "UNEVALUATED", "AVAILABLE", other.result(), null);
+            for (boolean first : List.of(true, false)) {
+                var pair = analysis.compare("admin", first ? view : legacy, first ? legacy : view, input, input,
+                        first ? saved : null, first ? null : saved);
+                var context = analysis.followUp(pair);
+                assertThat(context.path("configuredSlo").path("measurementWindowCaptured").booleanValue()).isEqualTo(first);
+                assertThat(context.path("comparisonSlo").path("measurementWindowCaptured").booleanValue()).isEqualTo(!first);
+                assertThat(context.path("comparisonScope").asText()).isEqualTo("WHOLE_RUN_INCLUDING_WARMUP_NOT_SLO");
+                assertThat(context.path("comparisonVerdict").asText()).isEqualTo(first ? "UNEVALUATED" : "FAIL");
             }
         } finally {
             suggestions.close();

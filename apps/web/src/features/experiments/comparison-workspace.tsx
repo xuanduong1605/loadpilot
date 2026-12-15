@@ -12,22 +12,7 @@ import controls from '../../components/form-controls.module.css';
 import { snapshotOption, useExperimentRecords } from './experiment-records';
 import styles from './comparison.module.css';
 
-type Snapshot = {
-  id: string;
-  sha256: string;
-  createdAt: string;
-  inputs: {
-    mode?: string;
-    target: { id: string; name: string; namespace: string; deployment: string; container: string };
-    scenario: { script: { name: string; version: number; sha256: string } };
-    loadUnit: string;
-    measurementSeconds?: number;
-    settings: Record<string, number>;
-    executionBounds?: Record<string, number | null>;
-    loadProfile?: { mode: string; shape: string; startRate: number | null; measurementSeconds: number };
-    sloPolicy?: { latencyPercentile: string; latencyThresholdMs: number; maximumErrorRatio: number; throughputKind?: string | null; minimumThroughputRps?: number | null };
-  };
-};
+import { evaluateRows, identityRows, policyRows, type Snapshot, type ComparisonRow } from './snapshot-comparison';
 
 export function ComparisonWorkspace() {
   const { selectedProject, scopedSystems } = useSystemScope();
@@ -63,6 +48,7 @@ export function ComparisonWorkspace() {
     }
     let active = true;
     const controller = new AbortController();
+    setSnapshots([null, null]);
     setBusy(true);
     setError('');
     void Promise.all([leftId, rightId].map(async id => {
@@ -100,11 +86,12 @@ export function ComparisonWorkspace() {
   const bothLoaded = Boolean(snapshots[0] && snapshots[1]);
   const differentTargets = snapshots[0] && snapshots[1] && snapshots[0].inputs.target.id !== snapshots[1].inputs.target.id;
 
-  const rows: [string, (snapshot: Snapshot) => string, { comparable?: boolean; mono?: boolean }?][] = [
+  const rows: ComparisonRow[] = [
     ['Saved at', item => formatUtcDateTime(item.createdAt), { comparable: false }],
     ['Service', item => item.inputs.target.name],
     ['Workload', item => `${item.inputs.target.namespace} / ${item.inputs.target.deployment} / ${item.inputs.target.container}`, { mono: true }],
     ['Script', item => item.inputs.scenario.script.name],
+    ...identityRows,
     ['Test mode & shape', item => item.inputs.loadProfile
       ? `${item.inputs.loadProfile.mode === 'ADAPTIVE_LOAD' ? 'Adaptive' : 'Single run'} · ${humanize(item.inputs.loadProfile.shape)}`
       : (item.inputs.mode ? humanize(item.inputs.mode) : '—')],
@@ -121,21 +108,18 @@ export function ComparisonWorkspace() {
     ['Throughput SLO', item => item.inputs.sloPolicy?.throughputKind
       ? `${humanize(item.inputs.sloPolicy.throughputKind)} ≥ ${item.inputs.sloPolicy.minimumThroughputRps} req/s`
       : 'Not configured'],
+    ...policyRows,
     ['Generator VUs', item => item.inputs.executionBounds?.maximumVUs != null
       ? `${item.inputs.executionBounds.preAllocatedVUs ?? '—'} pre / ${item.inputs.executionBounds.maximumVUs} max` : '—'],
     ['Generator CPU', item => item.inputs.executionBounds?.generatorCpuMillicores != null ? `${item.inputs.executionBounds.generatorCpuMillicores} mCPU` : '—'],
     ['Generator memory', item => item.inputs.executionBounds?.generatorMemoryMiB != null ? `${item.inputs.executionBounds.generatorMemoryMiB} MiB` : '—'],
   ];
 
-  const evaluatedRows = rows.map(([label, read, opts]) => {
-    const left = snapshots[0] ? read(snapshots[0]) : '—';
-    const right = snapshots[1] ? read(snapshots[1]) : '—';
-    const changed = (opts?.comparable ?? true) && bothLoaded && left !== right;
-    return { label, left, right, changed, mono: Boolean(opts?.mono) };
-  });
+  const evaluatedRows = evaluateRows(rows, snapshots);
 
-  const visibleRows = onlyDiffs && bothLoaded ? evaluatedRows.filter(row => row.changed) : evaluatedRows;
-  const diffCount = evaluatedRows.filter(row => row.changed).length;
+  const differences = evaluatedRows.filter(row => row.changed);
+  const diffCount = differences.length;
+  const visibleRows = onlyDiffs && diffCount > 0 ? differences : evaluatedRows;
 
   function renderCell(value: string, mono: boolean): ReactNode {
     if (mono && value !== '—') return <code>{value}</code>;

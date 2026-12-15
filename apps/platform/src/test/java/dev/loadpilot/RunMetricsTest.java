@@ -45,6 +45,7 @@ class RunMetricsTest {
         var run=setup(RunLifecycle.Status.RUNNING);var now=Instant.now();
         for(var pods:List.of(List.of(pod("api-1",now,"50","100"),pod("api-2",now.minusSeconds(121),"25","100")),List.<Inspection.Pod>of(),List.of(pod("same",now,"50","100"),pod("same",now,"25","100")))) {
             when(inspector.resources(run.targetId())).thenReturn(inspection(pods,1));var view=metrics.read(run.id());
+            assertThat(view.resources().message()).contains(pods.isEmpty() ? "No target pods" : pods.getFirst().name().equals("same") ? "duplicate" : "Stale");
             assertThat(view.resources().state()).isEqualTo("INCOMPLETE");assertThat(view.resources().cpuMillicores()).isNull();assertThat(view.resources().memoryBytes()).isNull();
         }
         when(inspector.resources(run.targetId())).thenReturn(inspection(List.of(pod("api",now,"50","100")),2));

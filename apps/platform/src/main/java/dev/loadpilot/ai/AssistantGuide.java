@@ -182,16 +182,16 @@ class AssistantGuide {
         if (savedVerdict != null && savedVerdict.evidence() != null && savedVerdict.evaluation() != null) {
             var ev = savedVerdict.evidence();
             var eval = savedVerdict.evaluation();
-            facts.append(String.format(Locale.ROOT,
-                    " Persisted measurement window (%s, warm-up excluded=%s, coverage=%.1f%%): %d requests, %s=%.2f ms, error=%.2f%%, throughput=%.2f req/s, outcome=%s.",
-                    ev.scope(), ev.warmupExcluded(),
-                    ev.coverageRatio() == null ? 0.0 : ev.coverageRatio() * 100.0,
-                    ev.totalRequests() == null ? 0L : ev.totalRequests(),
-                    eval.selectedLatencyPercentile() == null ? "p95" : eval.selectedLatencyPercentile().toLowerCase(Locale.ROOT),
-                    eval.selectedLatencyMs() == null ? 0.0 : eval.selectedLatencyMs(),
-                    eval.errorRatio() == null ? 0.0 : eval.errorRatio() * 100.0,
-                    eval.totalThroughputRps() == null ? 0.0 : eval.totalThroughputRps(),
-                    savedVerdict.outcome().name()));
+            facts.append(" ").append(AssistantRunAnalysis.capturedSummary(savedVerdict));
+            facts.append(" Persisted measurement window (").append(ev.scope())
+                    .append(", warm-up excluded=").append(ev.warmupExcluded()).append("): ");
+            if (ev.coverageRatio() != null) facts.append(String.format(Locale.ROOT, "coverage=%.1f%%, ", ev.coverageRatio() * 100));
+            if (ev.totalRequests() != null) facts.append(ev.totalRequests()).append(" requests, ");
+            if (eval.selectedLatencyMs() != null && eval.selectedLatencyPercentile() != null)
+                facts.append(String.format(Locale.ROOT, "%s=%.2f ms, ", eval.selectedLatencyPercentile().toLowerCase(Locale.ROOT), eval.selectedLatencyMs()));
+            if (eval.errorRatio() != null) facts.append(String.format(Locale.ROOT, "error=%.2f%%, ", eval.errorRatio() * 100));
+            if (eval.totalThroughputRps() != null) facts.append(String.format(Locale.ROOT, "throughput=%.2f req/s, ", eval.totalThroughputRps()));
+            facts.append("outcome=").append(savedVerdict.outcome()).append(".");
             if (ev.captureNote() != null && !ev.captureNote().isBlank()) {
                 facts.append(" Capture note: ").append(ev.captureNote());
             }
@@ -220,6 +220,8 @@ class AssistantGuide {
             if (savedVerdict != null && savedVerdict.evaluation() != null) {
                 text += "\n\nPersisted measurement-window verdict: " + savedVerdict.evaluation().summary();
             }
+            String capture = AssistantRunAnalysis.capturedSummary(savedVerdict);
+            if (!capture.isEmpty()) text = capture + "\n\n" + text;
             return new Answer(text, List.of(evidence), facts.toString(), true);
         }
         var window = view.partialHttp();

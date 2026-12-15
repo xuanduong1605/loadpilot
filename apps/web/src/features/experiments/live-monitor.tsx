@@ -47,6 +47,7 @@ type Monitoring = {
     lastVerifiedWorkerState?: string | null;
     lastVerifiedWorkerAt?: string | null;
     observationUnavailable?: boolean;
+    latestObservationState?: string | null;
   };
 };
 type StartWorkflow = { runId: string; reason: string };
@@ -322,12 +323,12 @@ export function LiveMonitor() {
     : metrics?.resources.state === 'SCOPE_CHANGED'
       ? 'Target metadata changed since review (independent of HTTP SLO)'
       : metrics?.resources.state === 'INCOMPLETE'
-        ? 'Pod metrics incomplete or stale (independent of HTTP SLO)'
+        ? metrics.resources.message || 'Check PodMetrics sample coverage and freshness.'
         : metrics?.resources.state === 'NOT_CONFIGURED' || metrics?.resources.state === 'UNCONFIGURED'
           ? 'Target metrics source not configured (independent of HTTP SLO)'
           : metrics?.resources.state === 'UNAVAILABLE' || metrics?.resources.state === 'WAITING'
             ? `${metrics.resources.message || 'Target metrics collection unavailable'} (independent of HTTP SLO)`
-            : 'Kubernetes metrics source unavailable (independent of HTTP SLO)';
+            : metrics?.resources.message || 'Kubernetes metrics source unavailable. Check the metrics API.';
 
   const runDisplay = snapshot
     ? resolveRunResultName(
@@ -433,7 +434,9 @@ export function LiveMonitor() {
                   : 'Worker recovery requires operator action'}
                 tone={autoRetrying ? 'info' : 'error'}
               >
-                {autoRetrying
+                {monitoring?.monitor.latestObservationState === 'PENDING' && lastVerifiedWorkerState === 'RUNNING'
+                  ? 'The latest Job observation is Pending. The worker was previously running. Completion is still unconfirmed.'
+                  : autoRetrying
                   ? (httpReady
                     ? `Live HTTP traffic is still arriving from this worker${metrics?.http.requestCount != null ? ` (${metrics.http.requestCount.toLocaleString('en')} requests in current sample)` : ''}; only the Kubernetes control-plane status check failed temporarily. Background reconciliation is retrying without starting a duplicate Job, so no operator action is needed unless this persists.`
                     : 'The Kubernetes control-plane observation failed temporarily. Background reconciliation is retrying automatically without starting a duplicate Job. No operator action is needed unless this persists.')

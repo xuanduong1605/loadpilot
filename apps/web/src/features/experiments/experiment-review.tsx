@@ -10,6 +10,8 @@ import { Button, Notice } from '../../components/form-controls';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
 import { Icon } from '../../components/icon';
 import controls from '../../components/form-controls.module.css';
+import { ExecutionCredentialForm } from '../targets/execution-credential-form';
+import type { ConnectionPolicy, ConnectionView } from '../targets/connection-types';
 import type { Target } from '../targets/types';
 import styles from './settings.module.css';
 import type { LoadProfile } from './load-profile';
@@ -53,6 +55,27 @@ function startRequestKey(snapshot: Snapshot) {
   return generated;
 }
 
+function WorkerRenewal({ target, onRenewed }: { target: Snapshot['inputs']['target']; onRenewed: () => void }) {
+  const [details, setDetails] = useState<{ connection: ConnectionView; policy: ConnectionPolicy }>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    void Promise.all([
+      api<ConnectionView>(`/api/integrations/targets/${target.id}/connection`, { signal }),
+      api<ConnectionPolicy>('/api/integrations/config', { signal }),
+    ]).then(([connection, policy]) => {
+      if (!signal.aborted) setDetails({ connection, policy });
+    }).catch(() => { if (!signal.aborted) setError('Cannot read worker settings. Check the service connection.'); });
+    return () => controller.abort();
+  }, [target.id]);
+  if (!details) return <p role="status">{error || 'Reading worker settings…'}</p>;
+  const worker = details.connection.worker;
+  if (!worker?.namespace || worker.inherited || worker.legacy) return <p>Manage this connection in service settings.</p>;
+  return <ExecutionCredentialForm renewalOnly target={target} connection={details.connection}
+    encryptionAvailable={details.policy.encryptionAvailable} onSaved={onRenewed} />;
+}
+
 function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; initialRepeat?: boolean }) {
   const router = useRouter();
   const [repeatMode, setRepeatMode] = useState(Boolean(initialRepeat));
@@ -90,23 +113,30 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
 
   const probeScopePath = `/api/experiments/snapshots/${encodeURIComponent(snapshot.id)}/runtime-probe-scope`;
 
-  async function downloadScope() {
+  async function downloadScope(template = false) {
     if (scopeBusy) return;
     setScopeBusy(true);
     setScopeFeedback('');
     try {
-      const payload = await api<unknown>(probeScopePath);
+      const review = await api<unknown>(probeScopePath);
+      // Scope fields are supplied by the operator on the signing host. No private material belongs here.
+      const payload = template ? {
+        review, probeId: requestId(), nodes: [{ name: '', uid: '' }],
+        canary: { origin: '', ip: '', readyPath: '', stallPath: '' },
+        archiveDirectory: '', reportDirectory: '', issuerKeyId: '', trustedKeys: {},
+        cniNamespace: '', cniDaemonset: '', validUntil: null, expectedCurrentSha256: null,
+      } : review;
       if (!mounted.current) return;
       const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], { type: 'application/json' });
       const href = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = href;
-      anchor.download = `probe-scope-${snapshot.id.slice(0, 8)}.json`;
+      anchor.download = `${template ? 'operator-template' : 'probe-scope'}-${snapshot.id.slice(0, 8)}.json`;
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
       window.setTimeout(() => URL.revokeObjectURL(href), 1000);
-      setScopeFeedback('Downloaded probe scope JSON.');
+      setScopeFeedback(template ? 'Complete the operator template on the signing host before use.' : 'Downloaded probe scope JSON.');
     } catch (reason) {
       if (mounted.current) {
         setScopeFeedback(reason instanceof Error ? reason.message : 'Could not download probe scope JSON.');
@@ -205,7 +235,7 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
 
         {checkError && (
           <Notice title={needsReview ? 'Fresh input review required' : 'Cannot check execution readiness'} tone="error">
-            {checkError.message}{needsReview && ' Save the draft again, then review and finalize its new revision.'}
+            {checkError.message}{needsReview && ' Check the saved endpoint against the current service route. If it changed, approve a script for the new destination, save the draft and finalize a new revision.'}
           </Notice>
         )}
 
@@ -268,6 +298,9 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
                   <Button variant="secondary" busy={scopeBusy} onClick={() => void downloadScope()}>
                     <Icon name="download" width={14} height={14} />{scopeBusy ? 'Downloading scope…' : 'Download probe scope JSON'}
                   </Button>
+                  <Button variant="secondary" disabled={scopeBusy} onClick={() => void downloadScope(true)}>
+                    Download operator template
+                  </Button>
                   <Button variant="secondary" onClick={() => void copyScopeUrl()}>
                     {copiedScope ? 'Copied scope URL' : 'Copy scope URL'}
                   </Button>
@@ -277,12 +310,18 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
                   <summary>Operator procedure: sign, apply, publish, and clean up probes</summary>
                   <ol>
                     <li>
-                      Export or download the probe scope JSON from{' '}
+                      Download the operator template for{' '}
                       <code>{probeScopePath}</code> (profile{' '}
                       <code>{readiness.runtimeProfileSha256 ? readiness.runtimeProfileSha256.slice(0, 16) : 'current'}</code>).
                     </li>
                     <li>
-                      Run <code>runtime-probe-tool begin</code> and <code>prepare</code>, then apply the generated probe
+                      The operator template includes a fresh probe ID and the exact <code>review</code> object.
+                      On the signing host, keep both unchanged and fill in verified nodes and canary, archive and report directories,
+                      trusted public keys, issuer ID, CNI identity, validity deadline and current receipt hash.
+                      Keep the private connection file and signing key on that host.
+                    </li>
+                    <li>
+                      Run <code>runtime-probe-tool begin</code> and <code>prepare</code> with the scope, private connection file and key. For each node and phase, review and apply the generated probe
                       manifests to the worker cluster and wait for each node probe Pod to complete.
                     </li>
                     <li>
@@ -290,9 +329,9 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
                       signed clock-skew check), verify per-node pass status, and delete/clean up the temporary probe manifests.
                     </li>
                     <li>
-                      Run <code>runtime-probe-tool publish</code> and copy the signed receipt (
+                      Run <code>runtime-probe-tool publish</code> with the same scope, connection and key. Verify the signed receipt (
                       <code>{readiness.runtimeProfileSha256 ? `${readiness.runtimeProfileSha256}.json` : '<profile>.json'}</code>
-                      ) into <code>EXECUTION_RUNTIME_EVIDENCE_DIR</code> on the LoadPilot host (signed with a key trusted in{' '}
+                      ) in <code>EXECUTION_RUNTIME_EVIDENCE_DIR</code> on the LoadPilot host (signed with a key trusted in{' '}
                       <code>EXECUTION_RUNTIME_EVIDENCE_KEYS_JSON</code>), then click <strong>Check again</strong>.
                     </li>
                   </ol>
@@ -306,6 +345,13 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
               </Link>
             </div>
           </>
+        )}
+
+        {(readiness?.gate === 'WORKER_CONNECTION_NOT_READY' || readiness?.workerTokenExpiringSoon) && (
+          <WorkerRenewal key={snapshot.id} target={snapshot.inputs.target} onRenewed={() => {
+            setAcknowledged(false);
+            recheck();
+          }} />
         )}
 
         {startReady && (
