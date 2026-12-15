@@ -212,6 +212,36 @@
   font-weight: 400;
 }
 
+.inlineHelpButton {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin-left: 4px;
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font: 500 var(--text-metadata)/1.3 var(--font-sans);
+  cursor: pointer;
+}
+
+.inlineHelpButton:hover,
+.inlineHelpButton:focus-visible {
+  color: var(--ink);
+  border-color: var(--primary);
+}
+
+.inlineHelpNote {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-left: 2px solid var(--line-control);
+  background: var(--surface-subtle);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-metadata);
+  color: var(--muted);
+  line-height: 1.45;
+}
+
 /* Compact single-row AI analysis strip */
 .aiBar {
   display: flex;

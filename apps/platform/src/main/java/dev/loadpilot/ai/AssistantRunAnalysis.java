@@ -16,15 +16,27 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
 class AssistantRunAnalysis {
-    private static final Pattern RESOURCE_TUNING = Pattern.compile("(?iu)\\b(?:cpus?|vcpus?|replicas?|mCPU|millicores?)\\b");
+    private static final Logger LOG = LoggerFactory.getLogger(AssistantRunAnalysis.class);
+    private static final int MAX_FINDING_TEXT_LENGTH = 600;
+    private static final Set<String> ALLOWED_ENTRY_FIELDS = Set.of("hypothesis", "suggestedCheck", "evidenceIds", "suggestedChange");
+    private static final Pattern RESOURCE_TUNING_ACTION_FIRST = Pattern.compile(
+            "(?iu)\\b(?:increas\\w*|decreas\\w*|scal\\w*|rais\\w*|lower\\w*|adjust\\w*|chang\\w*|tun\\w*|add\\w*|remov\\w*|reduc\\w*|bump\\w*|allocat\\w*|provis\\w*|resiz\\w*|upgr\\w*|modif\\w*|set(?:ting)?|more|fewer|extra|additional|higher)\\b[^.!?;\\n]{0,36}\\b(?:cpus?|vcpus?|replicas?|mcpu|millicores?)\\b");
+    private static final Pattern RESOURCE_TUNING_TARGET_FIRST = Pattern.compile(
+            "(?iu)\\b(?:cpus?|vcpus?|replicas?)\\b[^.!?;\\n]{0,28}\\b(?:scaling|tuning|chang(?:e|es|ing)|adjust(?:ment|ments|ing)|allocat(?:ion|ing)|provis(?:ion|ioning)|resiz(?:e|ing)|upgrad(?:e|es|ing)|bump(?:ing)?|increase|decrease|reduction)\\b");
+    private static final Pattern RESOURCE_TUNING_UNITS = Pattern.compile(
+            "(?iu)(?:\\b\\d+\\s*(?:mcpu|millicores?|vcpus?|cpus?|replicas?)\\b|\\b(?:mcpu|millicores?)\\b)");
     enum Status { READY, INSUFFICIENT_DATA, PROVIDER_UNAVAILABLE }
     enum EvidenceId { WHOLE_RUN, PARTIAL_HTTP, COMPARISON_WHOLE_RUN, MEASUREMENT_WINDOW, COMPARISON_MEASUREMENT_WINDOW }
     enum EvidenceGapKind { CAPTURED, CAPTURE_OR_PERSISTENCE_FAILED, NOT_CONFIGURED }
@@ -158,10 +170,23 @@ class AssistantRunAnalysis {
         if (issue == null) {
             try {
                 return report(Status.READY, view, observations, findings(reply.text(), observations, comparison != null, sloContext), comparison, sloContext);
-            } catch (JsonProcessingException | IllegalArgumentException invalid) {
+            } catch (JsonProcessingException malformed) {
+                LOG.warn("assistant_run_analysis_rejected request_id={} run_id={} comparing={} reason=malformed_json reply_length={}",
+                        requestId(), view.runId(), comparison != null, reply.text() == null ? 0 : reply.text().length());
+                issue = Issue.INVALID_RESPONSE;
+            } catch (InvalidFindingException invalid) {
+                LOG.warn("assistant_run_analysis_rejected request_id={} run_id={} comparing={} reason={} reply_length={}",
+                        requestId(), view.runId(), comparison != null, invalid.reason(), reply.text() == null ? 0 : reply.text().length());
+                issue = Issue.INVALID_RESPONSE;
+            } catch (IllegalArgumentException invalid) {
                 // Provider output is untrusted. Preserve the saved observations without its findings.
+                LOG.warn("assistant_run_analysis_rejected request_id={} run_id={} comparing={} reason=invalid_argument reply_length={}",
+                        requestId(), view.runId(), comparison != null, reply.text() == null ? 0 : reply.text().length());
                 issue = Issue.INVALID_RESPONSE;
             }
+        } else {
+            LOG.warn("assistant_run_analysis_provider_issue request_id={} run_id={} comparing={} issue={}",
+                    requestId(), view.runId(), comparison != null, issue.name());
         }
         return new Report(Status.PROVIDER_UNAVAILABLE, view.status(), view.verdict(), observations, List.of(), comparison, issue, sloContext);
     }
@@ -308,38 +333,67 @@ class AssistantRunAnalysis {
         JsonNode root = json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
                 DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(reply);
         var entries = root.path("findings");
-        if (!root.isObject() || root.size() != 1 || !entries.isArray() || entries.size() > 3) throw invalid();
+        if (!root.isObject() || root.size() != 1 || !entries.isArray()) throw invalid("invalid_root_shape");
+        if (entries.size() > 3) throw invalid("too_many_findings:" + entries.size());
         var findings = new ArrayList<Finding>();
         for (var entry : entries) {
+            if (!entry.isObject() || !entry.has("hypothesis") || !entry.has("suggestedCheck") || !entry.has("evidenceIds")) {
+                throw invalid("invalid_entry_shape");
+            }
+            var fieldNames = entry.fieldNames();
+            while (fieldNames.hasNext()) {
+                if (!ALLOWED_ENTRY_FIELDS.contains(fieldNames.next())) throw invalid("unexpected_entry_field");
+            }
             var ids = entry.path("evidenceIds");
             var proposal = entry.path("suggestedChange");
-            int expectedFields = proposal.isMissingNode() ? 3 : 4;
-            if (!entry.isObject() || entry.size() != expectedFields || !ids.isArray() || ids.isEmpty() || ids.size() > allowedIds.size()
-                    || (comparing && ids.size() != allowedIds.size())) throw invalid();
+            if (!ids.isArray() || ids.isEmpty() || ids.size() > allowedIds.size()
+                    || (comparing && ids.size() != allowedIds.size())) {
+                throw invalid("invalid_evidence_ids_count");
+            }
             var citations = new ArrayList<EvidenceId>();
             for (var value : ids) {
-                if (!value.isTextual()) throw invalid();
-                var id = EvidenceId.valueOf(value.textValue());
-                if (!allowedIds.contains(id) || citations.contains(id)) throw invalid();
+                if (!value.isTextual()) throw invalid("non_textual_evidence_id");
+                EvidenceId id;
+                try {
+                    id = EvidenceId.valueOf(value.textValue());
+                } catch (IllegalArgumentException unknown) {
+                    throw invalid("unknown_evidence_id");
+                }
+                if (!allowedIds.contains(id) || citations.contains(id)) throw invalid("unallowed_or_duplicate_evidence_id");
                 citations.add(id);
             }
             SuggestedChange change = null;
-            if (!proposal.isMissingNode()) {
-                if (!proposal.isTextual()) throw invalid();
-                var selected = SuggestedChange.valueOf(proposal.textValue());
+            if (!proposal.isMissingNode() && !proposal.isNull()) {
+                if (!proposal.isTextual()) throw invalid("non_textual_suggested_change");
+                SuggestedChange selected;
+                try {
+                    selected = SuggestedChange.valueOf(proposal.textValue());
+                } catch (IllegalArgumentException unknown) {
+                    throw invalid("unknown_suggested_change");
+                }
                 var cited = observations.stream().filter(observation -> citations.contains(observation.id())).toList();
                 if (selected.supportedBy(cited, comparing, sloContext)) change = selected;
             }
-            findings.add(new Finding(text(entry.path("hypothesis")), text(entry.path("suggestedCheck")), List.copyOf(citations), change));
+            findings.add(new Finding(text(entry.path("hypothesis"), "hypothesis"),
+                    text(entry.path("suggestedCheck"), "suggestedCheck"), List.copyOf(citations), change));
         }
         return List.copyOf(findings);
     }
 
-    private String text(JsonNode node) {
+    private String text(JsonNode node, String field) {
         String value = node.isTextual() ? node.textValue().strip() : "";
-        if (value.isEmpty() || value.length() > 280 || suggestions.containsCredentials(value) || RESOURCE_TUNING.matcher(value).find()
-                || value.codePoints().anyMatch(Character::isISOControl)) throw invalid();
+        if (value.isEmpty()) throw invalid("text_empty_" + field);
+        if (value.length() > MAX_FINDING_TEXT_LENGTH) throw invalid("text_too_long_" + field + "_" + value.length());
+        if (suggestions.containsCredentials(value)) throw invalid("text_contains_credentials_" + field);
+        if (recommendsResourceTuning(value)) throw invalid("text_disallowed_resource_tuning_" + field);
+        if (value.codePoints().anyMatch(Character::isISOControl)) throw invalid("text_control_char_" + field);
         return value;
+    }
+
+    static boolean recommendsResourceTuning(String text) {
+        return RESOURCE_TUNING_ACTION_FIRST.matcher(text).find()
+                || RESOURCE_TUNING_TARGET_FIRST.matcher(text).find()
+                || RESOURCE_TUNING_UNITS.matcher(text).find();
     }
 
     private ObjectNode schema(List<Observation> observations, boolean comparing, SloContext sloContext) {
@@ -366,7 +420,21 @@ class AssistantRunAnalysis {
         return schema;
     }
 
-    private static IllegalArgumentException invalid() { return new IllegalArgumentException("Invalid run analysis response."); }
+    private static final class InvalidFindingException extends IllegalArgumentException {
+        private final String reason;
+        InvalidFindingException(String reason) {
+            super("Invalid run analysis response.");
+            this.reason = reason;
+        }
+        String reason() { return reason; }
+    }
+
+    private static InvalidFindingException invalid(String reason) { return new InvalidFindingException(reason); }
+
+    private static String requestId() {
+        String id = MDC.get("loadpilot.requestId");
+        return id == null || id.isBlank() ? "-" : id;
+    }
 
     private static Report report(Status status, RunResults.View view, List<Observation> observations, List<Finding> findings, Comparison comparison, SloContext sloContext) {
         return new Report(status, view.status(), view.verdict(), observations, findings, comparison, null, sloContext);

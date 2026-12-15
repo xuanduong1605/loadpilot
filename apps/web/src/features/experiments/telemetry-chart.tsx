@@ -12,11 +12,12 @@ function niceCeiling(rawMax: number, steps: number): number {
   return stepFactor * magnitude * steps;
 }
 
-export function TelemetryChart({ points, unit, requestedLabel = 'Requested', actualLabel = 'Achieved' }: {
+export function TelemetryChart({ points, unit, requestedLabel = 'Requested', actualLabel = 'Achieved', emptyMessage = 'No current observations' }: {
   points: TelemetryPoint[];
   unit: string;
   requestedLabel?: string | null;
   actualLabel?: string;
+  emptyMessage?: string;
 }) {
   const gradId = useId();
   const valid = points.some(point => point.actual !== null || point.requested !== null);
@@ -40,7 +41,7 @@ export function TelemetryChart({ points, unit, requestedLabel = 'Requested', act
   return (
     <figure className={styles.chart}>
       {!valid ? (
-        <p className={styles.chartEmpty}>No current observations</p>
+        <p className={styles.chartEmpty}>{emptyMessage}</p>
       ) : (
         <>
           <figcaption>

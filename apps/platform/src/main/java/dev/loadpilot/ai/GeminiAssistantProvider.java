@@ -13,6 +13,7 @@ import okhttp3.OkHttpClient;
 import okhttp3.RequestBody;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 
 final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(GeminiAssistantProvider.class);
@@ -72,6 +73,7 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
             unverified unless measured. Use windowSeconds to interpret counts and do not treat unequal windows as matched.
             Do not recommend CPU or replica changes. When the supplied metrics only show a threshold breach without deeper
             system telemetry, keep findings minimal or return an empty findings array rather than speculating.
+            Keep each hypothesis and suggestedCheck concise (under 280 characters).
             """;
     private static final String SCRIPT_INSTRUCTIONS = """
             Interpret a read-only goal as GET or HEAD checks. Each check has only a method and an expectedStatus.
@@ -129,77 +131,141 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
             history.addObject().put("question", exchange.question()).put("reply", exchange.answer());
         if (request.reportContext() != null) prompt.set("reportContext", request.reportContext());
 
-        return generate(payload(INSTRUCTIONS, json.writeValueAsString(prompt)));
+        return generate("chat", payload(INSTRUCTIONS, json.writeValueAsString(prompt), 768));
     }
 
     @Override
     public String proposeSettings(String goal, JsonNode schema) throws IOException {
-        return structured(SETTINGS_INSTRUCTIONS, json.createObjectNode().put("goal", goal), schema);
+        return structured("settings", SETTINGS_INSTRUCTIONS, json.createObjectNode().put("goal", goal), schema);
     }
 
     @Override
     public String analyzeRun(JsonNode evidence, JsonNode schema) throws IOException {
-        return structured(ANALYSIS_INSTRUCTIONS, evidence, schema);
+        return structured("analysis", ANALYSIS_INSTRUCTIONS, evidence, schema);
     }
 
     @Override
     public String proposeScript(String goal, JsonNode schema) throws IOException {
-        return structured(SCRIPT_INSTRUCTIONS, json.createObjectNode().put("goal", goal), schema);
+        return structured("script", SCRIPT_INSTRUCTIONS, json.createObjectNode().put("goal", goal), schema);
     }
 
-    private String structured(String instructions, JsonNode prompt, JsonNode schema) throws IOException {
-        var payload = payload(instructions, json.writeValueAsString(prompt));
+    private String structured(String operation, String instructions, JsonNode prompt, JsonNode schema) throws IOException {
+        var payload = payload(instructions, json.writeValueAsString(prompt), 2048);
         ((ObjectNode) payload.path("generationConfig")).put("responseMimeType", "application/json")
                 .set("responseJsonSchema", schema);
-        return generate(payload);
+        return generate(operation, payload);
     }
 
-    private ObjectNode payload(String instructions, String prompt) {
+    private ObjectNode payload(String instructions, String prompt, int maxOutputTokens) {
         var payload = json.createObjectNode();
         payload.putObject("systemInstruction").putArray("parts").addObject().put("text", instructions);
         payload.putArray("contents").addObject().put("role", "user").putArray("parts").addObject().put("text", prompt);
-        payload.putObject("generationConfig").put("maxOutputTokens", 768);
+        payload.putObject("generationConfig").put("maxOutputTokens", maxOutputTokens);
         return payload;
     }
 
-    private String generate(ObjectNode payload) throws IOException {
+    private String generate(String operation, ObjectNode payload) throws IOException {
         try {
             var outgoing = new okhttp3.Request.Builder().url(endpoint).header("x-goog-api-key", key)
                     .post(RequestBody.create(json.writeValueAsBytes(payload), JSON)).build();
             try (var response = http.newCall(outgoing).execute()) {
                 var body = response.body();
-                if (body == null || body.contentLength() > MAX_RESPONSE_BYTES)
+                if (body == null || body.contentLength() > MAX_RESPONSE_BYTES) {
+                    LOG.warn("gemini_invalid_response request_id={} operation={} reason=body_missing_or_oversize content_length={}",
+                            requestId(), operation, body == null ? -1 : body.contentLength());
                     throw invalidReply();
+                }
                 byte[] bytes = body.byteStream().readNBytes(MAX_RESPONSE_BYTES + 1);
-                if (bytes.length > MAX_RESPONSE_BYTES) throw invalidReply();
-                return textReply(json.readTree(bytes));
+                if (bytes.length > MAX_RESPONSE_BYTES) {
+                    LOG.warn("gemini_invalid_response request_id={} operation={} reason=response_exceeded_max_bytes bytes={}",
+                            requestId(), operation, bytes.length);
+                    throw invalidReply();
+                }
+                return textReply(operation, json.readTree(bytes));
             }
         } catch (ProviderFailure failure) {
             throw failure;
         } catch (InterruptedIOException timedOut) {
+            LOG.warn("gemini_provider_timeout request_id={} operation={}", requestId(), operation);
             throw new ProviderFailure(Issue.TIMEOUT);
         } catch (JsonProcessingException malformed) {
+            LOG.warn("gemini_invalid_response request_id={} operation={} reason=malformed_envelope_json", requestId(), operation);
             throw invalidReply();
         } catch (IOException | IllegalArgumentException failure) {
             // HTTP and parser errors can include request headers or provider content.
+            LOG.warn("gemini_provider_unavailable request_id={} operation={} failure_type={}",
+                    requestId(), operation, failure.getClass().getSimpleName());
             throw new ProviderFailure(Issue.UNAVAILABLE);
         }
     }
 
-    private static String textReply(JsonNode body) throws IOException {
-        if (body == null) throw invalidReply();
-        var candidate = body.path("candidates").path(0);
+    private static String textReply(String operation, JsonNode body) throws IOException {
+        if (body == null || body.isMissingNode() || body.isNull()) {
+            LOG.warn("gemini_invalid_response request_id={} operation={} reason=envelope_null", requestId(), operation);
+            throw invalidReply();
+        }
+        var candidates = body.path("candidates");
+        if (!candidates.isArray() || candidates.isEmpty()) {
+            String blockReason = body.path("promptFeedback").path("blockReason").asText("-");
+            LOG.warn("gemini_invalid_response request_id={} operation={} reason=missing_candidates block_reason={}",
+                    requestId(), operation, sanitizeToken(blockReason));
+            throw invalidReply();
+        }
+        var candidate = candidates.path(0);
+        String finishReason = candidate.path("finishReason").asText("");
         var parts = candidate.path("content").path("parts");
-        if (!"STOP".equals(candidate.path("finishReason").asText()) || !parts.isArray()) throw invalidReply();
+        if (!"STOP".equals(finishReason)) {
+            var usage = body.path("usageMetadata");
+            LOG.warn("gemini_invalid_response request_id={} operation={} reason=unexpected_finish_reason finish_reason={} prompt_tokens={} candidate_tokens={} thought_tokens={}",
+                    requestId(), operation, sanitizeToken(finishReason),
+                    usage.path("promptTokenCount").asInt(-1),
+                    usage.path("candidatesTokenCount").asInt(-1),
+                    usage.path("thoughtsTokenCount").asInt(-1));
+            throw invalidReply();
+        }
+        if (!parts.isArray()) {
+            LOG.warn("gemini_invalid_response request_id={} operation={} reason=parts_not_array", requestId(), operation);
+            throw invalidReply();
+        }
 
         var answer = new StringBuilder();
+        int thoughtParts = 0;
+        int textParts = 0;
         for (var part : parts) {
-            if (part.path("thought").asBoolean()) continue;
-            if (!part.path("text").isTextual()) throw invalidReply();
+            if (part.path("thought").asBoolean()) {
+                thoughtParts++;
+                continue;
+            }
+            if (!part.path("text").isTextual()) {
+                var keys = new StringBuilder();
+                part.fieldNames().forEachRemaining(k -> {
+                    if (!keys.isEmpty()) keys.append(',');
+                    keys.append(sanitizeToken(k));
+                });
+                LOG.warn("gemini_invalid_response request_id={} operation={} reason=non_text_part part_keys={}",
+                        requestId(), operation, keys.isEmpty() ? "-" : keys.toString());
+                throw invalidReply();
+            }
+            textParts++;
             answer.append(part.path("text").textValue());
         }
-        if (answer.toString().isBlank()) throw invalidReply();
+        if (answer.toString().isBlank()) {
+            LOG.warn("gemini_invalid_response request_id={} operation={} reason=blank_text thought_parts={} text_parts={}",
+                    requestId(), operation, thoughtParts, textParts);
+            throw invalidReply();
+        }
         return answer.toString();
+    }
+
+    private static String requestId() {
+        String id = MDC.get("loadpilot.requestId");
+        return id == null || id.isBlank() ? "-" : id;
+    }
+
+    private static String sanitizeToken(String value) {
+        if (value == null || value.isBlank()) return "-";
+        String cleaned = value.replaceAll("[^A-Za-z0-9_.-]", "");
+        return cleaned.isEmpty() ? "-" : cleaned.substring(0, Math.min(cleaned.length(), 48));
     }
 
     private static ProviderFailure invalidReply() {

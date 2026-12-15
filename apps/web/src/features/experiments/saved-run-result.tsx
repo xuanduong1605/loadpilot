@@ -92,6 +92,7 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
   const [analysisError, setAnalysisError] = useState<{ comparisonRunId?: string; message: string }>();
   const [analyzing, setAnalyzing] = useState<'single' | 'comparison'>();
   const [showCompare, setShowCompare] = useState(false);
+  const [showDroppedNote, setShowDroppedNote] = useState(false);
   const pending = useRef<{ conversationId: string; requestId: string; comparisonRunId?: string }>(undefined);
   const sending = useRef(false);
   const mounted = useRef(false);
@@ -283,9 +284,23 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
                     {wholeSummary.droppedIterations != null
                       ? number.format(wholeSummary.droppedIterations)
                       : (
-                        <abbr title="k6 omits the whole-run dropped_iterations counter when zero iterations were dropped or when the summary did not report it. Check the SLO verdict card below for the reconciled post-warm-up window count.">
-                          Not reported
-                        </abbr>
+                        <>
+                          <span>Not reported</span>{' '}
+                          <button
+                            type="button"
+                            className={runStyles.inlineHelpButton}
+                            aria-expanded={showDroppedNote}
+                            aria-controls="whole-run-dropped-help"
+                            onClick={() => setShowDroppedNote(open => !open)}
+                          >
+                            {showDroppedNote ? 'Hide note' : 'Why?'}
+                          </button>
+                          {showDroppedNote && (
+                            <p id="whole-run-dropped-help" className={runStyles.inlineHelpNote}>
+                              k6 omits the whole-run <code>dropped_iterations</code> counter when zero iterations were dropped or when the summary did not emit it. Check the SLO verdict card below for the verified post-warm-up dropped count.
+                            </p>
+                          )}
+                        </>
                       )}
                   </dd>
                 </div>

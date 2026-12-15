@@ -92,6 +92,7 @@ class E2eFixesIntegrationTest {
     @Autowired ObjectMapper json;
     @Autowired ExperimentSnapshots.Store snapshots;
     @Autowired RunIntents runs;
+    @Autowired RunObservations observations;
     @Autowired RunResults runResults;
     @Autowired RunMonitorStore monitorStore;
     @Autowired MeasurementService measurements;
@@ -310,15 +311,71 @@ class E2eFixesIntegrationTest {
                 .andExpect(jsonPath("$.workerTokenExpiringSoon").value(true))
                 .andExpect(jsonPath("$.runtimeProfileSha256").value("deadbeef".repeat(8)));
 
-        // Once receipt is valid, readiness flips to READY while still warning about expiringSoon token.
+        // Once receipt is valid, readiness flips to READY while still warning about expiringSoon token and surfacing verified node count.
         Instant validUntil = Instant.now().plusSeconds(3600);
         when(admission.preflight(any())).thenReturn(new RuntimeAdmission.Preflight(
-                true, "Signed runtime evidence verified.", "deadbeef".repeat(8), validUntil, 1));
+                true, "Signed runtime evidence verified.", "deadbeef".repeat(8), validUntil, 2, null));
         mvc.perform(get("/api/experiments/runs/start-readiness?snapshotId=" + snapshotId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.gate").value("READY"))
                 .andExpect(jsonPath("$.workerTokenExpiringSoon").value(true))
-                .andExpect(jsonPath("$.runtimeEvidenceValidUntil").isNotEmpty());
+                .andExpect(jsonPath("$.runtimeEvidenceValidUntil").isNotEmpty())
+                .andExpect(jsonPath("$.runtimeEvidenceVerifiedNodes").value(2));
+
+        // Signature failure surfaces SIGNATURE_INVALID failure kind distinctly from missing/expired receipts.
+        when(admission.preflight(any())).thenReturn(new RuntimeAdmission.Preflight(
+                false, "Signed runtime probe receipt failed Ed25519 signature verification.", "deadbeef".repeat(8), null, null, "SIGNATURE_INVALID"));
+        mvc.perform(get("/api/experiments/runs/start-readiness?snapshotId=" + snapshotId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.gate").value("RUNTIME_EVIDENCE_MISSING"))
+                .andExpect(jsonPath("$.runtimeEvidenceFailureKind").value("SIGNATURE_INVALID"));
+    }
+
+    @Test
+    void transientObservationFailurePreservesLastVerifiedWorkerStateAndRecoversWithSingleSubmission() throws Exception {
+        UUID snapshotId = createFinalizedSnapshot("Catalog transient observation", 2, SloPolicy.Percentile.P99, 5);
+        String sha256 = snapshots.get(snapshotId).sha256();
+        String runBody = mvc.perform(post("/api/experiments/runs").with(csrf())
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(startReq(snapshotId, sha256, UUID.randomUUID(), false))))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString();
+        UUID runId = UUID.fromString(json.readTree(runBody).path("id").asText());
+        var reserved = runs.claimSubmission(runId);
+        var submitOp = reserved.operations().stream().filter(op -> op.kind().equals("SUBMIT")).findFirst().orElseThrow();
+
+        // 1. Worker verified RUNNING on job-uid-recovery.
+        var running = observations.record(runId, new RunObservations.Observation(
+                UUID.randomUUID(), reserved.attemptId(), submitOp.id(), reserved.revision(),
+                reserved.workerName(), "job-uid-recovery", RunLifecycle.WorkerState.RUNNING, false));
+        assertThat(running.status()).isEqualTo(RunLifecycle.Status.RUNNING);
+
+        // 2. Transient Kubernetes API observation gap records UNREACHABLE -> RECOVERY_REQUIRED.
+        var unreachable = observations.record(runId, new RunObservations.Observation(
+                UUID.randomUUID(), running.attemptId(), submitOp.id(), running.revision(),
+                running.workerName(), running.workerUid(), RunLifecycle.WorkerState.UNREACHABLE, false));
+        assertThat(unreachable.status()).isEqualTo(RunLifecycle.Status.RECOVERY_REQUIRED);
+        monitorStore.recordObservationNote(runId, "Transient worker observation gap; retrying automatically.");
+
+        // Monitor API must preserve lastVerifiedWorkerState=RUNNING (never UNREACHABLE) and report auto-reconciliation without operator action.
+        mvc.perform(get("/api/experiments/runs/" + runId + "/monitor"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reconcilingAutomatically").value(true))
+                .andExpect(jsonPath("$.operatorActionRequired").value(false))
+                .andExpect(jsonPath("$.monitor.lastVerifiedWorkerState").value("RUNNING"))
+                .andExpect(jsonPath("$.monitor.lastVerifiedWorkerAt").isNotEmpty())
+                .andExpect(jsonPath("$.monitor.observationUnavailable").value(true));
+
+        // 3. Subsequent observation recovers to RUNNING and then COMPLETED with only one SUBMIT operation.
+        var recovered = observations.record(runId, new RunObservations.Observation(
+                UUID.randomUUID(), unreachable.attemptId(), submitOp.id(), unreachable.revision(),
+                unreachable.workerName(), unreachable.workerUid(), RunLifecycle.WorkerState.RUNNING, false));
+        assertThat(recovered.status()).isEqualTo(RunLifecycle.Status.RUNNING);
+        var completed = observations.record(runId, new RunObservations.Observation(
+                UUID.randomUUID(), recovered.attemptId(), submitOp.id(), recovered.revision(),
+                recovered.workerName(), recovered.workerUid(), RunLifecycle.WorkerState.SUCCEEDED, true));
+        assertThat(completed.status()).isEqualTo(RunLifecycle.Status.COMPLETED);
+        assertThat(completed.operations().stream().filter(op -> op.kind().equals("SUBMIT")).count()).isOne();
     }
 
     @Test
@@ -669,6 +726,14 @@ class E2eFixesIntegrationTest {
                 .contains("10.29")
                 .contains("p99 <= 5 ms")
                 .doesNotContain(runId.toString());
+
+        // Generic "Analyze my latest run" phrasing must also resolve the latest run and forward savedFacts.
+        mvc.perform(post("/api/assistant/conversations/" + UUID.randomUUID() + "/messages").with(csrf())
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(new AssistantApi.Message(UUID.randomUUID(), 0, "Analyze my latest run", AssistantApi.Task.ASK, null))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.turn.reply.links[0].recordId").value(runId.toString()))
+                .andExpect(jsonPath("$.turn.reply.suggestion").value(containsString("121")));
 
         // Analysis when post-warmup window is configured but not captured must emit CAPTURE_OR_PERSISTENCE_FAILED and CHECK_MEASUREMENT_CAPTURE.
         when(provider.analyzeRun(any(), any())).thenReturn("{\"findings\":[{\"hypothesis\":\"Capture missed post-warm-up logs.\",\"suggestedCheck\":\"Check terminal log scope.\",\"evidenceIds\":[\"WHOLE_RUN\"],\"suggestedChange\":\"CHECK_MEASUREMENT_CAPTURE\"}]}");

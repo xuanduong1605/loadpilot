@@ -67,14 +67,16 @@ class GeminiAssistantProviderTest {
             assertIssue(assistant, AssistantProvider.Issue.UNAVAILABLE);
             fixture.status.set(200);
             for (String body : List.of("", "invalid json", "{}", "x".repeat(64 * 1024 + 1), """
-                    {"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"truncated"}]}}]}
+                    {"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"truncated"}]}}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":768,"thoughtsTokenCount":500}}
+                    """, """
+                    {"promptFeedback":{"blockReason":"SAFETY"}}
                     """, """
                     {"candidates":[{"finishReason":"STOP","content":{"parts":[{"functionCall":{"name":"start"}}]}}]}
                     """)) {
                 fixture.reply.set(body);
                 assertIssue(assistant, AssistantProvider.Issue.INVALID_RESPONSE);
             }
-            assertThat(fixture.calls.get()).isEqualTo(9);
+            assertThat(fixture.calls.get()).isEqualTo(10);
         }
     }
 
@@ -87,6 +89,7 @@ class GeminiAssistantProviderTest {
             assertThat(assistant.proposeSettings("Use 5 iterations/s.", schema)).isEqualTo("{\"changes\":[]}");
             var wire = json.readTree(fixture.body.get());
             assertThat(wire.at("/generationConfig/responseMimeType").textValue()).isEqualTo("application/json");
+            assertThat(wire.at("/generationConfig/maxOutputTokens").asInt()).isEqualTo(2048);
             assertThat(wire.at("/generationConfig/responseJsonSchema")).isEqualTo(schema);
             assertThat(json.readTree(wire.at("/contents/0/parts/0/text").textValue()))
                     .isEqualTo(json.createObjectNode().put("goal", "Use 5 iterations/s."));
@@ -111,6 +114,7 @@ class GeminiAssistantProviderTest {
                     .contains("never assert unmeasured internals")
                     .contains("Tie every suggestedCheck strictly to concrete observable data")
                     .contains("empty findings array");
+            assertThat(wire.at("/generationConfig/maxOutputTokens").asInt()).isEqualTo(2048);
             assertThat(json.readTree(wire.at("/contents/0/parts/0/text").textValue())).isEqualTo(evidence);
         }
     }

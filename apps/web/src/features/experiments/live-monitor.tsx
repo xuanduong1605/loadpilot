@@ -35,13 +35,18 @@ type Run = {
 type Monitoring = {
   enabled: boolean;
   reconcilingAutomatically?: boolean;
+  operatorActionRequired?: boolean;
   monitor: {
     runId: string;
     outcome: string;
     finished: boolean;
     cleanupVerified: boolean;
+    nextAt?: string | null;
     lastObservationReason?: string | null;
     lastObservedAt?: string | null;
+    lastVerifiedWorkerState?: string | null;
+    lastVerifiedWorkerAt?: string | null;
+    observationUnavailable?: boolean;
   };
 };
 type StartWorkflow = { runId: string; reason: string };
@@ -88,12 +93,13 @@ const fmtNum = (value: number | null | undefined, unit = '') => value == null ||
 const fmtPct = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? '—' : `${(value * 100).toLocaleString('en', { maximumFractionDigits: 2 })}%`;
 const fresh = (at: string | null, age: number) => at !== null && Number.isFinite(Date.parse(at)) && Date.now() - Date.parse(at) <= age && Date.parse(at) <= Date.now() + 5000;
 
-function runTone(status?: string): 'neutral' | 'info' | 'success' | 'warning' | 'danger' {
+function runTone(status?: string, reconcilingAutomatically?: boolean): 'neutral' | 'info' | 'success' | 'warning' | 'danger' {
   if (!status) return 'neutral';
   if (status === 'COMPLETED') return 'success';
   if (['RUNNING', 'QUEUED', 'SUBMITTING', 'STARTING'].includes(status)) return 'info';
   if (status === 'STOPPING') return 'warning';
-  if (['FAILED', 'RECOVERY_REQUIRED'].includes(status)) return 'danger';
+  if (status === 'RECOVERY_REQUIRED') return reconcilingAutomatically ? 'warning' : 'danger';
+  if (status === 'FAILED') return 'danger';
   return 'neutral';
 }
 
@@ -312,14 +318,16 @@ export function LiveMonitor() {
   const cleanupTone = cleanupVerified ? 'success' : !isFinished ? 'info' : cleanupPending ? 'warning' : 'neutral';
 
   const resourceDiagnostic = isFinished
-    ? 'Live polling ended (separate from HTTP SLO)'
+    ? 'Live polling ended — target resource telemetry is not retained after completion (independent of HTTP SLO)'
     : metrics?.resources.state === 'SCOPE_CHANGED'
-      ? 'Target metadata changed (separate from HTTP SLO)'
+      ? 'Target metadata changed since review (independent of HTTP SLO)'
       : metrics?.resources.state === 'INCOMPLETE'
-        ? 'Incomplete or stale pod metrics (separate from HTTP SLO)'
-        : metrics?.resources.state === 'UNAVAILABLE' || metrics?.resources.state === 'WAITING'
-          ? (metrics.resources.message || 'Resource metrics unavailable (separate from HTTP SLO)')
-          : 'Metrics API unavailable (separate from HTTP SLO)';
+        ? 'Pod metrics incomplete or stale (independent of HTTP SLO)'
+        : metrics?.resources.state === 'NOT_CONFIGURED' || metrics?.resources.state === 'UNCONFIGURED'
+          ? 'Target metrics source not configured (independent of HTTP SLO)'
+          : metrics?.resources.state === 'UNAVAILABLE' || metrics?.resources.state === 'WAITING'
+            ? `${metrics.resources.message || 'Target metrics collection unavailable'} (independent of HTTP SLO)`
+            : 'Kubernetes metrics source unavailable (independent of HTTP SLO)';
 
   const runDisplay = snapshot
     ? resolveRunResultName(
@@ -344,6 +352,18 @@ export function LiveMonitor() {
 
   const showLiveCharts = !isFinished || httpPoints.length > 0 || cpuPoints.length > 0;
   const showWorkerInStrip = !isFinished || run?.status === 'FAILED';
+  const autoRetrying = Boolean(monitoring?.reconcilingAutomatically && !monitoring?.operatorActionRequired);
+  const lastVerifiedWorkerState = monitoring?.monitor.lastVerifiedWorkerState
+    ?? (run?.workerState && run.workerState !== 'UNREACHABLE' ? run.workerState : null);
+  const lastVerifiedWorkerAt = monitoring?.monitor.lastVerifiedWorkerAt ?? null;
+  const controlPlaneCheckRetrying = Boolean(
+    run?.status === 'RECOVERY_REQUIRED'
+    || run?.workerState === 'UNREACHABLE'
+    || monitoring?.monitor.observationUnavailable,
+  );
+  const workerStripLabel = lastVerifiedWorkerState
+    ? `${humanize(lastVerifiedWorkerState)}${controlPlaneCheckRetrying && !isFinished ? ' · control-plane check retrying' : ''}`
+    : (run?.workerState === 'UNREACHABLE' ? 'Control-plane check unavailable' : run?.workerState ? humanize(run.workerState) : 'Not observed');
 
   return (
     <>
@@ -408,18 +428,29 @@ export function LiveMonitor() {
             )}
             {run.status === 'RECOVERY_REQUIRED' && (
               <Notice
-                title={monitoring?.reconcilingAutomatically ? 'Reconciling worker state automatically' : 'Worker recovery needs attention'}
-                tone={monitoring?.reconcilingAutomatically ? 'info' : 'error'}
+                title={autoRetrying
+                  ? (httpReady ? 'Control-plane check retrying (live worker traffic active)' : 'Control-plane observation retrying automatically')
+                  : 'Worker recovery requires operator action'}
+                tone={autoRetrying ? 'info' : 'error'}
               >
-                {monitoring?.reconcilingAutomatically
-                  ? 'The platform is retrying worker observation and cleanup in the background without starting a duplicate run. No manual action is needed unless this persists.'
-                  : 'Automatic reconciliation is paused or blocked. Check the worker connection and cluster namespace before retrying.'}
-                {' '}Last verified worker state: <strong>{run.workerState ? humanize(run.workerState) : 'Not observed'}</strong>.
+                {autoRetrying
+                  ? (httpReady
+                    ? `Live HTTP traffic is still arriving from this worker${metrics?.http.requestCount != null ? ` (${metrics.http.requestCount.toLocaleString('en')} requests in current sample)` : ''}; only the Kubernetes control-plane status check failed temporarily. Background reconciliation is retrying without starting a duplicate Job, so no operator action is needed unless this persists.`
+                    : 'The Kubernetes control-plane observation failed temporarily. Background reconciliation is retrying automatically without starting a duplicate Job. No operator action is needed unless this persists.')
+                  : 'Operator action required: automatic reconciliation is paused or stopped. Check the worker connection and cluster namespace before retrying.'}
+                {' '}Last verified worker state: <strong>{lastVerifiedWorkerState ? humanize(lastVerifiedWorkerState) : 'Not yet verified'}</strong>
+                {lastVerifiedWorkerAt && <> ({formatUtcDateTime(lastVerifiedWorkerAt)})</>}.
+                {' '}Retry status:{' '}
+                <strong>
+                  {autoRetrying
+                    ? (monitoring?.monitor.nextAt ? `Automatic retry scheduled (${formatUtcDateTime(monitoring.monitor.nextAt)})` : 'Automatic retry active')
+                    : 'Manual check required'}
+                </strong>.
                 {monitoring?.monitor.lastObservationReason && (
-                  <> Reason: {monitoring.monitor.lastObservationReason}</>
+                  <> Control-plane check note: {monitoring.monitor.lastObservationReason}</>
                 )}
                 {monitoring?.monitor.lastObservedAt && (
-                  <> ({formatUtcDateTime(monitoring.monitor.lastObservedAt)})</>
+                  <> (checked {formatUtcDateTime(monitoring.monitor.lastObservedAt)})</>
                 )}
               </Notice>
             )}
@@ -445,7 +476,7 @@ export function LiveMonitor() {
               <div className={runStyles.stateGroup}>
                 <span className={runStyles.statePair}>
                   <strong>Execution</strong>
-                  <StatusBadge tone={runTone(run.status)}>{humanize(run.status)}</StatusBadge>
+                  <StatusBadge tone={runTone(run.status, autoRetrying)}>{humanize(run.status)}</StatusBadge>
                 </span>
                 <span className={runStyles.statePair}>
                   <strong>SLO verdict</strong>
@@ -462,7 +493,7 @@ export function LiveMonitor() {
                 {showWorkerInStrip && (
                   <>
                     <span className={runStyles.contextSep} aria-hidden="true">·</span>
-                    <span className={runStyles.contextMono}>{run.workerName} ({run.workerState ?? 'Not observed'})</span>
+                    <span className={runStyles.contextMono}>{run.workerName} ({workerStripLabel})</span>
                   </>
                 )}
               </div>
@@ -541,7 +572,14 @@ export function LiveMonitor() {
                         <h3>HTTP throughput</h3>
                       </div>
                     </div>
-                    <TelemetryChart points={error || stale ? [] : httpPoints} unit="HTTP requests/s" requestedLabel={requestedRps ? 'Requested' : null} />
+                    <TelemetryChart
+                      points={error || stale ? [] : httpPoints}
+                      unit="HTTP requests/s"
+                      requestedLabel={requestedRps ? 'Requested' : null}
+                      emptyMessage={isFinished
+                        ? 'Live HTTP polling ended; inspect the saved whole-run summary, partial window, and SLO verdict below.'
+                        : 'Awaiting live HTTP observations from the worker.'}
+                    />
                   </section>
                   <section className={runStyles.card}>
                     <div className={runStyles.cardHead}>
@@ -550,7 +588,13 @@ export function LiveMonitor() {
                         <h3>Target CPU usage</h3>
                       </div>
                     </div>
-                    <TelemetryChart points={error || !cpuReady ? [] : cpuPoints} unit="millicores" requestedLabel="CPU request" actualLabel="Measured usage" />
+                    <TelemetryChart
+                      points={error || !cpuReady ? [] : cpuPoints}
+                      unit="millicores"
+                      requestedLabel="CPU request"
+                      actualLabel="Measured usage"
+                      emptyMessage={resourceDiagnostic}
+                    />
                   </section>
                 </div>
               </section>

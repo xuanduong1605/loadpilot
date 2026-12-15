@@ -38,6 +38,7 @@ type StartReadiness = {
   runtimeProfileSha256?: string | null;
   runtimeEvidenceValidUntil?: string | null;
   runtimeEvidenceFailureKind?: 'MISSING' | 'EXPIRED' | 'SIGNATURE_INVALID' | 'POLICY_MISMATCH' | 'UNCONFIGURED' | null;
+  runtimeEvidenceVerifiedNodes?: number | null;
 };
 type StartResponse = { id: string; snapshotId: string; requestKey: string };
 
@@ -61,6 +62,9 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
   const [acknowledged, setAcknowledged] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
+  const [scopeBusy, setScopeBusy] = useState(false);
+  const [scopeFeedback, setScopeFeedback] = useState('');
+  const [copiedScope, setCopiedScope] = useState(false);
   const requestKey = useRef<string>(undefined);
   const pending = useRef(false);
   const mounted = useRef(false);
@@ -81,7 +85,47 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
   }, [snapshot.id, repeatMode, retry]);
 
   function recheck() {
-    setReadiness(undefined); setCheckError(undefined); setRetry(value => value + 1);
+    setReadiness(undefined); setCheckError(undefined); setScopeFeedback(''); setRetry(value => value + 1);
+  }
+
+  const probeScopePath = `/api/experiments/snapshots/${encodeURIComponent(snapshot.id)}/runtime-probe-scope`;
+
+  async function downloadScope() {
+    if (scopeBusy) return;
+    setScopeBusy(true);
+    setScopeFeedback('');
+    try {
+      const payload = await api<unknown>(probeScopePath);
+      if (!mounted.current) return;
+      const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], { type: 'application/json' });
+      const href = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = href;
+      anchor.download = `probe-scope-${snapshot.id.slice(0, 8)}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+      setScopeFeedback('Downloaded probe scope JSON.');
+    } catch (reason) {
+      if (mounted.current) {
+        setScopeFeedback(reason instanceof Error ? reason.message : 'Could not download probe scope JSON.');
+      }
+    } finally {
+      if (mounted.current) setScopeBusy(false);
+    }
+  }
+
+  async function copyScopeUrl() {
+    try {
+      const fullUrl = typeof window !== 'undefined' ? `${window.location.origin}${probeScopePath}` : probeScopePath;
+      await navigator.clipboard.writeText(fullUrl);
+      if (!mounted.current) return;
+      setCopiedScope(true);
+      window.setTimeout(() => { if (mounted.current) setCopiedScope(false); }, 2000);
+    } catch {
+      if (mounted.current) setScopeFeedback(`Copy unavailable; use ${probeScopePath}`);
+    }
   }
 
   function enterRepeatMode() {
@@ -209,20 +253,51 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
               )}
             </Notice>
             {readiness.gate === 'RUNTIME_EVIDENCE_MISSING' && (
-              <p className={summary.inlineNote}>
-                <strong>Recovery steps:</strong>{' '}
-                {readiness.runtimeEvidenceFailureKind === 'SIGNATURE_INVALID'
-                  ? 'Confirm the platform RUNTIME_TRUSTED_KEYS_JSON matches the Ed25519 issuer key, export the current scope from '
-                  : readiness.runtimeEvidenceFailureKind === 'POLICY_MISMATCH'
-                    ? 'The cluster or runtime policy changed since signing. Export a fresh scope from '
-                    : readiness.runtimeEvidenceFailureKind === 'EXPIRED'
-                      ? 'The previous signed receipt expired. Export the current scope from '
-                      : 'Export the probe scope from '}
-                <code>/api/experiments/snapshots/{snapshot.id}/runtime-probe-scope</code>, run{' '}
-                <code>runtime-probe-tool begin → prepare → capture → publish</code> for profile{' '}
-                <code>{readiness.runtimeProfileSha256 ? readiness.runtimeProfileSha256.slice(0, 16) : 'current'}</code>,
-                then click <strong>Check again</strong>.
-              </p>
+              <>
+                <p className={summary.inlineNote}>
+                  <strong>Recovery summary:</strong>{' '}
+                  {readiness.runtimeEvidenceFailureKind === 'SIGNATURE_INVALID'
+                    ? 'Confirm the platform EXECUTION_RUNTIME_EVIDENCE_KEYS_JSON matches the Ed25519 issuer public key, then re-sign and publish a fresh receipt.'
+                    : readiness.runtimeEvidenceFailureKind === 'POLICY_MISMATCH'
+                      ? 'The cluster state, node set, or runtime policy changed since signing. Export a fresh scope and publish updated signed probes.'
+                      : readiness.runtimeEvidenceFailureKind === 'EXPIRED'
+                        ? 'The previous signed receipt expired before this run budget. Export the current scope and publish a fresh receipt.'
+                        : 'Publish a signed runtime probe receipt for this execution profile before starting.'}
+                </p>
+                <div className={summary.actions}>
+                  <Button variant="secondary" busy={scopeBusy} onClick={() => void downloadScope()}>
+                    <Icon name="download" width={14} height={14} />{scopeBusy ? 'Downloading scope…' : 'Download probe scope JSON'}
+                  </Button>
+                  <Button variant="secondary" onClick={() => void copyScopeUrl()}>
+                    {copiedScope ? 'Copied scope URL' : 'Copy scope URL'}
+                  </Button>
+                </div>
+                {scopeFeedback && <p className={summary.inlineNote} role="status">{scopeFeedback}</p>}
+                <details className={summary.disclosure} open>
+                  <summary>Operator procedure: sign, apply, publish, and clean up probes</summary>
+                  <ol>
+                    <li>
+                      Export or download the probe scope JSON from{' '}
+                      <code>{probeScopePath}</code> (profile{' '}
+                      <code>{readiness.runtimeProfileSha256 ? readiness.runtimeProfileSha256.slice(0, 16) : 'current'}</code>).
+                    </li>
+                    <li>
+                      Run <code>runtime-probe-tool begin</code> and <code>prepare</code>, then apply the generated probe
+                      manifests to the worker cluster and wait for each node probe Pod to complete.
+                    </li>
+                    <li>
+                      Run <code>runtime-probe-tool capture</code> over a low-latency route to the cluster API (required for the
+                      signed clock-skew check), verify per-node pass status, and delete/clean up the temporary probe manifests.
+                    </li>
+                    <li>
+                      Run <code>runtime-probe-tool publish</code> and copy the signed receipt (
+                      <code>{readiness.runtimeProfileSha256 ? `${readiness.runtimeProfileSha256}.json` : '<profile>.json'}</code>
+                      ) into <code>EXECUTION_RUNTIME_EVIDENCE_DIR</code> on the LoadPilot host (signed with a key trusted in{' '}
+                      <code>EXECUTION_RUNTIME_EVIDENCE_KEYS_JSON</code>), then click <strong>Check again</strong>.
+                    </li>
+                  </ol>
+                </details>
+              </>
             )}
             <div className={summary.actions}>
               <Link className={`${controls.button} ${controls.secondary}`} href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
@@ -259,6 +334,9 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
                 )}
                 {readiness.runtimeEvidenceValidUntil && (
                   <> · Signed receipt valid until {formatUtcDateTime(readiness.runtimeEvidenceValidUntil)}</>
+                )}
+                {readiness.runtimeEvidenceVerifiedNodes != null && readiness.runtimeEvidenceVerifiedNodes > 0 && (
+                  <> · Verified across {readiness.runtimeEvidenceVerifiedNodes} node{readiness.runtimeEvidenceVerifiedNodes === 1 ? '' : 's'}</>
                 )}
               </p>
             )}

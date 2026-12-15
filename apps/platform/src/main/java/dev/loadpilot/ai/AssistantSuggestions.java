@@ -11,6 +11,9 @@ import java.util.Objects;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -19,6 +22,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Component
 class AssistantSuggestions {
+    private static final Logger LOG = LoggerFactory.getLogger(AssistantSuggestions.class);
     private static final int OUTPUT_LIMIT = 4000;
     private static final Pattern SENSITIVE = Pattern.compile(
             "(?i)-----BEGIN [^-\\r\\n]{0,48}PRIVATE KEY-----|\\b(?:bearer|basic)\\s+[a-z0-9+/=_.-]{8,}"
@@ -142,11 +146,17 @@ class AssistantSuggestions {
                 candidate.cancel(false);
                 metrics.counter("loadpilot.assistant.provider.saturated", "operation", job.operation()).increment();
             } else {
+                var mdc = MDC.getCopyOfContextMap();
                 try {
                     calls.execute(() -> {
+                        var priorMdc = MDC.getCopyOfContextMap();
+                        if (mdc != null) MDC.setContextMap(mdc);
+                        else MDC.clear();
                         try {
                             candidate.run();
                         } finally {
+                            if (priorMdc == null) MDC.clear();
+                            else MDC.setContextMap(priorMdc);
                             Thread.interrupted();
                             candidate.releasePermit();
                         }
@@ -178,8 +188,15 @@ class AssistantSuggestions {
         Result result;
         try {
             String answer = task.call();
-            if (answer == null || answer.isBlank() || answer.length() > OUTPUT_LIMIT || containsCredentials(answer)
-                    || answer.codePoints().anyMatch(cp -> Character.isISOControl(cp) && cp != '\n' && cp != '\r' && cp != '\t')) {
+            String invalidReason = answer == null || answer.isBlank() ? "blank"
+                    : answer.length() > OUTPUT_LIMIT ? "too_long"
+                    : containsCredentials(answer) ? "contains_credentials"
+                    : answer.codePoints().anyMatch(cp -> Character.isISOControl(cp) && cp != '\n' && cp != '\r' && cp != '\t') ? "control_char"
+                    : null;
+            if (invalidReason != null) {
+                String reqId = MDC.get("loadpilot.requestId");
+                LOG.warn("assistant_provider_output_rejected request_id={} operation={} reason={} length={}",
+                        reqId == null ? "-" : reqId, operation, invalidReason, answer == null ? 0 : answer.length());
                 result = Result.failed(Issue.INVALID_RESPONSE);
             } else result = new Result(answer.strip(), null);
         } catch (ProviderFailure failure) {

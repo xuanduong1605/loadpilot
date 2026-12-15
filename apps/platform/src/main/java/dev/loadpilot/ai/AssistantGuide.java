@@ -78,6 +78,11 @@ class AssistantGuide {
             return Task.STATUS;
         if (matches(question, "run result", "test result", "saved result", "analyze results", "analyze my run", "analyze this run"))
             return Task.RESULT;
+        if (LATEST_RUN.matcher(question).find()) {
+            if (matches(question, "status", "progress", "still running", "finish", "finished")) return Task.STATUS;
+            if (matches(question, "result", "analyz", "summar", "explain", "perform", "latency", "metric", "verdict", "slo", "fail", "pass", "happen", "why"))
+                return Task.RESULT;
+        }
         if (matches(question, "start a test", "start the test", "start a run", "start the run", "run a test", "run the test", "run tests", "launch")) return Task.START;
         if (matches(question, "edit", "change", "modify", "adjust", "draft", "write", "create", "update")) {
             if (matches(question, "script", "scenario", "k6")) return Task.SCRIPT;

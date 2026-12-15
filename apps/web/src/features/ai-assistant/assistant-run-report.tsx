@@ -155,7 +155,7 @@ export function AssistantRunReport({ id, report, onAsk, disabled }: { id: string
               ))}
             </ul>
           ) : (
-            <p className={styles.runNote}>Saved evidence did not support a specific hypothesis.</p>
+            <p className={styles.runNote}>No additional AI findings beyond the recorded observations and official SLO verdict.</p>
           )}
         </div>
       )}
