@@ -15,7 +15,14 @@ import java.util.*;
 public final class KubernetesWorkerCollector implements AutoCloseable {
     public static final class Problem extends RuntimeException {
         private final int status;
-        public Problem(int status,String message) { super(message);this.status=status; }
+        private final boolean transportFailure;
+        public Problem(int status,String message) { this(status,message,false); }
+        private Problem(int status,String message,boolean transportFailure) {
+            super(message);
+            this.status=status;
+            this.transportFailure=transportFailure;
+        }
+        public boolean transportFailure() { return transportFailure; }
         public int status() { return status; }
     }
     private final ApiClient client;
@@ -120,7 +127,7 @@ public final class KubernetesWorkerCollector implements AutoCloseable {
         catch(ApiException failure) {
             if(failure.getCode()==404) throw new Problem(404,"Worker was not found; absence alone does not confirm termination.");
             if(failure.getCode()==401 || failure.getCode()==403) throw new Problem(403,"Worker inspection permission was denied.");
-            throw new Problem(503,"Worker inspection did not complete; retain recovery protection.");
+            throw new Problem(503,"Worker inspection did not complete; retain recovery protection.",true);
         } catch(RuntimeException invalidEvidence) {
             throw new Problem(503,"Worker evidence could not be verified; retain recovery protection.");
         }

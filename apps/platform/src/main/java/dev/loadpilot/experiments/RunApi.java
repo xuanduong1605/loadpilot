@@ -12,15 +12,19 @@ import org.springframework.web.bind.annotation.*;
 public class RunApi {
     private final RunIntents runs;
     private final RunMetrics metrics;
+    private final ResourceDiagnostics resources;
     private final RunResults results;
     private final RunStarts starts;
     private final StartWorkflows workflows;
-    public RunApi(RunIntents runs,RunMetrics metrics,RunResults results,RunStarts starts,StartWorkflows workflows) { this.runs=runs;this.metrics=metrics;this.results=results;this.starts=starts;this.workflows=workflows; }
+    public RunApi(RunIntents runs,RunMetrics metrics,RunResults results,RunStarts starts,StartWorkflows workflows, ResourceDiagnostics resources) { this.resources=resources;this.runs=runs;this.metrics=metrics;this.results=results;this.starts=starts;this.workflows=workflows; }
     @PostMapping public ResponseEntity<?> start(@Valid @RequestBody RunIntents.Start request,Principal actor) {
         try{return ResponseEntity.accepted().body(starts.request(request,actor.getName()));}
         catch(RunStarts.Unavailable unavailable){
         return ResponseEntity.status(503).body(Map.of("code","EXECUTION_UNAVAILABLE",
                 "reason",unavailable.gate().name(),"message",unavailable.getMessage()));}
+    }
+    @GetMapping("/resource-readiness") public ResourceDiagnostics.Check resourceReadiness(@RequestParam UUID snapshotId) {
+        return resources.preflight(snapshotId);
     }
     @GetMapping("/start-readiness") public RunStarts.Readiness readiness(@RequestParam UUID snapshotId,
                                                                          @RequestParam(defaultValue = "false") boolean repeat) {

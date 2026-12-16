@@ -34,22 +34,30 @@ public class RunStarts {
             String runtimeProfileSha256,
             Instant runtimeEvidenceValidUntil,
             String runtimeEvidenceFailureKind,
-            Integer runtimeEvidenceVerifiedNodes
+            Integer runtimeEvidenceVerifiedNodes,
+            Instant runtimeRunBudgetDeadline
     ) {
         public Readiness(Gate gate, String message, UUID existingRunId, WorkerCredentialVerifier.State workerState) {
-            this(gate, message, existingRunId, workerState, null, false, null, null, null, null);
+            this(gate, message, existingRunId, workerState, null, false, null, null, null, null, null);
         }
         public Readiness(Gate gate, String message, UUID existingRunId, WorkerCredentialVerifier.State workerState,
                          Instant workerTokenExpiresAt, boolean workerTokenExpiringSoon,
                          String runtimeProfileSha256, Instant runtimeEvidenceValidUntil) {
             this(gate, message, existingRunId, workerState, workerTokenExpiresAt, workerTokenExpiringSoon,
-                    runtimeProfileSha256, runtimeEvidenceValidUntil, null, null);
+                    runtimeProfileSha256, runtimeEvidenceValidUntil, null, null, null);
         }
         public Readiness(Gate gate, String message, UUID existingRunId, WorkerCredentialVerifier.State workerState,
                          Instant workerTokenExpiresAt, boolean workerTokenExpiringSoon,
                          String runtimeProfileSha256, Instant runtimeEvidenceValidUntil, String runtimeEvidenceFailureKind) {
             this(gate, message, existingRunId, workerState, workerTokenExpiresAt, workerTokenExpiringSoon,
-                    runtimeProfileSha256, runtimeEvidenceValidUntil, runtimeEvidenceFailureKind, null);
+                    runtimeProfileSha256, runtimeEvidenceValidUntil, runtimeEvidenceFailureKind, null, null);
+        }
+        public Readiness(Gate gate, String message, UUID existingRunId, WorkerCredentialVerifier.State workerState,
+                         Instant workerTokenExpiresAt, boolean workerTokenExpiringSoon,
+                         String runtimeProfileSha256, Instant runtimeEvidenceValidUntil, String runtimeEvidenceFailureKind,
+                         Integer runtimeEvidenceVerifiedNodes) {
+            this(gate, message, existingRunId, workerState, workerTokenExpiresAt, workerTokenExpiringSoon,
+                    runtimeProfileSha256, runtimeEvidenceValidUntil, runtimeEvidenceFailureKind, runtimeEvidenceVerifiedNodes, null);
         }
     }
     public static class Unavailable extends RuntimeException {
@@ -92,6 +100,7 @@ public class RunStarts {
             return new Readiness(Gate.WORKER_CONNECTION_NOT_READY, worker.message(), null, worker.state(), worker.tokenExpiresAt(), worker.expiringSoon(), null, null);
         String profileHash = null;
         Instant evidenceValidUntil = null;
+        Instant runBudgetDeadline = null;
         Integer verifiedNodes = null;
         if (probeScope != null && admission.checksProfileOnReadiness()) {
             try {
@@ -99,21 +108,22 @@ public class RunStarts {
                 var preflight = admission.preflight(review.sourcePlan());
                 profileHash = preflight.profileSha256();
                 evidenceValidUntil = preflight.validUntil();
+                runBudgetDeadline = preflight.runBudgetDeadline();
                 verifiedNodes = preflight.verifiedNodes();
                 if (!preflight.ready()) {
                     return new Readiness(Gate.RUNTIME_EVIDENCE_MISSING, preflight.reason(), null, worker.state(),
                             worker.tokenExpiresAt(), worker.expiringSoon(), profileHash, evidenceValidUntil,
-                            preflight.failureKind(), verifiedNodes);
+                            preflight.failureKind(), verifiedNodes, runBudgetDeadline);
                 }
             } catch (RuntimeException unavailable) {
                 return new Readiness(Gate.RUNTIME_EVIDENCE_MISSING,
                         unavailable.getMessage() != null ? unavailable.getMessage() : Gate.RUNTIME_EVIDENCE_MISSING.message(),
-                        null, worker.state(), worker.tokenExpiresAt(), worker.expiringSoon(), null, null, null, null);
+                        null, worker.state(), worker.tokenExpiresAt(), worker.expiringSoon(), null, null, null, null, null);
             }
         }
         String readyMessage = worker.expiringSoon() ? worker.message() : gate.message();
         return new Readiness(gate, readyMessage, null, worker.state(), worker.tokenExpiresAt(), worker.expiringSoon(),
-                profileHash, evidenceValidUntil, null, verifiedNodes);
+                profileHash, evidenceValidUntil, null, verifiedNodes, runBudgetDeadline);
     }
     @Transactional(propagation=Propagation.NEVER) public RunIntents.Run request(RunIntents.Start input,String actor){
         if(runs.findRequest(input.requestKey())!=null)return runs.reserve(input,actor); // Replay only; never adopt internal/legacy work.

@@ -147,6 +147,23 @@ class GeminiAssistantProviderTest {
         }
     }
 
+    @Test void instructsChatToEnforceLoadpilotScriptConstraintsAndResourceFreshnessChecks() throws Exception {
+        try (var fixture = new Fixture(); var assistant = fixture.provider()) {
+            fixture.reply.set("""
+                    {"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Hypothesis: separate approved read-only scripts."}]}}]}
+                    """);
+            assistant.advise(question());
+            var wire = json.readTree(fixture.body.get());
+            String instructions = wire.at("/systemInstruction/parts/0/text").textValue();
+            assertThat(instructions)
+                    .contains("export default function ()")
+                    .contains("Never propose `export const options`")
+                    .contains("platform-controlled experiment settings")
+                    .contains("unverified hypotheses")
+                    .contains("container_cpu_usage_seconds_total");
+        }
+    }
+
     private static AssistantProvider.Request question() {
         return new AssistantProvider.Request(AssistantApi.Task.SCRIPT, "How should I revise the ramp?", "internal metric",
                 List.of(new AssistantProvider.Exchange("How do I start?", "Use finite phases.")));

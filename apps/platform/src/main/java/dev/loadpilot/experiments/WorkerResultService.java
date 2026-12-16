@@ -23,14 +23,16 @@ public class WorkerResultService {
     private final ObjectMapper json;
     private final ExperimentSnapshots.Store snapshots;
     private final MeasurementService measurements;
+    private final ResourceDiagnostics resources;
 
     public WorkerResultService(RunIntents runs, ExecutionPlans plans, ExecutionClusterClients clients, RunResults results, ObjectMapper json) {
-        this(runs, plans, clients, results, json, null, null);
+        this(runs, plans, clients, results, json, null, null, null);
     }
 
     @Autowired
     public WorkerResultService(RunIntents runs, ExecutionPlans plans, ExecutionClusterClients clients, RunResults results,
-                               ObjectMapper json, ExperimentSnapshots.Store snapshots, MeasurementService measurements) {
+                               ObjectMapper json, ExperimentSnapshots.Store snapshots, MeasurementService measurements, ResourceDiagnostics resources) {
+        this.resources = resources;
         this.runs = runs;
         this.plans = plans;
         this.clients = clients;
@@ -147,6 +149,9 @@ public class WorkerResultService {
         var evidence = parsed.toEvidence(
                 run.id(), run.attemptId(), run.shardId(), run.snapshotId(),
                 inputs.measurementSeconds(), reqRate, inputs.loadUnit(), Instant.now());
+        if (inputs.sloPolicy().resourceConditions() != null && !inputs.sloPolicy().resourceConditions().isEmpty()) {
+            evidence = evidence.withResourceDiagnostic(resources.inspect(inputs.target()).description());
+        }
         var verdict = measurements.evaluateAndPersist(run.id(), evidence, ValidityPolicy.defaults(), "worker-results");
         if (!parsed.complete()) {
             log.warn("measurement_window_incomplete run_id={} outcome={} note={}", run.id(), verdict.outcome(), parsed.note());

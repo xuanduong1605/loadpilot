@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -50,7 +51,8 @@ type AssistantDockContextValue = {
   pageBridge: AssistantPageBridge | null;
   setOpen: (value: boolean) => void;
   toggle: () => void;
-  close: () => void;
+  close: (options?: { restoreFocus?: boolean }) => void;
+  consumeSkipFocusRestore: () => boolean;
   setWidth: (width: number) => void;
   setChatId: (chatId: string | null) => void;
   setMode: (mode: AssistantDockMode) => void;
@@ -79,6 +81,7 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
   const [prompt, setPrompt] = useState('');
   const [promptVersion, setPromptVersion] = useState(0);
   const [pageBridge, setPageBridge] = useState<AssistantPageBridge | null>(null);
+  const skipFocusRestoreRef = useRef(false);
 
   // Hydrate persisted width & session open state after mount
   useEffect(() => {
@@ -120,9 +123,16 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
     setOpen(!open);
   }, [onFullAssistantPage, open, setOpen]);
 
-  const close = useCallback(() => {
+  const close = useCallback((options?: { restoreFocus?: boolean }) => {
+    skipFocusRestoreRef.current = options?.restoreFocus === false;
     setOpen(false);
   }, [setOpen]);
+
+  const consumeSkipFocusRestore = useCallback(() => {
+    const skip = skipFocusRestoreRef.current;
+    skipFocusRestoreRef.current = false;
+    return skip;
+  }, []);
 
   const openChat = useCallback((options?: OpenChatOptions) => {
     if (options && 'chatId' in options) setChatId(options.chatId ?? null);
@@ -168,6 +178,7 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
     setOpen,
     toggle,
     close,
+    consumeSkipFocusRestore,
     setWidth,
     setChatId,
     setMode,
@@ -178,7 +189,7 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
     registerPageBridge,
   }), [
     open, visible, width, chatId, mode, prompt, promptVersion, pageBridge,
-    setOpen, toggle, close, setWidth, openChat, openPageAction, startNewThread, openFullPage, registerPageBridge,
+    setOpen, toggle, close, consumeSkipFocusRestore, setWidth, openChat, openPageAction, startNewThread, openFullPage, registerPageBridge,
   ]);
 
   return (

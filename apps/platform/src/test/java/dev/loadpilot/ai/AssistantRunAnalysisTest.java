@@ -167,6 +167,7 @@ class AssistantRunAnalysisTest {
                     "k6_measurement_window", "POST_WARMUP_MEASUREMENT_WINDOW", end.minusSeconds(30), end, end,
                     true, 30.0, 1.0, 0L, 3.0, "iterations/s", 3.0, 90L, 0L, 90L, 0L, false, null, null,
                     2.94, 3.2, 5.0, null, null, null, false, false, 90L, 0L, null);
+            evidence = evidence.withResourceDiagnostic("PodMetrics check FORBIDDEN at " + end + " (no sample timestamp).");
             var evaluation = SloEvaluator.evaluate(policy, evidence);
             assertThat(evaluation.outcome()).isEqualTo(SloVerdict.Outcome.INSUFFICIENT_DATA);
             assertThat(evaluation.validity().reasons()).singleElement().asString().contains("CPU_USAGE_MILLICORES");
@@ -177,12 +178,15 @@ class AssistantRunAnalysisTest {
             var report = analysis.analyze("admin", cpuView, fixtureInputs(policy), missing);
             assertThat(report.sloContext().measurementWindowCaptured()).isTrue();
             assertThat(report.sloContext().verdictValid()).isFalse();
-            assertThat(analysis.followUp(report).toString()).contains(evaluation.validity().reasons().getFirst(), "90 requests")
+            assertThat(analysis.followUp(report).toString()).contains(evaluation.validity().reasons().getFirst(), "90 requests", "FORBIDDEN", end.toString())
                     .doesNotContain("CAPTURE_OR_PERSISTENCE_FAILED");
 
             var saved = failedMeasurementVerdict();
             var input = fixtureInputs(new SloPolicy(SloPolicy.Percentile.P99, 5, 0.005, success, null, null, null, List.of()));
             var other = viewWithWholeAndPartial();
+            var matched = analysis.followUp(analysis.compare("admin", view, other, input, input, saved, saved));
+            assertThat(matched.path("comparisonScope").asText()).isEqualTo("MEASUREMENT_WINDOW");
+            assertThat(matched.path("observations").get(1).path("id").asText()).isEqualTo("COMPARISON_MEASUREMENT_WINDOW");
             var legacy = new RunResults.View(other.runId(), "COMPLETED", "UNEVALUATED", "AVAILABLE", other.result(), null);
             for (boolean first : List.of(true, false)) {
                 var pair = analysis.compare("admin", first ? view : legacy, first ? legacy : view, input, input,

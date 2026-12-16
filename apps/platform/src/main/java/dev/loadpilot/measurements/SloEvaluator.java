@@ -119,7 +119,10 @@ public final class SloEvaluator {
             Double value = selectResource(rc.metric(), evidence);
             if (!evidence.resourceAvailable() || !evidence.resourceFresh() || !validNonNegative(value)) {
                 validityReasons.add("Required target resource metric " + rc.metric().name()
-                        + " is unavailable, stale, or invalid.");
+                        + (evidence.resourceSource() != null && evidence.resourceSource().startsWith("PodMetrics check ")
+                                ? " is unavailable. " + evidence.resourceSource()
+                                : !evidence.resourceAvailable() ? " is unavailable."
+                                : !evidence.resourceFresh() ? " is stale." : " is invalid."));
             }
         }
 

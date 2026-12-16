@@ -24,7 +24,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class HttpRequestLogTest {
     @Test void correlatesRequestsWithRouteTemplatesAndSafeErrorDetails() throws Exception {
         var runs=mock(RunIntents.class);
-        var api=new RunApi(runs,null,null,null,null);
+        var api=new RunApi(runs,null,null,null,null,null);
         var mvc=MockMvcBuilders.standaloneSetup(api)
                 .setControllerAdvice(new ExperimentSettingsErrors(),new HttpErrorLogAdvice())
                 .addFilters(new HttpRequestLog()).build();

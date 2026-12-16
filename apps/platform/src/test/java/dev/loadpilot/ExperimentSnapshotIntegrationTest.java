@@ -231,6 +231,42 @@ class ExperimentSnapshotIntegrationTest {
         } finally {runs.stop(run.id(),"admin");}
     }
     @Test @Transactional(propagation=Propagation.NOT_SUPPORTED)
+    void firstInspectionGapRetriesQuicklyAndRecoversOnTheSameActivatedJob() throws Exception {
+        try (var f = activationFixture(true)) {
+            var id = f.run().id();
+            try {
+                f.facade().activate(id, f.plan().sha256());
+                var activated = runs.get(id);
+                var collector = mock(KubernetesWorkerCollector.class);
+                when(collector.collect(any(), any(), eq(activated.workerUid())))
+                        .thenThrow(new KubernetesWorkerCollector.Problem(409, "private response"));
+                var control = mock(WorkerControlService.class);
+                when(control.observe(id)).thenAnswer(call -> workerObserver.observe(id, collector));
+                var results = new WorkerResultService(runs, plans, f.clients(), finalResults, json);
+                assertThat(new RunMonitor(monitorQueue, runs, control, results).process(id)).isTrue();
+                var gap = monitorQueue.read(id);
+                assertThat(gap.observationUnavailable()).isTrue();
+                assertThat(gap.lastVerifiedWorkerState()).isNull();
+                assertThat(gap.lastObservationReason()).contains("resource version").doesNotContain("private");
+                assertThat(Duration.between(gap.checkedAt(), gap.nextAt()).toMillis()).isBetween(1900L, 2200L);
+                monitorDue(id);
+                assertThat(new RunMonitor(monitorQueue, runs, control, results).process(id)).isTrue();
+                var secondGap = monitorQueue.read(id);
+                assertThat(Duration.between(secondGap.checkedAt(), secondGap.nextAt()).toMillis()).isBetween(3900L, 4200L);
+                monitorDue(id);
+                var real = new WorkerControlService(runs, plans, f.clients(), workerObserver, workerStops);
+                assertThat(new RunMonitor(monitorQueue, runs, real, results).process(id)).isTrue();
+                var recovered = runs.get(id);
+                assertThat(recovered.status()).isEqualTo(RunLifecycle.Status.RUNNING);
+                assertThat(recovered.workerUid()).isEqualTo(activated.workerUid());
+                assertThat(recovered.operations().stream().filter(op -> op.kind().equals("SUBMIT")).count()).isOne();
+                assertThat(f.server().requests.stream().filter(req -> req.startsWith("PATCH ")).count()).isOne();
+                assertThat(monitorQueue.read(id).lastObservationReason()).isNull();
+            } finally { closeObservationFixture(id); }
+        }
+    }
+
+    @Test @Transactional(propagation=Propagation.NOT_SUPPORTED)
     void monitorDrivesScopedStopOnceAndConfirmsAbsenceAcrossInstances() throws Exception {
         for(boolean deadline:List.of(false,true)) try(var f=activationFixture(true)) {
             UUID id=f.run().id();
@@ -1216,7 +1252,7 @@ class ExperimentSnapshotIntegrationTest {
             when(inspector.resources(run.targetId())).thenAnswer(call->new Inspection(run.targetId(),snapshots.get(run.snapshotId()).inputs().target().revision(),1,Instant.now(),null,check,check,null,null,
                     List.of(new Inspection.Pod("target-api","Running",true,0,null,null,null,null,new Inspection.Usage("READY",Instant.now(),"30s",BigDecimal.valueOf(50),BigDecimal.valueOf(67108864))))));
             var http=new WorkerHttpMetrics(runs,plans,provider,json);var metrics=new RunMetrics(runs,snapshots,inspector,http);
-            var endpoint=MockMvcBuilders.standaloneSetup(new RunApi(runs,metrics,finalResults,starts,startWorkflows)).build();
+            var endpoint=MockMvcBuilders.standaloneSetup(new RunApi(runs,metrics,finalResults,starts,startWorkflows,new ResourceDiagnostics(inspector,snapshots))).build();
             String url="/api/experiments/runs/"+run.id()+"/metrics";
             for(int repeat=0;repeat<2;repeat++) endpoint.perform(get(url)).andExpect(status().isOk()).andExpect(jsonPath("$.http.state").value("READY"))
                     .andExpect(jsonPath("$.http.requestCount").value(2)).andExpect(jsonPath("$.http.requestsPerSecond").value(.2)).andExpect(jsonPath("$.http.p95LatencyMs").value(290.0))

@@ -31,7 +31,10 @@ public class ConnectionApi {
         this.store = store; this.cipher = cipher; this.policy = policy; this.inspector = inspector;
         this.registration = registration; this.workers = workers; this.verifier = verifier;
     }
-    @GetMapping("/config") Map<String, Object> config() { return Map.of("encryptionAvailable", cipher.available(), "allowedOrigins", policy.origins()); }
+    @GetMapping("/config") Map<String, Object> config(HttpServletRequest request) {
+        return Map.of("encryptionAvailable", cipher.available(), "allowedOrigins", policy.origins(),
+                "secureTransport", TransportGuards.secureTransport(request));
+    }
     @GetMapping("/targets/{id}/connection") ConnectionStore.View connection(@PathVariable UUID id) { return store.view(id); }
     @GetMapping("/targets/{id}/status") Inspection status(@PathVariable UUID id) { return inspector.inspect(id); }
     @PutMapping("/targets/{id}/connection") ConnectionStore.View save(@PathVariable UUID id, @Valid @RequestBody ConnectionInput input, Principal actor, HttpServletRequest request) {

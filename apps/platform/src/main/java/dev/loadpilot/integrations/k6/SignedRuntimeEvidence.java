@@ -56,24 +56,33 @@ public final class SignedRuntimeEvidence {
     boolean acceptsIssuer(String id,PublicKey key,Path output){return configured() && directory.equals(output.toAbsolutePath().normalize()) && keys.containsKey(id) && Arrays.equals(keys.get(id).getEncoded(),key.getEncoded());}
     public Verified load(K6PlanEnvelope.Prepared plan,Instant now) {
         try {
-            if(!configured())throw denied();String profile=profile(plan,json);
+            if(!configured())throw new RuntimeAdmission.Rejection("UNCONFIGURED","Runtime admission verifier is not configured.");
+            String profile=profile(plan,json);
             Path root=directory.toRealPath(),file=root.resolve(profile+".json");
-            if(Files.isSymbolicLink(file) || !Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS) || !file.toRealPath().getParent().equals(root))throw denied();
+            if(Files.isSymbolicLink(file) || !Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS) || !file.toRealPath().getParent().equals(root))
+                throw new RuntimeAdmission.Rejection("MISSING","Signed runtime probe receipt is missing for this execution profile.");
             byte[] bytes;
             try(var input=Files.newInputStream(file)){bytes=input.readNBytes(131073);}
             return verifyEnvelope(plan,bytes,now);
-        }catch(Exception invalid){throw denied();}
+        }catch(RuntimeAdmission.Rejection rejected){throw rejected;}
+        catch(Exception invalid){throw denied();}
     }
-    /** Non-mutating preflight check for UI readiness before Start is enabled. Distinguishes MISSING, EXPIRED, SIGNATURE_INVALID, and POLICY_MISMATCH. */
+    /** Non-mutating preflight check for UI readiness before Start is enabled. Distinguishes MISSING, EXPIRED, VALIDITY_TOO_SHORT, SIGNATURE_INVALID, and POLICY_MISMATCH. */
     public RuntimeAdmission.Preflight preflight(K6PlanEnvelope.Prepared plan, Instant now) {
         if (!configured()) {
-            return new RuntimeAdmission.Preflight(false, "Runtime admission verifier is not configured.", null, null, null, "UNCONFIGURED");
+            return new RuntimeAdmission.Preflight(false, "Runtime admission verifier is not configured.", null, null, null, "UNCONFIGURED", null);
         }
         String profile;
+        Instant deadline = null;
         try {
             profile = profile(plan, json);
+            var body = json.readTree(plan.canonicalJson());
+            String deadlineText = body.path("deadlineAt").asText("");
+            if (!deadlineText.isBlank()) deadline = Instant.parse(deadlineText);
         } catch (RuntimeException invalid) {
-            return new RuntimeAdmission.Preflight(false, "Execution plan could not be matched to a runtime admission profile.", null, null, null, "POLICY_MISMATCH");
+            return new RuntimeAdmission.Preflight(false, "Execution plan could not be matched to a runtime admission profile.", null, null, null, "POLICY_MISMATCH", null);
+        } catch (Exception invalid) {
+            return new RuntimeAdmission.Preflight(false, "Execution plan could not be matched to a runtime admission profile.", null, null, null, "POLICY_MISMATCH", null);
         }
         try {
             Path root = directory.toRealPath();
@@ -82,76 +91,86 @@ public final class SignedRuntimeEvidence {
                 return new RuntimeAdmission.Preflight(false,
                         "Signed runtime probe receipt is missing for execution profile " + profile.substring(0, 12)
                                 + "…. Run and publish signed probes for this profile before starting.",
-                        profile, null, null, "MISSING");
+                        profile, null, null, "MISSING", deadline);
             }
             byte[] bytes;
             try (var input = Files.newInputStream(file)) { bytes = input.readNBytes(131073); }
             if (bytes.length > 131072) {
-                return new RuntimeAdmission.Preflight(false, "Signed runtime probe receipt exceeds maximum size.", profile, null, null, "POLICY_MISMATCH");
+                return new RuntimeAdmission.Preflight(false, "Signed runtime probe receipt exceeds maximum size.", profile, null, null, "POLICY_MISMATCH", deadline);
             }
             Envelope envelope;
             try {
                 envelope = json.readValue(bytes, Envelope.class);
             } catch (Exception badJson) {
-                return new RuntimeAdmission.Preflight(false, "Signed runtime probe receipt is malformed.", profile, null, null, "SIGNATURE_INVALID");
+                return new RuntimeAdmission.Preflight(false, "Signed runtime probe receipt is malformed.", profile, null, null, "SIGNATURE_INVALID", deadline);
             }
             var key = keys.get(envelope.keyId());
             if (key == null) {
-                return new RuntimeAdmission.Preflight(false, "Signed runtime probe receipt uses an untrusted signing key.", profile, null, null, "SIGNATURE_INVALID");
+                return new RuntimeAdmission.Preflight(false, "Signed runtime probe receipt uses an untrusted signing key.", profile, null, null, "SIGNATURE_INVALID", deadline);
             }
             byte[] payload = Base64.getDecoder().decode(envelope.payload());
             byte[] signature = Base64.getDecoder().decode(envelope.signature());
             if (payload.length > 65536 || signature.length != 64) {
-                return new RuntimeAdmission.Preflight(false, "Signed runtime probe receipt signature envelope is invalid.", profile, null, null, "SIGNATURE_INVALID");
+                return new RuntimeAdmission.Preflight(false, "Signed runtime probe receipt signature envelope is invalid.", profile, null, null, "SIGNATURE_INVALID", deadline);
             }
             var verifier = Signature.getInstance("Ed25519");
             verifier.initVerify(key);
             verifier.update(payload);
             if (!verifier.verify(signature)) {
-                return new RuntimeAdmission.Preflight(false, "Signed runtime probe receipt failed Ed25519 signature verification.", profile, null, null, "SIGNATURE_INVALID");
+                return new RuntimeAdmission.Preflight(false, "Signed runtime probe receipt failed Ed25519 signature verification.", profile, null, null, "SIGNATURE_INVALID", deadline);
             }
             var report = json.readValue(payload, Report.class);
-            var body = json.readTree(plan.canonicalJson());
-            Instant deadline = Instant.parse(body.path("deadlineAt").asText());
+            if (deadline == null) {
+                var body = json.readTree(plan.canonicalJson());
+                deadline = Instant.parse(body.path("deadlineAt").asText());
+            }
             if (report.validUntil() != null && !report.validUntil().isAfter(now)) {
                 return new RuntimeAdmission.Preflight(false,
                         "Signed runtime probe receipt expired at " + report.validUntil() + " UTC. Publish fresh signed probes.",
-                        profile, report.validUntil(), report.nodes() == null ? null : report.nodes().size(), "EXPIRED");
+                        profile, report.validUntil(), report.nodes() == null ? null : report.nodes().size(), "EXPIRED", deadline);
             }
             if (report.validUntil() != null && deadline.isAfter(report.validUntil())) {
                 return new RuntimeAdmission.Preflight(false,
-                        "Signed runtime probe receipt expires at " + report.validUntil() + " UTC, before the run budget deadline. Publish fresh signed probes.",
-                        profile, report.validUntil(), report.nodes() == null ? null : report.nodes().size(), "EXPIRED");
+                        "Signed runtime probe receipt is still valid until " + report.validUntil()
+                                + " UTC, but that is before this run's budget deadline (" + deadline
+                                + " UTC). Publish fresh signed probes before starting.",
+                        profile, report.validUntil(), report.nodes() == null ? null : report.nodes().size(), "VALIDITY_TOO_SHORT", deadline);
             }
             validate(plan, profile, report, now);
             return new RuntimeAdmission.Preflight(true,
                     "Signed runtime evidence verified across " + report.nodes().size() + " node(s) until " + report.validUntil() + " UTC.",
-                    profile, report.validUntil(), report.nodes().size(), null);
+                    profile, report.validUntil(), report.nodes().size(), null, deadline);
         } catch (Exception invalid) {
             return new RuntimeAdmission.Preflight(false,
                     "Signed runtime probe receipt for execution profile " + profile.substring(0, 12)
                             + "… failed policy or node bounds checks. Publish fresh signed probes.",
-                    profile, null, null, "POLICY_MISMATCH");
+                    profile, null, null, "POLICY_MISMATCH", deadline);
         }
     }
     /** Same consumer validation before an operator issuer atomically publishes a report. */
     public Verified verifyEnvelope(K6PlanEnvelope.Prepared plan,byte[] bytes,Instant now) {
         try {
             if(!configured() || bytes==null || bytes.length>131072)throw denied();String profile=profile(plan,json);
-            var envelope=json.readValue(bytes,Envelope.class);var key=keys.get(envelope.keyId());if(key==null)throw denied();
+            Envelope envelope;
+            try{envelope=json.readValue(bytes,Envelope.class);}catch(Exception badJson){throw new RuntimeAdmission.Rejection("SIGNATURE_INVALID","Signed runtime probe receipt is malformed.");}
+            var key=keys.get(envelope.keyId());if(key==null)throw new RuntimeAdmission.Rejection("SIGNATURE_INVALID","Signed runtime probe receipt uses an untrusted signing key.");
             byte[] payload=Base64.getDecoder().decode(envelope.payload()),signature=Base64.getDecoder().decode(envelope.signature());
-            if(payload.length>65536 || signature.length!=64)throw denied();
-            var verifier=Signature.getInstance("Ed25519");verifier.initVerify(key);verifier.update(payload);if(!verifier.verify(signature))throw denied();
+            if(payload.length>65536 || signature.length!=64)throw new RuntimeAdmission.Rejection("SIGNATURE_INVALID","Signed runtime probe receipt signature envelope is invalid.");
+            var verifier=Signature.getInstance("Ed25519");verifier.initVerify(key);verifier.update(payload);
+            if(!verifier.verify(signature))throw new RuntimeAdmission.Rejection("SIGNATURE_INVALID","Signed runtime probe receipt failed Ed25519 signature verification.");
             var report=json.readValue(payload,Report.class);validate(plan,profile,report,now);
             return new Verified(report,HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload)));
-        }catch(Exception invalid){throw denied();}
+        }catch(RuntimeAdmission.Rejection rejected){throw rejected;}
+        catch(Exception invalid){throw denied();}
     }
     private void validate(K6PlanEnvelope.Prepared plan,String profile,Report r,Instant now) throws Exception {
         var body=json.readTree(plan.canonicalJson());Instant deadline=Instant.parse(body.path("deadlineAt").asText());
+        if(r.validUntil()!=null && !r.validUntil().isAfter(now))throw new RuntimeAdmission.Rejection("EXPIRED","Signed runtime probe receipt expired.");
+        if(r.validUntil()!=null && deadline.isAfter(r.validUntil()))throw new RuntimeAdmission.Rejection("VALIDITY_TOO_SHORT","Signed runtime probe receipt does not cover the run budget deadline.");
         if(!VERSION.equals(r.version()) || r.verificationId()==null || !profile.equals(r.profileSha256()) || !sha(r.stateSha256())
-                || r.issuedAt()==null || r.validUntil()==null || r.issuedAt().isAfter(now) || !r.validUntil().isAfter(now)
+                || r.issuedAt()==null || r.validUntil()==null || r.issuedAt().isAfter(now)
                 || !r.validUntil().isAfter(r.issuedAt()) || r.validUntil().isAfter(r.issuedAt().plusSeconds(maximumValiditySeconds))
-                || deadline.isAfter(r.validUntil()) || r.nodes()==null || r.nodes().isEmpty() || r.nodes().size()>32)throw denied();
+                || r.nodes()==null || r.nodes().isEmpty() || r.nodes().size()>32)throw new RuntimeAdmission.Rejection("POLICY_MISMATCH","Signed runtime probe receipt failed policy checks.");
         var spec=body.path("job").path("spec").path("template").path("spec");
         int timeout=body.path("requiredSourcePolicy").path("requestTimeoutMs").asInt(-1);
         int podDeadline=spec.path("activeDeadlineSeconds").asInt(-1),grace=spec.path("terminationGracePeriodSeconds").asInt(-1);

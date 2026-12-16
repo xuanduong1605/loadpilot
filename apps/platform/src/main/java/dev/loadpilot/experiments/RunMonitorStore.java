@@ -63,11 +63,17 @@ public class RunMonitorStore {
         return db.update("""
             UPDATE experiment_run_monitor SET outcome=?,finished=?,checked_at=clock_timestamp(),
               failures=CASE WHEN ? THEN LEAST(failures+1,6) ELSE 0 END,
-              next_at=clock_timestamp() + (CASE WHEN ? THEN LEAST(300,15*power(2,failures)) ELSE 2 END)*INTERVAL '1 second',
+              next_at=clock_timestamp() + (CASE
+                WHEN ? AND failures<3 AND EXISTS (
+                  SELECT 1 FROM experiment_attempt a JOIN experiment_run r ON r.id=a.run_id
+                  WHERE a.run_id=experiment_run_monitor.run_id AND a.worker_uid IS NOT NULL
+                    AND a.startup_observed_at IS NULL AND r.status='RECOVERY_REQUIRED'
+                ) THEN 2*power(2,failures)
+                WHEN ? THEN LEAST(300,15*power(2,failures)) ELSE 2 END)*INTERVAL '1 second',
               lease_token=NULL,lease_until=NULL
             WHERE run_id=? AND lease_token=?
             """,outcome.name(),outcome==Outcome.RESULT_SAVED || outcome==Outcome.NO_WORKER || outcome==Outcome.CLEANED_NO_RESULT,
-                outcome==Outcome.UNAVAILABLE,outcome==Outcome.UNAVAILABLE,claim.runId(),claim.token())==1;
+                outcome==Outcome.UNAVAILABLE,outcome==Outcome.UNAVAILABLE,outcome==Outcome.UNAVAILABLE,claim.runId(),claim.token())==1;
     }
     @Transactional public void recordObservationNote(UUID runId, String reason) {
         db.update("UPDATE experiment_run SET last_observation_reason = ?, last_observed_at = clock_timestamp() WHERE id = ?", reason, runId);

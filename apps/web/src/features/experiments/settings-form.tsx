@@ -412,6 +412,7 @@ export function ExperimentSettingsForm({
     if (proposed.latencyPercentile) setSlo(previous => ({ ...previous, latencyPercentile: `P${proposed.latencyPercentile}` }));
     setActivePreset('');
     setDirty(true); setSaved(false); setReview(undefined); setError('');
+    dock.close();
   }
 
   const readRef = useRef(settingsSnapshot);

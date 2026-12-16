@@ -23,6 +23,7 @@ type Run = {
   snapshotId: string;
   displayName?: string | null;
   repeatOfRunId?: string | null;
+  activationRelease?: string | null;
   attemptId: string;
   shardId: string;
   workerName: string;
@@ -50,7 +51,7 @@ type Monitoring = {
     latestObservationState?: string | null;
   };
 };
-type StartWorkflow = { runId: string; reason: string };
+type StartWorkflow = { runId: string; reason: string; detail?: string | null };
 type Metric = {
   runId: string;
   runRevision: number;
@@ -109,6 +110,7 @@ function verdictTone(verdict?: string): 'neutral' | 'info' | 'success' | 'warnin
   const upper = verdict.toUpperCase();
   if (upper === 'PASS' || upper === 'PASSED') return 'success';
   if (upper === 'FAIL' || upper === 'FAILED') return 'danger';
+  if (upper === 'EVALUATING') return 'info';
   if (upper.includes('INSUFFICIENT') || upper.includes('PENDING')) return 'warning';
   return 'neutral';
 }
@@ -124,6 +126,7 @@ export function LiveMonitor() {
   const [monitoring, setMonitoring] = useState<Monitoring>();
   const [savedSummary, setSavedSummary] = useState<SavedResultSnapshot>();
   const [startReason, setStartReason] = useState<string>();
+  const [startDetail, setStartDetail] = useState<string | null>();
   const [httpPoints, setHttpPoints] = useState<TelemetryPoint[]>([]);
   const [cpuPoints, setCpuPoints] = useState<TelemetryPoint[]>([]);
   const [error, setError] = useState('');
@@ -137,7 +140,7 @@ export function LiveMonitor() {
 
   useEffect(() => {
     setRun(undefined); setSnapshot(undefined); setMetrics(undefined); setMonitoring(undefined); setSavedSummary(undefined);
-    setStartReason(undefined); setHttpPoints([]); setCpuPoints([]); setError('');
+    setStartReason(undefined); setStartDetail(undefined); setHttpPoints([]); setCpuPoints([]); setError('');
     setConfirmStop(false); setStopError(''); setStopping(false);
   }, [runId]);
 
@@ -176,7 +179,11 @@ export function LiveMonitor() {
         const monitor = monitorResult.status === 'fulfilled' && monitorResult.value?.monitor?.runId === runId ? monitorResult.value : undefined;
         setMonitoring(monitor);
         setStartReason(workflowResult.status === 'fulfilled' && workflowResult.value?.runId === runId ? workflowResult.value.reason : undefined);
-        if (terminal(current.status) && monitor && (!monitor.enabled || monitor.monitor.finished)) delay = 0;
+        setStartDetail(workflowResult.status === 'fulfilled' && workflowResult.value?.runId === runId ? workflowResult.value.detail ?? null : undefined);
+        if (terminal(current.status) && monitor && (!monitor.enabled || monitor.monitor.finished)) {
+          // The run read can precede a final monitor receipt in this same poll.
+          delay = current.verdict === 'EVALUATING' && monitor.enabled ? 2000 : 0;
+        }
         if (metricResult.status === 'rejected') throw metricResult.reason;
         const observed = metricResult.value;
         if (observed.runId !== runId || observed.runRevision !== current.revision || observed.status !== current.status) {
@@ -194,7 +201,8 @@ export function LiveMonitor() {
         const append = (previous: TelemetryPoint[], point: TelemetryPoint) => previous.length && Date.parse(previous[previous.length - 1].at) >= Date.parse(point.at) ? previous : [...previous.slice(-59), point];
         if (fresh(http.collectedAt, 30000)) setHttpPoints(previous => append(previous, { at: http.collectedAt, requested: httpValid ? nonnegative(requestedRps) : null, actual: httpValid ? nonnegative(http.requestsPerSecond) : null }));
         if (fresh(resource.collectedAt, 30000)) setCpuPoints(previous => append(previous, { at: resource.collectedAt, requested: allocation, actual: cpuValid ? nonnegative(resource.cpuMillicores) : null }));
-        if (delay) delay = Math.max(5, Math.min(60, observed.pollAfterSeconds || 5)) * 1000;
+        if (delay && current.verdict === 'EVALUATING') delay = 2000;
+        else if (delay) delay = Math.max(5, Math.min(60, observed.pollAfterSeconds || 5)) * 1000;
       } catch (reason) {
         if (active && !controller.signal.aborted) {
           setError(reason instanceof Error ? reason.message : 'Cannot load run.');
@@ -261,6 +269,8 @@ export function LiveMonitor() {
       ? 'Whole run (incl. warm-up)'
       : liveOrPartialP95 != null
         ? 'Partial / live sample'
+        : run?.status === 'CANCELLED' ? 'Unavailable — run cancelled'
+        : isFinished ? (run?.verdict === 'EVALUATING' ? 'Evaluating' : 'Unavailable')
         : `Awaiting ${sloPercentile.toLowerCase()}`;
 
   const throughput = savedSummary?.verdictThroughputRps != null
@@ -295,7 +305,7 @@ export function LiveMonitor() {
     ?? savedSummary?.wholeErrorRatio
     ?? savedSummary?.partialErrorRatio
     ?? (httpReady ? metrics?.http.errorRatio ?? null : null);
-  const effectiveVerdict = savedSummary?.verdictOutcome && savedSummary.verdictOutcome !== 'UNEVALUATED'
+  const effectiveVerdict = savedSummary?.verdictOutcome && !['UNEVALUATED', 'EVALUATING'].includes(savedSummary.verdictOutcome)
     ? savedSummary.verdictOutcome
     : run?.verdict;
   const cpuMillicores = cpuReady ? metrics?.resources.cpuMillicores ?? null : null;
@@ -318,17 +328,26 @@ export function LiveMonitor() {
           : 'Cleanup unverified';
   const cleanupTone = cleanupVerified ? 'success' : !isFinished ? 'info' : cleanupPending ? 'warning' : 'neutral';
 
+  const resourceScopeSuffix = metrics?.resources
+    ? ` · Scope: ${metrics.resources.namespace}/${metrics.resources.deployment} (${metrics.resources.container}) · Source: ${metrics.resources.source || 'Unavailable'}${metrics.resources.oldestSampleAt ? ` · Sample: ${formatUtcDateTime(metrics.resources.oldestSampleAt)}` : ''}`
+    : '';
   const resourceDiagnostic = isFinished
-    ? 'Live polling ended — target resource telemetry is not retained after completion (independent of HTTP SLO)'
+    ? `Live polling ended — target resource telemetry is not retained after completion (independent of HTTP SLO)${resourceScopeSuffix}`
     : metrics?.resources.state === 'SCOPE_CHANGED'
-      ? 'Target metadata changed since review (independent of HTTP SLO)'
-      : metrics?.resources.state === 'INCOMPLETE'
-        ? metrics.resources.message || 'Check PodMetrics sample coverage and freshness.'
-        : metrics?.resources.state === 'NOT_CONFIGURED' || metrics?.resources.state === 'UNCONFIGURED'
-          ? 'Target metrics source not configured (independent of HTTP SLO)'
-          : metrics?.resources.state === 'UNAVAILABLE' || metrics?.resources.state === 'WAITING'
-            ? `${metrics.resources.message || 'Target metrics collection unavailable'} (independent of HTTP SLO)`
-            : metrics?.resources.message || 'Kubernetes metrics source unavailable. Check the metrics API.';
+      ? `Target metadata changed since review (independent of HTTP SLO)${resourceScopeSuffix}`
+      : metrics?.resources.state === 'FORBIDDEN'
+        ? `Target metrics access forbidden — check Kubernetes RBAC for PodMetrics (independent of HTTP SLO)${resourceScopeSuffix}`
+        : metrics?.resources.state === 'STALE'
+          ? `Target metrics sample is stale (independent of HTTP SLO)${resourceScopeSuffix}`
+          : metrics?.resources.state === 'INVALID'
+            ? `Target metrics sample was invalid (independent of HTTP SLO)${resourceScopeSuffix}`
+            : metrics?.resources.state === 'INCOMPLETE'
+              ? `${metrics.resources.message || 'Check PodMetrics sample coverage and freshness.'}${resourceScopeSuffix}`
+              : metrics?.resources.state === 'NOT_CONFIGURED' || metrics?.resources.state === 'UNCONFIGURED'
+                ? `Target metrics source not configured (independent of HTTP SLO)${resourceScopeSuffix}`
+                : metrics?.resources.state === 'UNAVAILABLE' || metrics?.resources.state === 'WAITING'
+                  ? `${metrics.resources.message || 'Target metrics collection unavailable'} (independent of HTTP SLO)${resourceScopeSuffix}`
+                  : `${metrics?.resources.message || 'Kubernetes metrics source unavailable. Check the metrics API.'}${resourceScopeSuffix}`;
 
   const runDisplay = snapshot
     ? resolveRunResultName(
@@ -362,7 +381,8 @@ export function LiveMonitor() {
     || run?.workerState === 'UNREACHABLE'
     || monitoring?.monitor.observationUnavailable,
   );
-  const workerStripLabel = lastVerifiedWorkerState
+  const startupGap = !lastVerifiedWorkerState && run?.status === 'RECOVERY_REQUIRED' && monitoring?.monitor.observationUnavailable;
+  const workerStripLabel = startupGap ? 'Startup unconfirmed' : lastVerifiedWorkerState
     ? `${humanize(lastVerifiedWorkerState)}${controlPlaneCheckRetrying && !isFinished ? ' · control-plane check retrying' : ''}`
     : (run?.workerState === 'UNREACHABLE' ? 'Control-plane check unavailable' : run?.workerState ? humanize(run.workerState) : 'Not observed');
 
@@ -370,7 +390,7 @@ export function LiveMonitor() {
     <>
       <PageHeading
         title={title}
-        description={subtitle}
+        description={run?.activationRelease ? `${subtitle} · Activation release ${run.activationRelease.slice(0, 7)}` : subtitle}
         breadcrumbs={[
           { label: 'Experiments', href: '/experiments/' },
           { label: runDisplay ? runDisplay.title : `Run ${runId.slice(0, 8)}` },
@@ -423,24 +443,47 @@ export function LiveMonitor() {
         {run && (
           <>
             {startReason === 'START_REJECTED' && (
-              <Notice title="Worker start was rejected" tone="error">
-                Ask the deployment operator to check the run ID in the service journal for the failed preflight or admission step. After it is resolved, save and finalize a fresh draft revision to try again.
+              <Notice
+                title={startDetail === 'ACTIVE_EGRESS_POLICY'
+                  ? 'Worker start rejected: active probe or egress policy in worker namespace'
+                  : startDetail === 'RUNTIME_STATE_CHANGED'
+                    ? 'Worker start rejected: cluster runtime state changed after preflight'
+                    : startDetail === 'VALIDITY_TOO_SHORT'
+                      ? 'Worker start rejected: signed receipt validity shorter than run budget'
+                      : startDetail === 'RECEIPT_EXPIRED'
+                        ? 'Worker start rejected: signed runtime receipt expired'
+                        : 'Worker start was rejected before creating a worker'}
+                tone="error"
+              >
+                {startDetail === 'ACTIVE_EGRESS_POLICY'
+                  ? 'Fail-closed runtime admission blocked this start before any worker Job was created because another egress NetworkPolicy (such as a concurrent runtime probe) was active in the worker namespace. Wait for active probes to finish and clean up, re-check readiness, then retry serially using Run again.'
+                  : startDetail === 'RUNTIME_STATE_CHANGED'
+                    ? 'Fail-closed runtime admission blocked this start before any worker Job was created because cluster runtime state changed after preflight. Confirm no probes are running (or publish fresh signed probes), then re-check readiness and retry using Run again.'
+                    : startDetail === 'VALIDITY_TOO_SHORT' || startDetail === 'RECEIPT_EXPIRED'
+                      ? 'Fail-closed runtime admission blocked this start before any worker Job was created because the signed runtime receipt did not cover this run budget. Publish fresh signed probes, then retry using Run again.'
+                      : 'Fail-closed preflight or runtime admission blocked this start before any worker Job was created. Check execution readiness (or the run ID in the service journal), wait for any concurrent probe activity to finish, then retry using Run again.'}{' '}
+                <Link href={`/experiments/review/?snapshot=${encodeURIComponent(run.snapshotId)}&repeat=1`}>
+                  Check readiness &amp; retry run
+                </Link>
               </Notice>
             )}
             {run.status === 'RECOVERY_REQUIRED' && (
               <Notice
                 title={autoRetrying
-                  ? (httpReady ? 'Control-plane check retrying (live worker traffic active)' : 'Control-plane observation retrying automatically')
+                  ? startupGap ? 'Waiting for the first verified worker state' : (httpReady ? 'Control-plane check retrying (live worker traffic active)' : 'Control-plane observation retrying automatically')
                   : 'Worker recovery requires operator action'}
                 tone={autoRetrying ? 'info' : 'error'}
               >
-                {monitoring?.monitor.latestObservationState === 'PENDING' && lastVerifiedWorkerState === 'RUNNING'
+                {startupGap && autoRetrying
+                  ? 'The control plane has not confirmed startup. This does not establish worker failure. Loadpilot will inspect the existing Job again without resubmitting it.'
+                  : monitoring?.monitor.latestObservationState === 'PENDING' && lastVerifiedWorkerState === 'RUNNING'
                   ? 'The latest Job observation is Pending. The worker was previously running. Completion is still unconfirmed.'
                   : autoRetrying
                   ? (httpReady
                     ? `Live HTTP traffic is still arriving from this worker${metrics?.http.requestCount != null ? ` (${metrics.http.requestCount.toLocaleString('en')} requests in current sample)` : ''}; only the Kubernetes control-plane status check failed temporarily. Background reconciliation is retrying without starting a duplicate Job, so no operator action is needed unless this persists.`
                     : 'The Kubernetes control-plane observation failed temporarily. Background reconciliation is retrying automatically without starting a duplicate Job. No operator action is needed unless this persists.')
                   : 'Operator action required: automatic reconciliation is paused or stopped. Check the worker connection and cluster namespace before retrying.'}
+                {httpReady && metrics && <> Latest HTTP sample from this Job at {formatUtcDateTime(metrics.http.windowUntil ?? metrics.http.collectedAt)} ({metrics.http.requestCount ?? 'unknown'} requests).</>}
                 {' '}Last verified worker state: <strong>{lastVerifiedWorkerState ? humanize(lastVerifiedWorkerState) : 'Not yet verified'}</strong>
                 {lastVerifiedWorkerAt && <> ({formatUtcDateTime(lastVerifiedWorkerAt)})</>}.
                 {' '}Retry status:{' '}
@@ -524,7 +567,9 @@ export function LiveMonitor() {
                     ? `${throughput.count.toLocaleString('en')} requests${rpsScope ? ` · ${rpsScope}` : ''}`
                     : rpsScope
                       ? rpsScope
-                      : requestedRate != null ? `Scheduled ${fmtNum(requestedRate)} ${requestedUnitLabel}` : 'Awaiting samples'}
+                      : run.status === 'CANCELLED'
+                        ? 'Unavailable — run cancelled'
+                        : requestedRate != null ? `Scheduled ${fmtNum(requestedRate)} ${requestedUnitLabel}` : isFinished ? 'Unavailable' : 'Awaiting samples'}
                 </span>
               </div>
               <div className={runStyles.kpiCard}>
@@ -607,7 +652,7 @@ export function LiveMonitor() {
               <SavedRunResult
                 key={runId}
                 runId={runId}
-                refreshKey={`${run.revision}-${monitoring?.monitor.finished ? 'done' : 'open'}-${retry}`}
+                refreshKey={`${run.revision}-${run.verdict}-${monitoring?.monitor.finished ? 'done' : 'open'}-${retry}`}
                 completed={run.status === 'COMPLETED'}
                 snapshotId={run.snapshotId}
                 warmupSeconds={snapshot?.inputs.settings.warmupSeconds ?? null}

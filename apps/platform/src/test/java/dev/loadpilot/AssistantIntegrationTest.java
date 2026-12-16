@@ -116,6 +116,32 @@ class AssistantIntegrationTest {
                 && context.recent().getFirst().question().equals(question.text())));
     }
 
+    @Test void withholdsUnsupportedOptimizationK6ExamplesInGeneralChat() throws Exception {
+        when(provider.advise(any())).thenReturn("""
+                Hypothesis: split checks into parallel scenarios.
+
+                ```javascript
+                import http from 'k6/http';
+                export const options = {
+                  scenarios: { fast: { executor: 'constant-arrival-rate', rate: 20, exec: 'probe' } }
+                };
+                export function probe() {
+                  http.get('https://api.example.com/health');
+                }
+                ```
+                """);
+        UUID id = UUID.randomUUID();
+        var prompt = new Message(UUID.randomUUID(), 0, "How can I optimize my k6 script to test multiple endpoints faster?", Task.ASK, null);
+        mvc.perform(send(id, prompt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.turn.reply.text", containsString("export default function ()")))
+                .andExpect(jsonPath("$.turn.reply.suggestion", containsString("PLATFORM_CONTROLLED_EXPORT")))
+                .andExpect(jsonPath("$.turn.reply.suggestion", containsString("DEFAULT_FUNCTION_REQUIRED")))
+                .andExpect(jsonPath("$.turn.reply.suggestion", containsString("EXTERNAL_HOST_DISALLOWED")))
+                .andExpect(jsonPath("$.turn.reply.suggestion", org.hamcrest.Matchers.not(containsString("https://api.example.com/health"))))
+                .andExpect(jsonPath("$.turn.reply.suggestion", org.hamcrest.Matchers.not(containsString("export const options"))));
+    }
+
     @ParameterizedTest
     @CsvSource({
             "'What is the warm-up and measurement window for a ramp?', 'constant peak plateau', SETUP",

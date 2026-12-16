@@ -45,7 +45,7 @@ class ReportExporterTest {
                 600L,
                 2L,
                 24.0,
-                23.92,
+                23.923456789123,
                 125.0,
                 0.0033,
                 List.of(),
@@ -60,12 +60,14 @@ class ReportExporterTest {
         assertThat(html).doesNotContain("supersecret");
         assertThat(html).doesNotContain("AIzaSyDummySecretValue");
         assertThat(html).contains("[REDACTED]");
-        assertThat(html).contains("Execution: COMPLETED");
+        assertThat(html).contains("Capture: FINAL");
+        assertThat(html).contains("Execution: COMPLETED", "23.923").doesNotContain("23.923456789123");
         assertThat(html).contains("SLO Verdict: PASS");
         assertThat(html).contains("Restoration: RESTORED");
         assertThat(html).contains("2026-12-10T15:00:00Z (UTC)");
 
         String csv = ReportExporter.toCsv(doc);
+        assertThat(csv).contains("outcomes,capture_state,FINAL,,FINAL,");
         assertThat(csv).contains("metadata,generated_at_utc,2026-12-10T15:00:00Z,UTC");
         assertThat(csv).contains("'=cmd|'/C calc'!A0");
         assertThat(csv).contains("'+SUM(A1:A2)");
@@ -74,7 +76,7 @@ class ReportExporterTest {
 
         String json = ReportExporter.toJson(JSON, doc);
         assertThat(json).doesNotContain("supersecret");
-        assertThat(json).contains("[REDACTED]");
+        assertThat(json).contains("[REDACTED]", "23.923456789123");
         assertThat(json).contains("\"sloVerdict\" : \"PASS\"");
         assertThat(json).contains("\"restorationOutcome\" : \"RESTORED\"");
     }

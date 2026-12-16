@@ -367,4 +367,86 @@ class StartFlowIntegrationTest {
   UUID id=start(input());doAnswer(c->{K6PlanEnvelope.Prepared p=c.getArgument(0);server.configure(p);return new RuntimeAdmission.Grant(UUID.randomUUID(),p.sha256(),Instant.now().plusSeconds(125),"a".repeat(64));}).when(admission).verify(any());
   processor.process(id);assertThat(runs.get(id).status()).isEqualTo(RunLifecycle.Status.FAILED);assertThat(queue.read(id).admission()).isNull();assertThat(server.requests).isEmpty();
  }
+ @Test void preflightThenConcurrentProbeRejectsFailClosedAndSerialRetryCreatesOneJob() throws Exception {
+  var first=input();
+  mvc.perform(get("/api/experiments/runs/start-readiness?snapshotId="+first.snapshotId()))
+     .andExpect(status().isOk()).andExpect(jsonPath("$.gate").value("READY"));
+  UUID firstId=start(first);
+  doThrow(new RuntimeAdmission.Rejection("ACTIVE_EGRESS_POLICY","Active probe egress NetworkPolicy found.")).when(admission).verify(any());
+  processor.process(firstId);
+  assertThat(runs.get(firstId).status()).isEqualTo(RunLifecycle.Status.FAILED);
+  assertThat(server.requests).isEmpty();
+  mvc.perform(get("/api/experiments/runs/"+firstId+"/start-workflow"))
+     .andExpect(status().isOk())
+     .andExpect(jsonPath("$.reason").value("START_REJECTED"))
+     .andExpect(jsonPath("$.detail").value("ACTIVE_EGRESS_POLICY"));
+
+  // Probe finishes -> serial repeat retry on the same snapshot creates exactly one Job.
+  reset(admission);
+  when(admission.available()).thenReturn(true);
+  when(admission.verify(any())).thenAnswer(c->{K6PlanEnvelope.Prepared p=c.getArgument(0);server.configure(p);return new RuntimeAdmission.Grant(UUID.randomUUID(),p.sha256(),Instant.now().plusSeconds(600),"a".repeat(64));});
+  var retry=new RunIntents.Start(first.snapshotId(),UUID.randomUUID(),first.snapshotHash(),true,true,null,null);
+  UUID retryId=start(retry);
+  try {
+   assertThat(processor.process(retryId)).isTrue();
+   assertThat(queue.read(retryId).state()).isEqualTo("OBSERVING");
+   assertThat(server.requests.stream().filter(s->s.startsWith("POST ") && s.contains("/jobs")).count()).isEqualTo(1);
+   assertThat(server.requests.stream().filter(s->s.startsWith("PATCH ")).count()).isEqualTo(1);
+  } finally { helper.closeObservationFixture(retryId); }
+ }
+ @Test void staleRouteBlocksLaunchUntilClonedDraftAndReapprovedScriptFinalizeAndStartOneJob() throws Exception {
+  var first=input();
+  UUID firstSnapshotId=first.snapshotId();
+  var firstSnap=snapshots.get(firstSnapshotId);
+  UUID targetId=firstSnap.inputs().target().id();
+  mvc.perform(get("/api/experiments/runs/start-readiness?snapshotId="+firstSnapshotId))
+     .andExpect(status().isOk()).andExpect(jsonPath("$.gate").value("READY"));
+
+  // Mutate target route (path changed) -> stale snapshot must be blocked with 409.
+  db.update("UPDATE registered_target SET base_url='https://fixture.invalid/v2',revision=revision+1 WHERE id=?",targetId);
+  mvc.perform(get("/api/experiments/runs/start-readiness?snapshotId="+firstSnapshotId)).andExpect(status().isConflict());
+  mvc.perform(post("/api/experiments/runs").with(csrf()).contentType("application/json").content(json.writeValueAsString(first)))
+     .andExpect(status().isConflict());
+  assertThat(server.requests).isEmpty();
+
+  // Clone/update draft with a freshly approved script for the new route and finalize a new snapshot.
+  String scriptBody=mvc.perform(post("/api/scenarios").with(csrf()).contentType("application/json")
+      .content(json.writeValueAsString(Map.of("name","Reapproved route v2 "+UUID.randomUUID().toString().substring(0,6),"source","export default function(){}"))))
+      .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+  var scriptNode=json.readTree(scriptBody);
+  UUID newScenarioId=UUID.fromString(scriptNode.path("scenarioId").asText());
+  int newScenarioVersion=scriptNode.path("version").asInt();
+  String newScriptSha=scriptNode.path("sha256").asText();
+  String valBody=mvc.perform(post("/api/scenarios/"+newScenarioId+"/versions/"+newScenarioVersion+"/validation").with(csrf())
+      .contentType("application/json").content(json.writeValueAsString(Map.of("sha256",newScriptSha))))
+      .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+  String valId=json.readTree(valBody).path("id").asText();
+  mvc.perform(post("/api/scenarios/"+newScenarioId+"/versions/"+newScenarioVersion+"/approval").with(csrf())
+      .contentType("application/json").content(json.writeValueAsString(Map.of("sha256",newScriptSha,"validationId",valId,"acknowledged",true))))
+      .andExpect(status().isOk());
+
+  var clonedDraft=new ExperimentDrafts.Input(targetId,firstSnap.inputs().settings(),null,newScenarioId,newScenarioVersion,
+      firstSnap.inputs().executionBounds(),firstSnap.inputs().loadProfile(),firstSnap.inputs().sloPolicy(),"Cloned route v2");
+  String draftBody=mvc.perform(post("/api/experiments/drafts").with(csrf()).contentType("application/json")
+      .content(json.writeValueAsString(clonedDraft))).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+  UUID newDraftId=UUID.fromString(json.readTree(draftBody).path("id").asText());
+  String reviewBody=mvc.perform(get("/api/experiments/drafts/"+newDraftId+"/review"))
+      .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+  String newReviewSha=json.readTree(reviewBody).path("sha256").asText();
+  String snapBody=mvc.perform(post("/api/experiments/drafts/"+newDraftId+"/finalize").with(csrf()).contentType("application/json")
+      .content(json.writeValueAsString(Map.of("revision",1,"reviewHash",newReviewSha,"acknowledged",true))))
+      .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+  UUID newSnapshotId=UUID.fromString(json.readTree(snapBody).path("id").asText());
+  String newSnapshotSha=json.readTree(snapBody).path("sha256").asText();
+
+  mvc.perform(get("/api/experiments/runs/start-readiness?snapshotId="+newSnapshotId))
+     .andExpect(status().isOk()).andExpect(jsonPath("$.gate").value("READY"));
+  UUID launchedId=start(new RunIntents.Start(newSnapshotId,UUID.randomUUID(),newSnapshotSha,true));
+  try {
+   assertThat(processor.process(launchedId)).isTrue();
+   assertThat(queue.read(launchedId).state()).isEqualTo("OBSERVING");
+   assertThat(server.requests.stream().filter(s->s.startsWith("POST ") && s.contains("/jobs")).count()).isEqualTo(1);
+   assertThat(server.requests.stream().filter(s->s.startsWith("PATCH ")).count()).isEqualTo(1);
+  } finally { helper.closeObservationFixture(launchedId); }
+ }
 }

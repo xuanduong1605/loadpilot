@@ -39,7 +39,8 @@ type StartReadiness = {
   workerTokenExpiringSoon?: boolean;
   runtimeProfileSha256?: string | null;
   runtimeEvidenceValidUntil?: string | null;
-  runtimeEvidenceFailureKind?: 'MISSING' | 'EXPIRED' | 'SIGNATURE_INVALID' | 'POLICY_MISMATCH' | 'UNCONFIGURED' | null;
+  runtimeRunBudgetDeadline?: string | null;
+  runtimeEvidenceFailureKind?: 'MISSING' | 'EXPIRED' | 'VALIDITY_TOO_SHORT' | 'SIGNATURE_INVALID' | 'POLICY_MISMATCH' | 'ACTIVE_EGRESS_POLICY' | 'RUNTIME_STATE_CHANGED' | 'RUNTIME_UNAVAILABLE' | 'UNCONFIGURED' | null;
   runtimeEvidenceVerifiedNodes?: number | null;
 };
 type StartResponse = { id: string; snapshotId: string; requestKey: string };
@@ -73,7 +74,7 @@ function WorkerRenewal({ target, onRenewed }: { target: Snapshot['inputs']['targ
   const worker = details.connection.worker;
   if (!worker?.namespace || worker.inherited || worker.legacy) return <p>Manage this connection in service settings.</p>;
   return <ExecutionCredentialForm renewalOnly target={target} connection={details.connection}
-    encryptionAvailable={details.policy.encryptionAvailable} onSaved={onRenewed} />;
+    secureTransport={details.policy.secureTransport} encryptionAvailable={details.policy.encryptionAvailable} onSaved={onRenewed} />;
 }
 
 function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; initialRepeat?: boolean }) {
@@ -82,6 +83,37 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
   const [readiness, setReadiness] = useState<StartReadiness>();
   const [checkError, setCheckError] = useState<ApiError | Error>();
   const [retry, setRetry] = useState(0);
+  const [currentTarget, setCurrentTarget] = useState<Target>();
+  type ResourceCheck = {
+    state: string;
+    checkedAt: string;
+    sampleAt?: string | null;
+    source?: string | null;
+    namespace?: string | null;
+    deployment?: string | null;
+    container?: string | null;
+    reason?: string | null;
+  };
+  const [resourceCheck, setResourceCheck] = useState<ResourceCheck>();
+  const needsResources = Boolean(snapshot.inputs.sloPolicy?.resourceConditions?.length);
+  useEffect(() => {
+    if (!needsResources) return;
+    const controller = new AbortController();
+    setResourceCheck(undefined);
+    void api<ResourceCheck>(`/api/experiments/runs/resource-readiness?snapshotId=${encodeURIComponent(snapshot.id)}`, { signal: controller.signal })
+      .then(check => { if (!controller.signal.aborted) setResourceCheck(check); })
+      .catch(() => { if (!controller.signal.aborted) setResourceCheck({ state: 'UNAVAILABLE', checkedAt: '' }); });
+    return () => controller.abort();
+  }, [snapshot.id, needsResources, retry]);
+  useEffect(() => {
+    if (!(checkError instanceof ApiError) || ![400, 409].includes(checkError.status)) return;
+    const controller = new AbortController();
+    const target = snapshot.inputs.target;
+    void api<Target>(`/api/targets/${encodeURIComponent(target.id)}`, { signal: controller.signal })
+      .then(value => { if (!controller.signal.aborted && value.id === target.id) setCurrentTarget(value); })
+      .catch(() => { if (!controller.signal.aborted) setCurrentTarget(undefined); });
+    return () => controller.abort();
+  }, [checkError, snapshot.inputs.target]);
   const [acknowledged, setAcknowledged] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
@@ -168,7 +200,7 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
   }
 
   async function start() {
-    if (!acknowledged || readiness?.gate !== 'READY' || (!repeatMode && readiness.existingRunId) || pending.current) return;
+    if ((needsResources && !resourceCheck) || !acknowledged || readiness?.gate !== 'READY' || (!repeatMode && readiness.existingRunId) || pending.current) return;
     pending.current = true;
     setStarting(true); setError('');
     try {
@@ -233,16 +265,45 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
       <div className={summary.sectionBody}>
         {!readiness && !checkError && <p role="status">Checking whether this snapshot can start…</p>}
 
+        {needsResources && (
+          <Notice title="Target resource evidence" tone="info">
+            {resourceCheck ? (
+              <>
+                Status: <strong>{humanize(resourceCheck.state)}</strong>
+                {' · '}Scope:{' '}
+                <code>
+                  {resourceCheck.namespace ?? snapshot.inputs.target.namespace} / {resourceCheck.deployment ?? snapshot.inputs.target.deployment} ({resourceCheck.container ?? snapshot.inputs.target.container})
+                </code>
+                {' · '}Source: {resourceCheck.source || 'Kubernetes Metrics API (PodMetrics)'}
+                {resourceCheck.sampleAt
+                  ? <> · Oldest sample: {formatUtcDateTime(resourceCheck.sampleAt)}</>
+                  : ' · No sample timestamp'}
+                {resourceCheck.checkedAt && <> · Checked: {formatUtcDateTime(resourceCheck.checkedAt)}</>}.
+                {resourceCheck.reason && <> {resourceCheck.reason}</>}
+                {' '}This worker captures HTTP only. Even a fresh point sample cannot establish the maximum over the
+                measurement window. Required resource conditions will yield Insufficient data.
+                <Button variant="secondary" disabled={starting} onClick={recheck}>Recheck resources</Button>
+              </>
+            ) : 'Checking PodMetrics access and sample freshness…'}
+          </Notice>
+        )}
+
         {checkError && (
           <Notice title={needsReview ? 'Fresh input review required' : 'Cannot check execution readiness'} tone="error">
+            {needsReview && (
+              <p>
+                Pinned v{snapshot.inputs.scenario.script.version} · target r{snapshot.inputs.target.revision} <code>{snapshot.inputs.target.baseUrl}</code>
+                <br />Current destination: {currentTarget ? <>r{currentTarget.revision} <code>{currentTarget.baseUrl}</code></> : 'Unverified'}
+              </p>
+            )}
             {checkError.message}{needsReview && ' Check the saved endpoint against the current service route. If it changed, approve a script for the new destination, save the draft and finalize a new revision.'}
           </Notice>
         )}
 
         {needsReview && (
           <div className={summary.actions}>
-            <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}`}>
-              Review a new draft revision
+            <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
+              Clone and review current inputs
             </Link>
           </div>
         )}
@@ -267,6 +328,10 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
               : readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Worker connection needs attention'
               : readiness.gate === 'RUNTIME_EVIDENCE_MISSING'
                 ? (readiness.runtimeEvidenceFailureKind === 'EXPIRED' ? 'Signed runtime evidence expired'
+                  : readiness.runtimeEvidenceFailureKind === 'VALIDITY_TOO_SHORT' ? 'Signed runtime evidence has too little validity remaining'
+                  : readiness.runtimeEvidenceFailureKind === 'ACTIVE_EGRESS_POLICY' ? 'Active probe or unexpected egress policy in worker namespace'
+                  : readiness.runtimeEvidenceFailureKind === 'RUNTIME_STATE_CHANGED' ? 'Cluster runtime state changed since signing'
+                  : readiness.runtimeEvidenceFailureKind === 'RUNTIME_UNAVAILABLE' ? 'Cannot verify current cluster runtime state'
                   : readiness.runtimeEvidenceFailureKind === 'SIGNATURE_INVALID' ? 'Signed runtime evidence signature invalid'
                   : readiness.runtimeEvidenceFailureKind === 'POLICY_MISMATCH' ? 'Signed runtime evidence policy mismatch'
                   : 'Signed runtime evidence missing')
@@ -278,6 +343,9 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
               {readiness.runtimeEvidenceValidUntil && (
                 <> Receipt valid until: {formatUtcDateTime(readiness.runtimeEvidenceValidUntil)}.</>
               )}
+              {readiness.runtimeRunBudgetDeadline && (
+                <> Run budget deadline: {formatUtcDateTime(readiness.runtimeRunBudgetDeadline)}.</>
+              )}
               {readiness.workerTokenExpiresAt && (
                 <> Worker token expires: {formatUtcDateTime(readiness.workerTokenExpiresAt)}.</>
               )}
@@ -286,13 +354,21 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
               <>
                 <p className={summary.inlineNote}>
                   <strong>Recovery summary:</strong>{' '}
-                  {readiness.runtimeEvidenceFailureKind === 'SIGNATURE_INVALID'
-                    ? 'Confirm the platform EXECUTION_RUNTIME_EVIDENCE_KEYS_JSON matches the Ed25519 issuer public key, then re-sign and publish a fresh receipt.'
-                    : readiness.runtimeEvidenceFailureKind === 'POLICY_MISMATCH'
-                      ? 'The cluster state, node set, or runtime policy changed since signing. Export a fresh scope and publish updated signed probes.'
-                      : readiness.runtimeEvidenceFailureKind === 'EXPIRED'
-                        ? 'The previous signed receipt expired before this run budget. Export the current scope and publish a fresh receipt.'
-                        : 'Publish a signed runtime probe receipt for this execution profile before starting.'}
+                  {readiness.runtimeEvidenceFailureKind === 'ACTIVE_EGRESS_POLICY'
+                    ? 'Wait for any concurrent runtime-probe-tool probes in the worker namespace to finish and delete their temporary NetworkPolicy, then click Check again. No re-signing is needed if cluster state has not otherwise changed.'
+                    : readiness.runtimeEvidenceFailureKind === 'RUNTIME_STATE_CHANGED'
+                      ? 'Confirm no probes are active in the worker namespace. If nodes, CNI, or namespace policies changed, export the current scope and publish fresh signed probes.'
+                      : readiness.runtimeEvidenceFailureKind === 'RUNTIME_UNAVAILABLE'
+                        ? 'The platform could not read current Kubernetes runtime state. Verify the worker connection and cluster API reachability, then click Check again.'
+                        : readiness.runtimeEvidenceFailureKind === 'VALIDITY_TOO_SHORT'
+                          ? 'The current signed receipt has not expired yet, but its remaining validity ends before this run’s budget deadline. Export the current scope and publish fresh signed probes with a later validity window.'
+                          : readiness.runtimeEvidenceFailureKind === 'SIGNATURE_INVALID'
+                            ? 'Confirm the platform EXECUTION_RUNTIME_EVIDENCE_KEYS_JSON (or configured public key file) matches the Ed25519 issuer public key, then re-sign and publish a fresh receipt.'
+                            : readiness.runtimeEvidenceFailureKind === 'POLICY_MISMATCH'
+                              ? 'The cluster state, node set, or runtime policy changed since signing. Export a fresh scope and publish updated signed probes.'
+                              : readiness.runtimeEvidenceFailureKind === 'EXPIRED'
+                                ? 'The previous signed receipt has passed its expiry time. Export the current scope and publish a fresh receipt.'
+                                : 'Publish a signed runtime probe receipt for this execution profile before starting.'}
                 </p>
                 <div className={summary.actions}>
                   <Button variant="secondary" busy={scopeBusy} onClick={() => void downloadScope()}>
@@ -331,8 +407,8 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
                     <li>
                       Run <code>runtime-probe-tool publish</code> with the same scope, connection and key. Verify the signed receipt (
                       <code>{readiness.runtimeProfileSha256 ? `${readiness.runtimeProfileSha256}.json` : '<profile>.json'}</code>
-                      ) in <code>EXECUTION_RUNTIME_EVIDENCE_DIR</code> on the LoadPilot host (signed with a key trusted in{' '}
-                      <code>EXECUTION_RUNTIME_EVIDENCE_KEYS_JSON</code>), then click <strong>Check again</strong>.
+                      ) in <code>EXECUTION_RUNTIME_EVIDENCE_DIRECTORY</code> on the LoadPilot host (signed with a key trusted in{' '}
+                      <code>EXECUTION_RUNTIME_EVIDENCE_KEYS_JSON</code> or the configured public key file), then click <strong>Check again</strong>.
                     </li>
                   </ol>
                 </details>
@@ -381,6 +457,9 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
                 {readiness.runtimeEvidenceValidUntil && (
                   <> · Signed receipt valid until {formatUtcDateTime(readiness.runtimeEvidenceValidUntil)}</>
                 )}
+                {readiness.runtimeRunBudgetDeadline && (
+                  <> · Run budget deadline {formatUtcDateTime(readiness.runtimeRunBudgetDeadline)}</>
+                )}
                 {readiness.runtimeEvidenceVerifiedNodes != null && readiness.runtimeEvidenceVerifiedNodes > 0 && (
                   <> · Verified across {readiness.runtimeEvidenceVerifiedNodes} node{readiness.runtimeEvidenceVerifiedNodes === 1 ? '' : 's'}</>
                 )}
@@ -397,7 +476,7 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
               <span>I approve running this exact service, script, and effective settings.</span>
             </label>
             <div className={summary.actions}>
-              <Button busy={starting} disabled={!acknowledged} onClick={() => void start()}>
+              <Button busy={starting} disabled={!acknowledged || (needsResources && !resourceCheck)} onClick={() => void start()}>
                 {starting ? 'Queuing start…' : error ? 'Retry start' : repeatMode ? 'Start repeat run' : 'Start experiment'}
               </Button>
             </div>

@@ -45,7 +45,8 @@ public final class KubernetesRuntimeState {
                 }
             }
             return digestForNodes(body,values,cniNamespace,cniDaemonset,nodes,json);
-        }catch(Exception invalid){throw SignedRuntimeEvidence.denied();}
+        }catch(RuntimeAdmission.Rejection rejected){throw rejected;}
+        catch(Exception invalid){throw new RuntimeAdmission.Rejection("RUNTIME_UNAVAILABLE","Kubernetes runtime state could not be read for admission verification.");}
     }
     /** Also usable by a trusted out-of-band probe issuer to bind its signed artifact to these readbacks. */
     public static String digest(JsonNode plan,Map<String,JsonNode> reads,String cniNamespace,String cniDaemonset,List<SignedRuntimeEvidence.NodeProbe> probes,ObjectMapper mapper) {
@@ -79,7 +80,8 @@ public final class KubernetesRuntimeState {
                     for(var entry:plan.path("network").path("metadata").path("labels").properties())if(!entry.getValue().equals(policy.path("metadata").path("labels").path(entry.getKey())))throw SignedRuntimeEvidence.denied();
                 }else {
                     // Egress rules are additive. Per-run trace values must not evade a probe through another policy.
-                    if(policy.path("spec").path("egress").isArray() && !policy.path("spec").path("egress").isEmpty())throw SignedRuntimeEvidence.denied();
+                    if(policy.path("spec").path("egress").isArray() && !policy.path("spec").path("egress").isEmpty())
+                        throw new RuntimeAdmission.Rejection("ACTIVE_EGRESS_POLICY","Unexpected or active probe egress NetworkPolicy found in the worker namespace.");
                     policies.add(clean(policy,mapper));
                 }
             }
@@ -94,7 +96,8 @@ public final class KubernetesRuntimeState {
             }
             if(!covered.equals(nodeNames))throw SignedRuntimeEvidence.denied();normalized.put("cniPods",sorted(cniPods,mapper));
             var json=mapper.copy().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);return K6PlanEnvelope.hash(json.writeValueAsString(normalized));
-        }catch(Exception invalid){throw SignedRuntimeEvidence.denied();}
+        }catch(RuntimeAdmission.Rejection rejected){throw rejected;}
+        catch(Exception invalid){throw new RuntimeAdmission.Rejection("RUNTIME_STATE_CHANGED","Cluster runtime state does not match the signed probe baseline.");}
     }
     private static List<JsonNode> items(JsonNode list,int maximum){
         if(list==null || !list.path("metadata").isObject() || !list.path("items").isArray() || list.path("items").size()>maximum

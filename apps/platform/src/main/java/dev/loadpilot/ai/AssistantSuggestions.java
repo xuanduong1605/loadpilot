@@ -121,7 +121,9 @@ class AssistantSuggestions {
                 .map(turn -> new AssistantProvider.Exchange(turn.text(), turn.reply().suggestion()))
                 .toList();
         var request = new AssistantProvider.Request(message.task(), message.text(), guidance.facts(), context, report);
-        return call(new Job("chat", operator, request), () -> provider.advise(request));
+        var raw = call(new Job("chat", operator, request), () -> provider.advise(request));
+        if (raw.issue() != null || raw.text() == null) return raw;
+        return new Result(AssistantChatGuard.sanitize(raw.text()), null);
     }
 
     Result proposeSettings(String operator, String goal, JsonNode schema) {

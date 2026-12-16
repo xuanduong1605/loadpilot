@@ -26,12 +26,12 @@ public class RunIntents {
     public record Run(UUID id, UUID snapshotId, UUID targetId, UUID requestKey, RunLifecycle.Status status,
                       long revision, OffsetDateTime deadlineAt, UUID attemptId, UUID shardId, String workerName,
                       int maximumSeconds, List<Operation> operations, String verdict, String workerUid, String workerState,
-                      String displayName, UUID repeatOfRunId) {
+                      String displayName, UUID repeatOfRunId, String activationRelease) {
         public Run(UUID id, UUID snapshotId, UUID targetId, UUID requestKey, RunLifecycle.Status status,
                    long revision, OffsetDateTime deadlineAt, UUID attemptId, UUID shardId, String workerName,
                    int maximumSeconds, List<Operation> operations, String verdict, String workerUid, String workerState) {
             this(id, snapshotId, targetId, requestKey, status, revision, deadlineAt, attemptId, shardId, workerName,
-                    maximumSeconds, operations, verdict, workerUid, workerState, null, null);
+                    maximumSeconds, operations, verdict, workerUid, workerState, null, null, null);
         }
     }
     private final JdbcTemplate db;
@@ -43,17 +43,29 @@ public class RunIntents {
         this.db = db; this.snapshots = snapshots; this.scenarios = scenarios; this.targets = targets; this.validator=validator;
     }
     @Transactional(readOnly=true) public Run get(UUID id) {
-        var rows = db.query("SELECT r.*,a.id attempt_id,a.shard_id,a.worker_name,a.maximum_seconds,a.worker_uid,a.worker_state,COALESCE(v.outcome,'UNEVALUATED') AS verdict,COALESCE(r.display_name,s.display_name) AS effective_name FROM experiment_run r JOIN experiment_attempt a ON a.run_id=r.id JOIN experiment_input_snapshot s ON s.id=r.snapshot_id LEFT JOIN experiment_measurement_verdict v ON v.run_id=r.id WHERE r.id=? AND a.attempt_number=1",
+        var rows = db.query("""
+                SELECT r.*,a.id attempt_id,a.shard_id,a.worker_name,a.maximum_seconds,a.worker_uid,a.worker_state,
+                    a.activation_release, COALESCE(v.outcome, CASE
+                        WHEN r.status='COMPLETED' AND a.worker_uid IS NOT NULL AND EXISTS (
+                            SELECT 1 FROM experiment_run_monitor m
+                            WHERE m.run_id=r.id AND NOT m.finished AND m.attempts>0
+                        ) THEN 'EVALUATING' ELSE 'UNEVALUATED' END) AS verdict,
+                    COALESCE(r.display_name,s.display_name) AS effective_name
+                FROM experiment_run r JOIN experiment_attempt a ON a.run_id=r.id
+                JOIN experiment_input_snapshot s ON s.id=r.snapshot_id
+                LEFT JOIN experiment_measurement_verdict v ON v.run_id=r.id
+                WHERE r.id=? AND a.attempt_number=1
+                """,
                 (row, index) -> new Run(row.getObject("id", UUID.class), row.getObject("snapshot_id", UUID.class), row.getObject("target_id", UUID.class),
                         row.getObject("request_key", UUID.class), RunLifecycle.Status.valueOf(row.getString("status")), row.getLong("revision"),
                         row.getObject("deadline_at", OffsetDateTime.class), row.getObject("attempt_id", UUID.class), row.getObject("shard_id", UUID.class),
                         row.getString("worker_name"), row.getInt("maximum_seconds"), List.of(), row.getString("verdict"), row.getString("worker_uid"), row.getString("worker_state"),
-                        row.getString("effective_name"), row.getObject("repeat_of_run_id", UUID.class)), id);
+                        row.getString("effective_name"), row.getObject("repeat_of_run_id", UUID.class), row.getString("activation_release")), id);
         if (rows.isEmpty()) throw new ExperimentDrafts.Problem(404, "Experiment run not found.");
         var run = rows.getFirst();
         var operations = db.query("SELECT * FROM experiment_operation WHERE attempt_id=? ORDER BY created_at,id",
                 (row, index) -> new Operation(row.getObject("id", UUID.class), row.getString("kind"), row.getString("status")), run.attemptId());
-        return new Run(run.id(), run.snapshotId(), run.targetId(), run.requestKey(), run.status(), run.revision(), run.deadlineAt(), run.attemptId(), run.shardId(), run.workerName(), run.maximumSeconds(), operations, run.verdict(), run.workerUid(), run.workerState(), run.displayName(), run.repeatOfRunId());
+        return new Run(run.id(), run.snapshotId(), run.targetId(), run.requestKey(), run.status(), run.revision(), run.deadlineAt(), run.attemptId(), run.shardId(), run.workerName(), run.maximumSeconds(), operations, run.verdict(), run.workerUid(), run.workerState(), run.displayName(), run.repeatOfRunId(), run.activationRelease());
     }
     /** Internal reservation for a future preflighted adapter. API cannot invoke it while no adapter exists. */
     @Transactional public Run reserve(Start request, String actor) {

@@ -25,7 +25,7 @@ export type VerdictCondition = {
 export type VerdictView = {
   runId: string;
   executionStatus: string;
-  outcome: 'PASS' | 'FAIL' | 'INSUFFICIENT_DATA' | 'UNEVALUATED';
+  outcome: 'PASS' | 'FAIL' | 'INSUFFICIENT_DATA' | 'UNEVALUATED' | 'EVALUATING';
   algorithmVersion: string;
   evidence: {
     source: string;
@@ -74,9 +74,10 @@ export type VerdictView = {
 const fmtNum = (value: number | null | undefined, digits = 2) =>
   value == null || !Number.isFinite(value) ? '—' : value.toLocaleString('en', { maximumFractionDigits: digits });
 
-function outcomeTone(outcome?: string): 'neutral' | 'success' | 'danger' | 'warning' {
+function outcomeTone(outcome?: string): 'neutral' | 'info' | 'success' | 'danger' | 'warning' {
   if (outcome === 'PASS') return 'success';
   if (outcome === 'FAIL') return 'danger';
+  if (outcome === 'EVALUATING') return 'info';
   if (outcome === 'INSUFFICIENT_DATA') return 'warning';
   return 'neutral';
 }
@@ -107,6 +108,20 @@ export function SloVerdictCard({
   const [evalError, setEvalError] = useState('');
   const [exporting, setExporting] = useState<'html' | 'json' | 'csv'>();
   const [exportError, setExportError] = useState('');
+  type SnapshotReport = { id: string; runId: string; createdAt: string; executionStatus: string; sloVerdict: string; captureState: string };
+  const [reports, setReports] = useState<SnapshotReport[]>([]);
+  const [reportError, setReportError] = useState(false);
+  const [reportRevision, setReportRevision] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setReportError(false);
+    void api<SnapshotReport[]>(`/api/reports?runId=${encodeURIComponent(runId)}`, { signal: controller.signal })
+      .then(items => {
+        if (!controller.signal.aborted) setReports(items.filter(item => item.runId === runId));
+      })
+      .catch(() => { if (!controller.signal.aborted) setReportError(true); });
+    return () => controller.abort();
+  }, [runId, refreshKey, reportRevision]);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -126,6 +141,7 @@ export function SloVerdictCard({
       document.body.appendChild(link);
       link.click();
       link.remove();
+      if (mounted.current) setReportRevision(value => value + 1);
     } catch (reason) {
       if (mounted.current) {
         setExportError(reason instanceof Error ? reason.message : 'Could not export immutable report.');
@@ -215,9 +231,15 @@ export function SloVerdictCard({
               Open Grafana
             </a>
           )}
-          <Button variant="secondary" busy={exporting === 'html'} disabled={Boolean(exporting)} onClick={() => void exportReport('html')}>HTML</Button>
-          <Button variant="secondary" busy={exporting === 'json'} disabled={Boolean(exporting)} onClick={() => void exportReport('json')}>JSON</Button>
-          <Button variant="secondary" busy={exporting === 'csv'} disabled={Boolean(exporting)} onClick={() => void exportReport('csv')}>CSV</Button>
+          <Button variant="secondary" busy={exporting === 'html'} disabled={Boolean(exporting)} onClick={() => void exportReport('html')}>
+            {view.outcome === 'EVALUATING' ? 'Interim HTML' : 'HTML'}
+          </Button>
+          <Button variant="secondary" busy={exporting === 'json'} disabled={Boolean(exporting)} onClick={() => void exportReport('json')}>
+            {view.outcome === 'EVALUATING' ? 'Interim JSON' : 'JSON'}
+          </Button>
+          <Button variant="secondary" busy={exporting === 'csv'} disabled={Boolean(exporting)} onClick={() => void exportReport('csv')}>
+            {view.outcome === 'EVALUATING' ? 'Interim CSV' : 'CSV'}
+          </Button>
           <StatusBadge tone={outcomeTone(view.outcome)}>{humanize(view.outcome)}</StatusBadge>
         </div>
       </div>
@@ -226,7 +248,30 @@ export function SloVerdictCard({
         {evalError && <Notice title="SLO evaluation failed" tone="error">{evalError}</Notice>}
         {exportError && <Notice title="Report export failed" tone="error">{exportError}</Notice>}
 
-        {!evalData ? (
+        {reportError && <Button variant="secondary" onClick={() => setReportRevision(value => value + 1)}>Retry report history</Button>}
+        {reports.some(item => item.runId === runId) && (
+          <details open={reports.some(item => item.captureState === 'INTERIM')}>
+            <summary>Saved reports ({reports.length} · final reports listed first)</summary>
+            <ul>
+              {reports.filter(item => item.runId === runId).map(item => (
+                <li key={item.id}>
+                  <StatusBadge tone={item.captureState === 'FINAL' ? 'success' : 'warning'}>
+                    {humanize(item.captureState)}
+                  </StatusBadge>{' '}
+                  {formatUtcDateTime(item.createdAt)} · {humanize(item.executionStatus)} · {humanize(item.sloVerdict)} ·{' '}
+                  <a href={`/api/reports/${encodeURIComponent(item.id)}/export?format=html`}>HTML</a>{' / '}
+                  <a href={`/api/reports/${encodeURIComponent(item.id)}/export?format=json`}>JSON</a>{' / '}
+                  <a href={`/api/reports/${encodeURIComponent(item.id)}/export?format=csv`}>CSV</a>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+        {view.outcome === 'EVALUATING' ? (
+          <p role="status">The worker finished. Loadpilot is collecting the measurement window. Reports exported now are interim snapshots.</p>
+        ) : !evalData && view.executionStatus === 'CANCELLED' ? (
+          <p>Unavailable — run cancelled. No final SLO verdict is expected.</p>
+        ) : !evalData ? (
           <div className={runStyles.aiBar}>
             <div className={runStyles.cardNote}>
               {view.executionStatus === 'COMPLETED' && (measurementSeconds ?? 0) > 0 && (warmupSeconds ?? 0) > 0 ? (

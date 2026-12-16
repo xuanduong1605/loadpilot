@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** Internal trusted-observer boundary. Never exposed as a browser-supplied status update. */
 @Service
 public class RunObservations {
+    public enum InspectionGap { DENIED, NOT_VISIBLE, CHANGED, API_READ, UNVERIFIED }
     public record Observation(@NotNull UUID id, @NotNull UUID attemptId, @NotNull UUID submitOperationId,
                               @Positive long expectedRevision, @NotBlank @Size(max=63) String workerName,
                               @Pattern(regexp="[A-Za-z0-9._:-]{1,128}") String workerUid,
@@ -23,6 +24,9 @@ public class RunObservations {
         this.db=db;this.runs=runs;this.validator=validator;
     }
     @Transactional public RunIntents.Run record(UUID runId, Observation input) {
+        return record(runId, input, null);
+    }
+    @Transactional public RunIntents.Run record(UUID runId, Observation input, InspectionGap gap) {
         if (input==null || !validator.validate(input).isEmpty()) throw new ExperimentDrafts.Problem(400,"Provide a complete worker observation.");
         boolean terminalState=input.state()==RunLifecycle.WorkerState.SUCCEEDED || input.state()==RunLifecycle.WorkerState.FAILED || input.state()==RunLifecycle.WorkerState.TERMINATED;
         if ((input.state()!=RunLifecycle.WorkerState.UNREACHABLE && input.workerUid()==null) || (input.allWorkersTerminated() && !terminalState))
@@ -59,7 +63,23 @@ public class RunObservations {
         db.update("UPDATE experiment_attempt SET worker_uid=COALESCE(worker_uid,?),worker_state=? WHERE id=?",input.workerUid(),pendingAfterStart ? "RUNNING" : input.state().name(),run.attemptId());
         if(input.state()==RunLifecycle.WorkerState.RUNNING)
             db.update("UPDATE experiment_attempt SET startup_observed_at=COALESCE(startup_observed_at,clock_timestamp()) WHERE id=?",run.attemptId());
-        db.update("UPDATE experiment_run SET status=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",next.name(),runId);
+        String reason = null;
+        if (input.state() == RunLifecycle.WorkerState.UNREACHABLE) {
+            // Persist only allowlisted diagnostics, never upstream response bodies or URLs.
+            reason = switch (gap == null ? InspectionGap.UNVERIFIED : gap) {
+                case DENIED -> "Worker inspection permission denied. Check the worker read grant.";
+                case NOT_VISIBLE -> "The Job was not visible during inspection. Termination is unconfirmed.";
+                case CHANGED -> "The Job identity or resource version changed during inspection. A stable read is required.";
+                case API_READ -> "The Kubernetes API read failed or timed out. Worker status is unconfirmed.";
+                case UNVERIFIED -> "The Kubernetes inspection did not return verifiable Job and Pod evidence.";
+            };
+        } else if (pendingAfterStart) {
+            reason = "The Job reported Pending after startup. Waiting for a stable observation.";
+        }
+        db.update("""
+                UPDATE experiment_run SET status=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP,
+                    last_observation_reason=?,last_observed_at=clock_timestamp() WHERE id=?
+                """,next.name(),reason,runId);
         if(input.state()!=RunLifecycle.WorkerState.UNREACHABLE)
             db.update("UPDATE experiment_operation SET status='CONFIRMED',updated_at=CURRENT_TIMESTAMP WHERE id=?",submit.id());
         if(next==RunLifecycle.Status.CANCELLED || (next==RunLifecycle.Status.FAILED && run.status()==RunLifecycle.Status.STOPPING))

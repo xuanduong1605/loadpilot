@@ -26,6 +26,8 @@ type Summary = {
   httpDurationMs: DurationMs;
 };
 type Result = {
+  status?: string;
+  verdict?: string;
   runId: string;
   resultState: string;
   result: { evidence: { startedAt: string; finishedAt: string; summary: Summary | null } } | null;
@@ -309,7 +311,7 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
             </> : (
               <p className={runStyles.cardNote}>
                 Whole-run evidence is currently <strong>{result.resultState.toLowerCase().replaceAll('_', ' ')}</strong>.
-                {!completed && ' Complete or stop the run for final collection.'}
+                {result.status === 'CANCELLED' ? ' Run cancelled.' : result.status === 'FAILED' ? ' Run ended.' : !completed && ' Complete or stop the run for final collection.'}
               </p>
             )}
           </div>
@@ -360,7 +362,7 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
         onVerdict={handleVerdict}
       />
 
-      {canAnalyze && (
+      {canAnalyze && result.verdict !== 'EVALUATING' && (
         <section className={runStyles.card} aria-labelledby="ai-analysis-title">
           <div className={runStyles.aiBar}>
             <div className={runStyles.aiBarLead}>

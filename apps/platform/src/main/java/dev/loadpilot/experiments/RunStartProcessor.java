@@ -52,9 +52,17 @@ public class RunStartProcessor {
             boolean cancelled=runs.get(id).status()==RunLifecycle.Status.CANCELLED;
             String state=cancelled?"HALTED":noEffects?"FAILED":"RECOVERY_REQUIRED";
             String reason=cancelled?"STOP_REQUESTED":noEffects?"START_REJECTED":"RECONCILIATION_REQUIRED";
-            queue.finish(claim,state,reason);
-            if(!cancelled) log.warn("run_start_failed run_id={} stage={} state={} reason={} failure_type={}",
-                    id,stage,state,reason,stopped.getClass().getName());
+            String detail=null;
+            if(!cancelled && noEffects && "RUNTIME_ADMISSION".equals(stage)) {
+                if(stopped instanceof RuntimeAdmission.Rejection rejection && rejection.code()!=null) {
+                    detail = "EXPIRED".equals(rejection.code()) ? "RECEIPT_EXPIRED" : rejection.code();
+                } else {
+                    detail = "RUNTIME_ADMISSION_DENIED";
+                }
+            }
+            queue.finish(claim,state,reason,detail);
+            if(!cancelled) log.warn("run_start_failed run_id={} stage={} state={} reason={} detail={} failure_type={}",
+                    id,stage,state,reason,detail==null?"-":detail,stopped.getClass().getName());
             monitor.wake(id);
         }
         return true;

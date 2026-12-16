@@ -20,6 +20,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest(properties = {
+        // The maintenance lock is global. Keep these rollback-only fixtures in their own migrated schema.
+        "spring.flyway.default-schema=loadpilot_maintenance_test",
+        "spring.datasource.hikari.connection-init-sql=SET search_path TO loadpilot_maintenance_test",
         "platform.username=admin", "platform.password=integration-test-password-123",
         "spring.datasource.url=${TEST_DATABASE_URL:jdbc:postgresql://127.0.0.1:5432/loadpilot_test}",
         "spring.datasource.username=${TEST_DATABASE_USER:loadpilot_test}",
@@ -41,10 +44,6 @@ class MaintenanceAndRecoveryIntegrationTest {
 
     @Test
     void maintenanceLockAndExperimentStartAreMutuallyExclusiveAndStartupReconcilesLeases() throws Exception {
-        // Isolate from any non-transactional runs left in the shared test DB by earlier test classes (rolled back on test exit).
-        db.update("DELETE FROM experiment_worker_preparation");
-        db.update("UPDATE experiment_run SET status = 'COMPLETED' WHERE status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')");
-        db.update("UPDATE workload_mutation_session SET restoration_state = 'RESTORED' WHERE restoration_state NOT IN ('NOT_REQUIRED', 'RESTORED')");
         var snap = createSnapshot();
 
         // 1. Acquire maintenance lock when idle -> succeeds

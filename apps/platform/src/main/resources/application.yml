@@ -42,6 +42,7 @@ platform:
     destinations-json: ${EXECUTION_DESTINATIONS_JSON:}
     runtime-policy-json: ${EXECUTION_RUNTIME_POLICY_JSON:}
     runtime-evidence-directory: ${EXECUTION_RUNTIME_EVIDENCE_DIRECTORY:}
+    runtime-evidence-keys-file: ${EXECUTION_RUNTIME_EVIDENCE_KEYS_FILE:}
     runtime-evidence-keys-json: ${EXECUTION_RUNTIME_EVIDENCE_KEYS_JSON:}
     runtime-evidence-max-validity-seconds: ${EXECUTION_RUNTIME_EVIDENCE_MAX_VALIDITY_SECONDS:900}
     runtime-cni-namespace: ${EXECUTION_RUNTIME_CNI_NAMESPACE:}

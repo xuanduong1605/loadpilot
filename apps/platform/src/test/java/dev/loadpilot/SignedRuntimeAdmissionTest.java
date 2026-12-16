@@ -54,6 +54,29 @@ class SignedRuntimeAdmissionTest {
         for(String keys:List.of("{}","[]","{\"fixture\":\"private-value\"}","{\"fixture\":null}","{\"fixture\":\"a\",\"fixture\":\"b\"}"))
             assertThatThrownBy(()->new SignedRuntimeEvidence(directory.toString(),keys,json)).isInstanceOf(IllegalArgumentException.class).hasMessageNotContaining("private-value");
     }
+    @Test void rotatedPublicKeyFileReloadsAndFailsClosedWithoutRestart() throws Exception {
+        var path = directory.resolve("issuers.json");
+        Files.writeString(path, keys());
+        new ApplicationContextRunner().withUserConfiguration(RuntimeAdmissionConfiguration.class)
+                .withBean(ObjectMapper.class, () -> json)
+                .withBean(ExecutionClusterClients.class, () -> mock(ExecutionClusterClients.class))
+                .withPropertyValues("platform.execution.runtime-evidence-directory=" + directory.resolve("receipts"),
+                        "platform.execution.runtime-evidence-keys-file=" + path,
+                        "platform.execution.runtime-cni-namespace=fixture",
+                        "platform.execution.runtime-cni-daemonset=network")
+                .run(context -> {
+                    var admission = context.getBean(RuntimeAdmission.class);
+                    assertThat(admission.available()).isTrue();
+                    Files.writeString(path, "{}");
+                    assertThat(admission.available()).isFalse();
+                    assertThatThrownBy(() -> admission.verify(plan())).isInstanceOf(IllegalStateException.class);
+                    Files.writeString(path, keys());
+                    assertThat(admission.available()).isTrue();
+                    Files.delete(path);
+                    assertThat(admission.available()).isFalse();
+                });
+    }
+
     @Test void signatureAndNumericProbeEvidenceBindThePlanAndRejectExpiryOrTampering() throws Exception {
         var plan=plan();var report=report(plan,"a".repeat(64));save(plan,report,key);
         assertThat(evidence().load(plan,now).report()).isEqualTo(report);
@@ -205,6 +228,69 @@ class SignedRuntimeAdmissionTest {
         try(var server=new Server()){
             var b=bound(server,List.of("READ","STOP","PREPARE","METRICS","ACTIVATE","RECOVER"));
             assertThatThrownBy(()->b.clients().openRuntimeRead(b.scope(),b.binding(),b.plan(),"network-system","cni-agent","/api/v1/nodes?limit=33")).isInstanceOf(ExecutionClusterClients.Problem.class);assertThat(server.requests).isEmpty();
+        }
+    }
+    @Test void preflightDistinguishesExpiredFromValidityTooShortAndDetectsActiveProbeEgressPolicy() throws Exception {
+        try (var server = new Server()) {
+            var b = bound(server, List.of("RUNTIME"));
+            var body = (ObjectNode) json.readTree(b.plan().canonicalJson());
+            Instant budgetDeadline = now.plusSeconds(120);
+            body.put("deadlineAt", budgetDeadline.toString());
+            var plan = prepared(body);
+            String stateDigest = digest(plan, server.reads);
+            var state = new KubernetesRuntimeState(b.clients(), json, "network-system", "cni-agent");
+            var admission = new SignedRuntimeAdmission(evidence(), state, Clock.fixed(now, ZoneOffset.UTC));
+
+            // 1. Receipt expired (validUntil <= now) -> EXPIRED
+            var expired = new SignedRuntimeEvidence.Report(SignedRuntimeEvidence.VERSION, UUID.randomUUID(),
+                    SignedRuntimeEvidence.profile(plan, json), stateDigest, now.minusSeconds(60), now.minusSeconds(1), List.of(probe(plan)));
+            save(plan, expired, key);
+            var expiredPre = admission.preflight(plan);
+            assertThat(expiredPre.ready()).isFalse();
+            assertThat(expiredPre.failureKind()).isEqualTo("EXPIRED");
+            assertThat(expiredPre.validUntil()).isEqualTo(expired.validUntil());
+            assertThat(expiredPre.runBudgetDeadline()).isEqualTo(budgetDeadline);
+
+            // 2. Receipt still valid (> now) but expires before run budget deadline -> VALIDITY_TOO_SHORT
+            var shortValid = new SignedRuntimeEvidence.Report(SignedRuntimeEvidence.VERSION, UUID.randomUUID(),
+                    SignedRuntimeEvidence.profile(plan, json), stateDigest, now.minusSeconds(60), now.plusSeconds(60), List.of(probe(plan)));
+            save(plan, shortValid, key);
+            var shortPre = admission.preflight(plan);
+            assertThat(shortPre.ready()).isFalse();
+            assertThat(shortPre.failureKind()).isEqualTo("VALIDITY_TOO_SHORT");
+            assertThat(shortPre.validUntil()).isEqualTo(shortValid.validUntil());
+            assertThat(shortPre.runBudgetDeadline()).isEqualTo(budgetDeadline);
+            assertThat(shortPre.reason()).contains("still valid until").contains(budgetDeadline.toString());
+
+            // 3. Valid receipt + matching live cluster state -> READY
+            var valid = new SignedRuntimeEvidence.Report(SignedRuntimeEvidence.VERSION, UUID.randomUUID(),
+                    SignedRuntimeEvidence.profile(plan, json), stateDigest, now, now.plusSeconds(600), List.of(probe(plan)));
+            save(plan, valid, key);
+            var okPre = admission.preflight(plan);
+            assertThat(okPre.ready()).isTrue();
+            assertThat(okPre.failureKind()).isNull();
+            assertThat(okPre.runBudgetDeadline()).isEqualTo(budgetDeadline);
+
+            // 4. Concurrent probe adds an egress NetworkPolicy in worker namespace -> ACTIVE_EGRESS_POLICY
+            var paths = KubernetesRuntimeState.paths(json.readTree(plan.canonicalJson()), "network-system", "cni-agent");
+            ((ArrayNode) server.reads.get(paths.get(4)).path("items"))
+                    .add(json.readTree("{\"metadata\":{\"name\":\"lp-probe-egress\"},\"spec\":{\"egress\":[{}]}}"));
+            var probePre = admission.preflight(plan);
+            assertThat(probePre.ready()).isFalse();
+            assertThat(probePre.failureKind()).isEqualTo("ACTIVE_EGRESS_POLICY");
+            assertThatThrownBy(() -> admission.verify(plan))
+                    .isInstanceOfSatisfying(RuntimeAdmission.Rejection.class,
+                            r -> assertThat(r.code()).isEqualTo("ACTIVE_EGRESS_POLICY"));
+
+            // 5. Remove probe policy and change node bootID -> RUNTIME_STATE_CHANGED
+            ((ArrayNode) server.reads.get(paths.get(4)).path("items")).removeAll();
+            ((ObjectNode) server.reads.get(paths.get(0)).path("items").get(0).path("status").path("nodeInfo")).put("bootID", "boot-drifted");
+            var driftPre = admission.preflight(plan);
+            assertThat(driftPre.ready()).isFalse();
+            assertThat(driftPre.failureKind()).isEqualTo("RUNTIME_STATE_CHANGED");
+            assertThatThrownBy(() -> admission.verify(plan))
+                    .isInstanceOfSatisfying(RuntimeAdmission.Rejection.class,
+                            r -> assertThat(r.code()).isEqualTo("RUNTIME_STATE_CHANGED"));
         }
     }
 }

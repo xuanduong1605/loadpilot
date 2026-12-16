@@ -31,6 +31,7 @@ export function AssistantDockPanel() {
     startNewThread,
     openFullPage,
     close,
+    consumeSkipFocusRestore,
   } = useAssistantDock();
 
   const [capabilities, setCapabilities] = useState<Capabilities>();
@@ -109,12 +110,12 @@ export function AssistantDockPanel() {
         node.removeAttribute('inert');
         node.removeAttribute('aria-hidden');
       }
-      if (openerRef.current && document.contains(openerRef.current)) {
+      if (!consumeSkipFocusRestore() && openerRef.current && document.contains(openerRef.current)) {
         openerRef.current.focus({ preventScroll: true });
       }
       openerRef.current = null;
     };
-  }, [visible, isOverlay, close]);
+  }, [visible, isOverlay, close, consumeSkipFocusRestore]);
 
   useEffect(() => {
     if (!visible || capabilities) return;
@@ -210,7 +211,7 @@ export function AssistantDockPanel() {
 
   return (
     <>
-      <div className={styles.mobileScrim} aria-hidden="true" onClick={close} />
+      <div className={styles.mobileScrim} aria-hidden="true" onClick={() => close()} />
       <aside
         ref={dockRef}
         className={styles.dock}
@@ -338,7 +339,7 @@ export function AssistantDockPanel() {
               className={styles.iconBtn}
               aria-label="Close Assistant panel"
               title="Close (Ctrl+I)"
-              onClick={close}
+              onClick={() => close()}
             >
               <Icon name="close" width={15} height={15} />
             </button>

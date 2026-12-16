@@ -22,8 +22,15 @@ public class WorkerObservationService {
         var expected=plans.workerJob(run);
         var ticket=new RunDispatch.Ticket(run.id(),run.snapshotId(),run.revision(),run.attemptId(),run.shardId(),submit.id(),run.workerName(),run.maximumSeconds(),run.deadlineAt());
         RunObservations.Observation evidence;
+        RunObservations.InspectionGap gap = null;
         try { evidence=collector.collect(ticket,expected,run.workerUid()); }
         catch(KubernetesWorkerCollector.Problem unavailable) {
+            gap = switch (unavailable.status()) {
+                case 401, 403 -> RunObservations.InspectionGap.DENIED;
+                case 404 -> RunObservations.InspectionGap.NOT_VISIBLE;
+                case 409 -> RunObservations.InspectionGap.CHANGED;
+                default -> unavailable.transportFailure() ? RunObservations.InspectionGap.API_READ : RunObservations.InspectionGap.UNVERIFIED;
+            };
             // Permission, absence, changing identity or transport failure never proves termination or SLO failure.
             evidence=new RunObservations.Observation(UUID.randomUUID(),run.attemptId(),submit.id(),run.revision(),run.workerName(),run.workerUid(),RunLifecycle.WorkerState.UNREACHABLE,false);
             boolean pendingStop=run.operations().stream().anyMatch(op->op.kind().equals("STOP") && op.status().equals("PENDING"));
@@ -33,6 +40,6 @@ public class WorkerObservationService {
             }
         }
         if(evidence==null || evidence.expectedRevision()!=run.revision()) throw new ExperimentDrafts.Problem(409,"Collector evidence does not match the observation revision.");
-        return observations.record(runId,evidence); // Fresh transaction compares revision after the external call.
+        return observations.record(runId,evidence,gap); // Fresh transaction compares revision after the external call.
     }
 }

@@ -4,14 +4,14 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { StatusBadge } from '../../components/console-ui';
 import { Button, Notice, TextField } from '../../components/form-controls';
 import { Icon } from '../../components/icon';
-import { mutate } from '../../lib/api';
+import { ApiError, mutate } from '../../lib/api';
 import type { ConnectionView } from './connection-types';
 import type { Target } from './types';
 import detail from './system-detail.module.css';
 import styles from './targets.module.css';
 
-export function ExecutionCredentialForm({ target, connection, encryptionAvailable, onSaved, renewalOnly = false }: {
-  target: Pick<Target, 'id' | 'revision'>; renewalOnly?: boolean; connection: ConnectionView; encryptionAvailable: boolean; onSaved: (view: ConnectionView) => void;
+export function ExecutionCredentialForm({ target, connection, encryptionAvailable, onSaved, secureTransport, renewalOnly = false }: {
+  target: Pick<Target, 'id' | 'revision'>; renewalOnly?: boolean; secureTransport?: boolean; connection: ConnectionView; encryptionAvailable: boolean; onSaved: (view: ConnectionView) => void;
 }) {
   const [secure, setSecure] = useState<boolean>();
   const worker = connection.worker;
@@ -27,7 +27,7 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
   const [check, setCheck] = useState<{ state: string; message: string; tokenExpiresAt?: string | null; expiringSoon?: boolean }>();
   const [checking, setChecking] = useState(false);
 
-  useEffect(() => setSecure(window.isSecureContext), []);
+  useEffect(() => setSecure(window.isSecureContext && secureTransport !== false), [secureTransport]);
   useEffect(() => {
     if (editing) document.getElementById(renewalOnly ? 'worker-execution-token' : 'worker-api-url')?.focus();
     else if (saved) document.getElementById('edit-worker-token')?.focus();
@@ -63,7 +63,13 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
       setCheck(undefined);
       if (result.worker) setSaved({ revision: result.worker.revision, renewed: result.worker.revision === worker?.revision });
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Cannot save the execution credential.');
+      if (reason instanceof ApiError && reason.code === 'SECURE_TRANSPORT_REQUIRED') {
+        setToken('');
+        setAcknowledged(false);
+        setError('The proxy did not provide a secure connection. Open this review on the configured HTTPS site or use a direct loopback connection through the operator tunnel. Re-enter the token there.');
+      } else {
+        setError(reason instanceof Error ? reason.message : 'Cannot save the execution credential.');
+      }
     } finally {
       setBusy(false);
     }
@@ -129,7 +135,7 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
           )}
         </Notice>
       )}
-      {secure === false && <Notice title="Use a secure connection" tone="error">Open Loadpilot over HTTPS before entering the worker token.</Notice>}
+      {secure === false && <Notice title="Use a secure connection" tone="error">Open the configured HTTPS site or use the direct loopback API through the operator tunnel. An HTTP reverse proxy cannot accept worker tokens.</Notice>}
       {!encryptionAvailable && <Notice title="Credential storage unavailable" tone="error">Ask the platform operator to configure connection encryption.</Notice>}
 
       {editing ? (

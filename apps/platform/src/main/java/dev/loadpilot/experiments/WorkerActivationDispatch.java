@@ -55,6 +55,17 @@ public class WorkerActivationDispatch {
     }
     @Service
     public static class Receipts {
+        private static final String RELEASE = releaseCommit();
+
+        private static String releaseCommit() {
+            try (var stream = WorkerActivationDispatch.class.getResourceAsStream("/loadpilot-release")) {
+                if (stream == null) return null;
+                String value = new String(stream.readNBytes(42), java.nio.charset.StandardCharsets.US_ASCII).strip();
+                return value.matches("[0-9a-f]{40}") ? value : null;
+            } catch (java.io.IOException unavailable) {
+                return null;
+            }
+        }
         private final JdbcTemplate db;private final RunIntents runs;private final ExecutionPlans plans;private final WorkerPreparationDispatch.Receipts preparation;private final ObjectMapper json;
         public Receipts(JdbcTemplate db,RunIntents runs,ExecutionPlans plans,WorkerPreparationDispatch.Receipts preparation,ObjectMapper json) {this.db=db;this.runs=runs;this.plans=plans;this.preparation=preparation;this.json=json;}
         private Receipt read(ResultSet row,int index) throws SQLException {
@@ -98,7 +109,7 @@ public class WorkerActivationDispatch {
             db.update("INSERT INTO experiment_operation(id,attempt_id,kind,status) VALUES (?,?,'ACTIVATE','PENDING')",operation,current.run().attemptId());
             db.update("INSERT INTO experiment_worker_activation(operation_id,plan_id,run_id,plan_sha256,job_uid,resource_version,patch_json,patch_sha256,run_revision,outcome) VALUES (?,?,?,?,?,?,?,?,?,'REQUESTED')",
                     operation,saved.id(),runId,saved.sha256(),command.jobUid(),command.resourceVersion(),command.patchJson(),command.patchHash(),current.run().revision()+1);
-            db.update("UPDATE experiment_attempt SET worker_uid=?,worker_state='PENDING' WHERE id=?",command.jobUid(),current.run().attemptId());
+            db.update("UPDATE experiment_attempt SET worker_uid=?,worker_state='PENDING',activation_release=? WHERE id=?",command.jobUid(),RELEASE,current.run().attemptId());
             db.update("UPDATE experiment_operation SET status='CONFIRMED',updated_at=CURRENT_TIMESTAMP WHERE id=?",saved.submitOperationId());
             db.update("UPDATE experiment_run SET revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",runId);
             audit("WORKER_ACTIVATION_INTENT",operation);

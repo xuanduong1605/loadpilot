@@ -194,6 +194,14 @@ class ConnectionIntegrationTest {
         mvc.perform(get(url).with(anonymous())).andExpect(status().isUnauthorized());
         assertThat(database.queryForObject("SELECT count(*) FROM system_connection WHERE target_id=?",Integer.class,target.id())).isZero();
     }
+    @Test void credentialTransportPreflightMatchesTheWriteGuard() throws Exception {
+        String config = "/api/integrations/config";
+        mvc.perform(get(config)).andExpect(jsonPath("$.secureTransport").value(true));
+        mvc.perform(get(config).header("X-Forwarded-Proto", "http"))
+                .andExpect(jsonPath("$.secureTransport").value(false));
+        mvc.perform(get(config).secure(true).header("X-Forwarded-Proto", "https"))
+                .andExpect(jsonPath("$.secureTransport").value(true));
+    }
     @Test void oversizedRequestsAreBoundedBeforeCredentialDeserialization() throws Exception {
         var target=create(); String url="/api/integrations/targets/"+target.id()+"/connection";
         mvc.perform(put(url).with(csrf()).contentType("application/json").content("x".repeat(32769)))

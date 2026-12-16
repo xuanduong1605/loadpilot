@@ -51,6 +51,33 @@ class RunMetricsTest {
         when(inspector.resources(run.targetId())).thenReturn(inspection(List.of(pod("api",now,"50","100")),2));
         assertThat(metrics.read(run.id()).resources().state()).isEqualTo("SCOPE_CHANGED");assertThat(metrics.read(run.id()).resources().pods()).isEmpty();
     }
+    @Test void resourceCheckRetainsOnlySourceStateAndSampleTime() throws Exception {
+        var run = setup(RunLifecycle.Status.RUNNING);
+        var diagnostic = new ResourceDiagnostics(inspector, snapshots);
+        var now = Instant.now();
+        when(inspector.resources(run.targetId())).thenReturn(
+                inspection(List.of(pod("one", now, "5", "100")), 1),
+                inspection(List.of(pod("one", now.minusSeconds(121), "5", "100")), 1),
+                inspection(List.of(), 1),
+                inspection(List.of(pod("one", now, "-5", "100")), 1))
+                .thenThrow(new ConnectionProblem(403, "FORBIDDEN", "private response"));
+        var fresh = diagnostic.preflight(snapshot.id());
+        assertThat(fresh.state()).isEqualTo(ResourceDiagnostics.State.FRESH);
+        assertThat(fresh.source()).isEqualTo("Kubernetes PodMetrics");
+        assertThat(fresh.namespace()).isEqualTo(snapshot.inputs().target().namespace());
+        assertThat(fresh.deployment()).isEqualTo(snapshot.inputs().target().deployment());
+        assertThat(fresh.container()).isEqualTo(snapshot.inputs().target().container());
+        var stale = diagnostic.preflight(snapshot.id());
+        assertThat(stale.state()).isEqualTo(ResourceDiagnostics.State.STALE);
+        assertThat(stale.sampleAt()).isEqualTo(now.minusSeconds(121));
+        assertThat(stale.description()).contains(snapshot.inputs().target().namespace()).contains("Kubernetes PodMetrics");
+        assertThat(diagnostic.preflight(snapshot.id()).state()).isEqualTo(ResourceDiagnostics.State.MISSING);
+        assertThat(diagnostic.preflight(snapshot.id()).state()).isEqualTo(ResourceDiagnostics.State.INVALID);
+        var forbidden = diagnostic.preflight(snapshot.id());
+        assertThat(forbidden.state()).isEqualTo(ResourceDiagnostics.State.FORBIDDEN);
+        assertThat(forbidden.description()).contains("FORBIDDEN").doesNotContain("private");
+    }
+
     @Test void waitingAndEndedRunsDoNotPollAndBusyMetricsDoNotAlterRunState() throws Exception {
         var waiting=setup(RunLifecycle.Status.QUEUED);assertThat(metrics.read(waiting.id()).resources().state()).isEqualTo("WAITING");verifyNoInteractions(inspector);
         var ended=setup(RunLifecycle.Status.CANCELLED);assertThat(metrics.read(ended.id()).resources().state()).isEqualTo("RUN_ENDED");assertThat(metrics.read(ended.id()).pollAfterSeconds()).isZero();verifyNoInteractions(inspector);

@@ -46,7 +46,10 @@ export function ScenarioEditor() {
   const [acknowledged, setAcknowledged] = useState(false);
   const [drawer, setDrawer] = useState<'none' | 'info'>('none');
   const [trayDismissed, setTrayDismissed] = useState(false);
+  const [appliedNotice, setAppliedNotice] = useState('');
   const dock = useAssistantDock();
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
 
   const sourceRef = useRef(source);
   sourceRef.current = source;
@@ -63,6 +66,7 @@ export function ScenarioEditor() {
     setSource(value.source);
     setDirty(false);
     setTrayDismissed(false);
+    setAppliedNotice('');
   }
 
   useEffect(() => {
@@ -155,6 +159,20 @@ export function ScenarioEditor() {
     setSource(next);
     edit();
   }, [edit]);
+  const applyDraftSource = useCallback((next: string) => {
+    setSource(next);
+    edit();
+    setAppliedNotice(current
+      ? 'AI script applied to editor. Save this new version, then run Check & approve.'
+      : 'AI script applied to editor. Name and save the script, then run Check & approve.');
+    dock.close({ restoreFocus: false });
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const target = nameInputRef.current ?? saveButtonRef.current;
+        target?.focus();
+      });
+    });
+  }, [current, dock, edit]);
 
   const scriptBridge = useMemo(() => ({
     kind: 'script' as const,
@@ -162,8 +180,8 @@ export function ScenarioEditor() {
     readSource: () => sourceRef.current,
     version: `${current?.scenarioId ?? 'new'}:${current?.version ?? 0}`,
     disabled: busy,
-    apply: editSource,
-  }), [current?.scenarioId, current?.version, busy, editSource]);
+    apply: applyDraftSource,
+  }), [current?.scenarioId, current?.version, busy, applyDraftSource]);
   useAssistantPageBridge(scriptBridge);
 
   const isSavedClean = Boolean(current && !dirty);
@@ -212,6 +230,7 @@ export function ScenarioEditor() {
             <div className={styles.nameFieldWrap}>
               <label className={styles.srOnly} htmlFor="scenario-name">Script name</label>
               <input
+                ref={nameInputRef}
                 id="scenario-name"
                 className={styles.nameInput}
                 type="text"
@@ -228,6 +247,7 @@ export function ScenarioEditor() {
 
         <div className={styles.ideActions}>
           <Button
+            ref={saveButtonRef}
             className={styles.compactButton}
             type="submit"
             variant={dirty || !current ? 'primary' : 'secondary'}
@@ -280,6 +300,12 @@ export function ScenarioEditor() {
           )}
         </div>
       </div>
+
+      {appliedNotice && (
+        <Notice title="Draft applied" tone="info">
+          {appliedNotice}
+        </Notice>
+      )}
 
       {!current && !source.trim() && (
         <div className={styles.templateStrip} role="region" aria-label="Starter templates">

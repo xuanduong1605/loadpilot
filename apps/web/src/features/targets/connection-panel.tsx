@@ -149,7 +149,7 @@ export function ConnectionPanel(props: PanelProps) {
       </div>
     </section>
       {connection && policy && !error && <ExecutionCredentialForm target={target} connection={connection}
-        encryptionAvailable={policy.encryptionAvailable} onSaved={setConnection} />}
+        secureTransport={policy.secureTransport} encryptionAvailable={policy.encryptionAvailable} onSaved={setConnection} />}
     </>;
   }
   if (connection?.revision === 0) return <Notice title="Connect this service">Add a Kubernetes connection in <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Settings</Link> to see workload metrics and diagnostics.</Notice>;

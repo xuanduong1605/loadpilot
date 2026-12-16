@@ -41,3 +41,41 @@ AI has an advisory role in scenario authoring and analysis. Deterministic rules 
 | Frontend | Next.js, React, TypeScript |
 | Backend | Java, Spring Boot, Spring Security |
 | Persistence | PostgreSQL, Flyway |
+
+## Repeatable testing
+
+Use a disposable PostgreSQL database owned by its test user. The integration suite creates a separate
+`loadpilot_maintenance_test` schema for the global maintenance lock fixture. Other tests leave durable
+recovery records. Never point this suite at an operational database.
+
+On Windows, install Java 21, Maven, Node 24 and k6, then install the validator dependencies with
+`npm.cmd --prefix apps/platform/validator ci --ignore-scripts`. Set `TEST_DATABASE_URL` to the disposable
+JDBC URL, `TEST_DATABASE_USER` to its owner (for example `loadpilot_test`) and `TEST_DATABASE_PASSWORD`
+in the process environment. From the repository root run `./scripts/test-platform.ps1 -Repeat`.
+Add `-Offline` if Maven dependencies are cached. The launcher sets absolute native executable paths
+and uses `apps/platform/target/native-tmp` on the project drive. Both passes use the same database.
+
+Run `node --test testing/*.test.mjs` and `npm --prefix apps/web run build` before the offline monitor
+check. With Playwright Core and Chromium available, run `node testing/browser/run-monitor.cjs`.
+Set `PLAYWRIGHT_CORE_PATH` or `CHROME_PATH` for non-default installations. The fixture serves the static
+export in memory and intercepts API requests.
+
+## Worker readiness
+
+Use HTTPS for credential renewal. A forwarded HTTP request is rejected even when a proxy connects
+to the backend over loopback. An operator using a local tunnel can connect to the direct loopback
+API without forwarding headers. Keep the runner namespace, worker origin and CA pinned when renewing.
+
+The optional `EXECUTION_RUNTIME_EVIDENCE_KEYS_FILE` setting names an absolute, non-symlink file of
+trusted Ed25519 **public** keys in the same JSON format as `EXECUTION_RUNTIME_EVIDENCE_KEYS_JSON`.
+Configure only one key source. Provision the file outside `EXECUTION_RUNTIME_EVIDENCE_DIRECTORY` in
+an administrator-controlled directory that the service and receipt publisher cannot write. Initial
+configuration requires a restart. Replace the file atomically to rotate public keys without restarting
+sessions. The verifier rereads it for each check and refuses admission on missing or invalid keys.
+Keep private signing material on the signing host. Receipt publication, signature verification,
+current cluster checks and destination approval remain required.
+
+The PodMetrics check on the review page describes current availability. A point sample cannot supply
+the maximum over a measurement window. HTTP-only worker results with required resource conditions
+remain Insufficient data. A completed run with automatic collection in progress shows Evaluating.
+Use a final report for the recorded verdict. Historical interim reports stay unchanged.

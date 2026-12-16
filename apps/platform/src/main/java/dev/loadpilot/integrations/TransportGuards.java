@@ -10,13 +10,17 @@ final class TransportGuards {
 
     private TransportGuards() {}
 
-    static void requireSecureTransport(HttpServletRequest request) {
+    static boolean secureTransport(HttpServletRequest request) {
         boolean loopbackHost = LOOPBACK_HOSTS.contains(request.getServerName());
         boolean loopbackPeer = LOOPBACK_PEERS.contains(request.getRemoteAddr());
         // Tomcat can mark any request from a configured proxy address, including a direct local client.
         boolean forwarded = request.getHeader("Forwarded") != null || request.getHeader("X-Forwarded-For") != null
                 || request.getHeader("X-Forwarded-Proto") != null || request.getHeader("X-Forwarded-Host") != null;
-        if (!request.isSecure() && (!loopbackHost || !loopbackPeer || forwarded)) {
+        return request.isSecure() || (loopbackHost && loopbackPeer && !forwarded);
+    }
+
+    static void requireSecureTransport(HttpServletRequest request) {
+        if (!secureTransport(request)) {
             throw new ConnectionProblem(400, "SECURE_TRANSPORT_REQUIRED",
                     "Use HTTPS or the direct loopback API before submitting connection credentials.");
         }

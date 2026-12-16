@@ -69,7 +69,7 @@ public class MeasurementService {
         var saved = find(runId);
         String grafanaUrl = buildGrafanaUrl(run, saved);
         if (saved == null) {
-            return new VerdictView(runId, run.status().name(), "UNEVALUATED",
+            return new VerdictView(runId, run.status().name(), run.verdict(),
                     SloVerdict.ALGORITHM_VERSION, null, null, null, null, grafanaUrl);
         }
         return new VerdictView(runId, run.status().name(), saved.outcome().name(),
@@ -153,6 +153,9 @@ public class MeasurementService {
         var existing = find(runId);
         if (existing != null) return existing;
         var run = runs.get(runId);
+        if ("EVALUATING".equals(run.verdict())) {
+            throw new ExperimentDrafts.Problem(409, "Wait for automatic measurement collection before evaluating a saved summary.");
+        }
         if (!run.status().terminal()) {
             throw new ExperimentDrafts.Problem(409, "Run must be terminal before evaluating saved results.");
         }

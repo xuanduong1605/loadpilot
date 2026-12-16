@@ -93,8 +93,11 @@ class AssistantGuide {
 
     private static Answer faq(String question) {
         if (matches(question, " example", "fictional", "hypothetical") && matches(question, "k6", "script", "scenario"))
-            return answer("Use the script editor to draft and check a k6 scenario before saving and approving it.", true,
+            return answer("Use the script editor to draft and check a k6 scenario before saving and approving it. Loadpilot scripts require `export default function ()` with approved read-only GET/HEAD checks, while load rate, stages, warm-up, and SLOs are platform-controlled experiment settings.", true,
                     link(Destination.SCRIPT_EDITOR, "Open script editor"));
+        if (matches(question, "optimiz", "faster", "improve throughput", "reduce latency", "tune k6", "multi-endpoint") && matches(question, "k6", "script", "scenario", "load"))
+            return answer("In Loadpilot, keep k6 scripts to `export default function ()` with approved read-only GET/HEAD requests, and configure load rate, stages, warm-up, and SLO thresholds in Experiment Setup rather than `export const options`. Treat optimization ideas as hypotheses until verified by matched measured runs.", true,
+                    link(Destination.SCRIPT_EDITOR, "Open script editor"), link(Destination.SETUP, "Open experiment setup"));
         if (matches(question, "approv", "validation", "validate", "hash"))
             return answer("Save a script version, run the checks, then approve that exact version and hash. After you edit the script, save and review the new version before selecting it in an experiment.", false, link(Destination.SCRIPTS, "Open scripts"));
         if (matches(question, "unevaluated", "whole-run summary", "partial window", "partial evidence", "insufficient data"))
@@ -167,6 +170,10 @@ class AssistantGuide {
         try { runInputs = runInputs(id); } catch (RuntimeException unavailable) { runInputs = null; }
         var evidence = new Link(Destination.RUN_EVIDENCE, id, null, "Open run evidence");
         String state = "Run status: %s. SLO verdict: %s.".formatted(label(view.status()), label(view.verdict()));
+        if ("EVALUATING".equals(view.verdict()) && savedVerdict == null) {
+            return new Answer("The worker completed. Loadpilot is still collecting the measurement window. Check the saved verdict after evaluation.",
+                    List.of(evidence), state, false);
+        }
         var facts = new StringBuilder(state);
         if (runInputs != null && runInputs.settings() != null) {
             String pct = runInputs.sloPolicy() != null && runInputs.sloPolicy().latencyPercentile() != null
@@ -194,6 +201,15 @@ class AssistantGuide {
             facts.append("outcome=").append(savedVerdict.outcome()).append(".");
             if (ev.captureNote() != null && !ev.captureNote().isBlank()) {
                 facts.append(" Capture note: ").append(ev.captureNote());
+            }
+            if (ev.resourceSource() != null && !ev.resourceSource().isBlank() && !ev.resourceAvailable()) {
+                facts.append(" Target resource diagnostic: ").append(ev.resourceSource());
+                if (runInputs != null && runInputs.target() != null) {
+                    facts.append(" (scope: ")
+                            .append(runInputs.target().namespace()).append("/")
+                            .append(runInputs.target().deployment()).append(" container=")
+                            .append(runInputs.target().container()).append(").");
+                }
             }
         } else if (runInputs != null && runInputs.measurementSeconds() > 0) {
             facts.append(" Post-warm-up measurement window was configured, but no persisted measurement-window verdict row exists yet (check completed-pod log capture and verdict persistence).");

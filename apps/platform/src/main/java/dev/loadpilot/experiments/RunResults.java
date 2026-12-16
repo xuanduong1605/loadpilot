@@ -20,9 +20,7 @@ public class RunResults {
     public RunResults(JdbcTemplate db,RunIntents runs,ExecutionPlans plans,ObjectMapper json,RunPartialResults partial) {this.db=db;this.runs=runs;this.plans=plans;this.json=json.copy().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);this.partial=partial;}
     @Transactional(readOnly=true) public View read(UUID runId) {
         var run=runs.get(runId);var saved=saved(runId);
-        String verdict=db.queryForList("SELECT outcome FROM experiment_measurement_verdict WHERE run_id=?",String.class,runId)
-                .stream().findFirst().orElse("UNEVALUATED");
-        return new View(runId,run.status().name(),verdict,saved==null?run.status().terminal()?"NOT_COLLECTED":"WAITING":saved.evidence().availability(),saved,partial.latest(run));
+        return new View(runId,run.status().name(),run.verdict(),saved==null?run.status().terminal()?"NOT_COLLECTED":"WAITING":saved.evidence().availability(),saved,partial.latest(run));
     }
     @Transactional public Saved record(UUID runId,long revision,String jobUid,K6TerminalSummary.Collected collected) {
         if(db.queryForList("SELECT id FROM experiment_run WHERE id=? FOR UPDATE",UUID.class,runId).isEmpty()) throw new ExperimentDrafts.Problem(404,"Experiment run not found.");

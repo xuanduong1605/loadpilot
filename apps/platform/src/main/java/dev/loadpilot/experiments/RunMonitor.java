@@ -69,11 +69,7 @@ public class RunMonitor {
                 }
             } else {
                 outcome="UNREACHABLE".equals(run.workerState())?UNAVAILABLE:WAITING;
-                if (run.status() == RunLifecycle.Status.RECOVERY_REQUIRED) {
-                    queue.recordObservationNote(run.id(), "Transient worker observation or reconciliation gap; background monitor is retrying automatically without starting a second run.");
-                } else if (outcome == WAITING) {
-                    queue.recordObservationNote(run.id(), null);
-                }
+                // RunObservations records the reason atomically with the revision.
             }
         } catch(RuntimeException unavailable) {
             // Keep only a fixed outcome. Secrets/URLs/SDK response bodies must not enter status or logs.

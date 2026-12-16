@@ -395,6 +395,34 @@ class E2eFixesIntegrationTest {
     }
 
     @Test
+    void slowCollectionKeepsReportsInterimUntilCollectionEnds() throws Exception {
+        var snapshot = createFinalizedSnapshot("Slow collection", 2, SloPolicy.Percentile.P99, 5);
+        var run = runs.reserve(startReq(snapshot, snapshots.get(snapshot).sha256(), UUID.randomUUID(), false), "admin");
+        var id = run.id();
+        var claim = monitorStore.claim(id);
+        db.update("UPDATE experiment_attempt SET worker_uid='fixture-worker',worker_state='SUCCEEDED' WHERE run_id=?", id);
+        db.update("UPDATE experiment_run SET status='COMPLETED' WHERE id=?", id);
+        String url = "/api/experiments/runs/" + id;
+        mvc.perform(get(url)).andExpect(jsonPath("$.verdict").value("EVALUATING"));
+        mvc.perform(get(url + "/verdict")).andExpect(jsonPath("$.outcome").value("EVALUATING"));
+        mvc.perform(get(url + "/result")).andExpect(jsonPath("$.verdict").value("EVALUATING"));
+        mvc.perform(post("/api/assistant/conversations/" + UUID.randomUUID() + "/analysis").with(csrf())
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(new AssistantApi.AnalysisRequest(UUID.randomUUID(), 0, id, null))))
+                .andExpect(status().isConflict());
+        mvc.perform(post(url + "/verdict/evaluate").with(csrf())).andExpect(status().isConflict());
+        mvc.perform(post("/api/reports/runs/" + id).with(csrf())).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.document.sloVerdict").value("EVALUATING"));
+        assertThat(monitorStore.finish(claim, RunMonitorStore.Outcome.CLEANED_NO_RESULT)).isTrue();
+        mvc.perform(get(url + "/verdict")).andExpect(jsonPath("$.outcome").value("UNEVALUATED"));
+        mvc.perform(post("/api/reports/runs/" + id).with(csrf())).andExpect(status().isCreated());
+        mvc.perform(get("/api/reports?runId=" + id)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].captureState").value("FINAL"))
+                .andExpect(jsonPath("$[1].captureState").value("INTERIM"))
+                .andExpect(jsonPath("$[1].sloVerdict").value("EVALUATING"));
+    }
+
+    @Test
     void terminalRunMetricsReturnRunEndedWithPersistedSloVerdictAndRecoveryStatus() throws Exception {
         UUID snapshotId = createFinalizedSnapshot("Catalog p99 verdict run", 2, SloPolicy.Percentile.P99, 5);
         String sha256 = snapshots.get(snapshotId).sha256();

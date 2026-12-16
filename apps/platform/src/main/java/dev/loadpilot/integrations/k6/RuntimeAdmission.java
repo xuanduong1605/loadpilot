@@ -5,10 +5,22 @@ import java.util.UUID;
 
 /** Runtime verifier boundary. A policy declaration or API create acknowledgement is not admission evidence. */
 public interface RuntimeAdmission {
+    /** Fail-closed admission failure carrying a fixed allowlisted diagnostic code (never upstream bodies or secrets). */
+    final class Rejection extends IllegalStateException {
+        private final String code;
+        public Rejection(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+        public String code() { return code; }
+    }
     record Grant(UUID verificationId,String planSha256,Instant validUntil,String evidenceSha256) {}
-    record Preflight(boolean ready,String reason,String profileSha256,Instant validUntil,Integer verifiedNodes,String failureKind) {
+    record Preflight(boolean ready,String reason,String profileSha256,Instant validUntil,Integer verifiedNodes,String failureKind,Instant runBudgetDeadline) {
         public Preflight(boolean ready,String reason,String profileSha256,Instant validUntil,Integer verifiedNodes) {
-            this(ready,reason,profileSha256,validUntil,verifiedNodes,ready?null:"POLICY_MISMATCH");
+            this(ready,reason,profileSha256,validUntil,verifiedNodes,ready?null:"POLICY_MISMATCH",null);
+        }
+        public Preflight(boolean ready,String reason,String profileSha256,Instant validUntil,Integer verifiedNodes,String failureKind) {
+            this(ready,reason,profileSha256,validUntil,verifiedNodes,failureKind,null);
         }
     }
     boolean available();

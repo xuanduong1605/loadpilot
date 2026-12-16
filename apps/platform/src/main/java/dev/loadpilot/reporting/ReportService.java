@@ -39,7 +39,10 @@ public class ReportService {
             String schemaVersion,
             String sha256,
             String createdBy,
-            OffsetDateTime createdAt
+            OffsetDateTime createdAt,
+            String executionStatus,
+            String sloVerdict,
+            String captureState
     ) {}
 
     private final JdbcTemplate db;
@@ -85,7 +88,9 @@ public class ReportService {
         var wk = wkIds.isEmpty() ? null : workloads.getSession(wkIds.getFirst());
 
         List<String> limitations = new ArrayList<>();
-        if (verdict == null) {
+        if (verdict == null && "EVALUATING".equals(run.verdict())) {
+            limitations.add("Interim snapshot. Measurement collection is still in progress. Export a new snapshot after evaluation.");
+        } else if (verdict == null) {
             limitations.add("SLO verdict is UNEVALUATED; execution completion does not imply SLO pass.");
         } else if (!verdict.evaluation().validity().valid()) {
             limitations.add("Mandatory evidence validity gate was not satisfied; verdict is INSUFFICIENT_DATA.");
@@ -151,7 +156,7 @@ public class ReportService {
                 inputs.settings().warmupSeconds(),
                 inputs.measurementSeconds(),
                 run.status().name(),
-                verdict == null ? "UNEVALUATED" : verdict.outcome().name(),
+                verdict == null ? run.verdict() : verdict.outcome().name(),
                 wk == null ? "NOT_REQUIRED" : wk.restorationState().name(),
                 totalReqs,
                 failedReqs,
@@ -204,12 +209,31 @@ public class ReportService {
     @Transactional(readOnly = true)
     public List<ReportSummary> list(UUID runId, int limit) {
         int capped = Math.max(1, Math.min(limit, 100));
+        // Classify from the immutable document, never from the current run.
+        String query = """
+                SELECT id, run_id, snapshot_id, schema_version, sha256, created_by, created_at,
+                       report_json::jsonb->>'executionStatus' AS execution_status,
+                       report_json::jsonb->>'sloVerdict' AS slo_verdict,
+                       CASE WHEN report_json::jsonb->>'executionStatus' IN ('COMPLETED','FAILED','CANCELLED')
+                                 AND report_json::jsonb->>'sloVerdict' <> 'EVALUATING'
+                            THEN 'FINAL' ELSE 'INTERIM' END AS capture_state
+                FROM report_snapshot
+                """;
         if (runId != null) {
-            return db.query("SELECT id, run_id, snapshot_id, schema_version, sha256, created_by, created_at FROM report_snapshot WHERE run_id = ? ORDER BY created_at DESC LIMIT ?",
+            return db.query(query + """
+                     WHERE run_id = ?
+                     ORDER BY CASE
+                                WHEN report_json::jsonb->>'executionStatus' IN ('COMPLETED','FAILED','CANCELLED')
+                                     AND report_json::jsonb->>'sloVerdict' IN ('PASS','FAIL','INSUFFICIENT_DATA') THEN 0
+                                WHEN report_json::jsonb->>'executionStatus' IN ('COMPLETED','FAILED','CANCELLED')
+                                     AND report_json::jsonb->>'sloVerdict' <> 'EVALUATING' THEN 1
+                                ELSE 2
+                              END, created_at DESC, id
+                     LIMIT ?
+                    """,
                     (row, i) -> mapSummary(row), runId, capped);
         }
-        return db.query("SELECT id, run_id, snapshot_id, schema_version, sha256, created_by, created_at FROM report_snapshot ORDER BY created_at DESC LIMIT ?",
-                (row, i) -> mapSummary(row), capped);
+        return db.query(query + " ORDER BY created_at DESC, id LIMIT ?", (row, i) -> mapSummary(row), capped);
     }
 
     @Transactional(readOnly = true)
@@ -304,7 +328,8 @@ public class ReportService {
                 row.getString("schema_version"),
                 row.getString("sha256"),
                 row.getString("created_by"),
-                row.getObject("created_at", OffsetDateTime.class)
+                row.getObject("created_at", OffsetDateTime.class),
+                row.getString("execution_status"), row.getString("slo_verdict"), row.getString("capture_state")
         );
     }
 

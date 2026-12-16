@@ -112,6 +112,7 @@ class AssistantRunAnalysis {
     }
 
     Report analyze(String operator, RunResults.View view, Inputs inputs, SavedVerdict savedVerdict) {
+        requireCollected(view);
         List<Observation> observations = observations(view, savedVerdict);
         SloContext sloContext = buildSloContext(inputs, savedVerdict);
         if (observations.isEmpty()) return report(Status.INSUFFICIENT_DATA, view, observations, List.of(), null, sloContext);
@@ -125,6 +126,8 @@ class AssistantRunAnalysis {
     Report compare(String operator, RunResults.View baseline, RunResults.View candidate, Inputs first, Inputs second,
                    SavedVerdict baselineVerdict,
                    SavedVerdict candidateVerdict) {
+        requireCollected(baseline);
+        requireCollected(candidate);
         if (!comparable(first, second)) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                 "Choose runs with the same registered system revision, script content, requested load, and measurement and execution settings.");
         var comparison = new Comparison(candidate.runId(), candidate.status(), candidate.verdict(), first.measurementRate(), buildSloContext(second, candidateVerdict));
@@ -145,6 +148,11 @@ class AssistantRunAnalysis {
             return report(Status.INSUFFICIENT_DATA, baseline, observations, List.of(), comparison, sloContext);
         }
         return askProvider(operator, baseline, observations, comparison, sloContext);
+    }
+
+    private static void requireCollected(RunResults.View view) {
+        if ("EVALUATING".equals(view.verdict()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Measurement collection is in progress. Retry after evaluation.");
     }
 
     static boolean comparable(Inputs first, Inputs second) {

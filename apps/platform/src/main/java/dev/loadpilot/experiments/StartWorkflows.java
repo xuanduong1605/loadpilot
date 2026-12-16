@@ -12,8 +12,16 @@ import org.springframework.transaction.annotation.Transactional;
 /** Durable start scheduling and admission receipt, separate from worker execution and SLO state. */
 @Service
 public class StartWorkflows {
+    private static final Set<String> ALLOWED_DETAILS = Set.of(
+            "ACTIVE_EGRESS_POLICY", "RUNTIME_STATE_CHANGED", "RUNTIME_UNAVAILABLE",
+            "RECEIPT_EXPIRED", "VALIDITY_TOO_SHORT", "SIGNATURE_INVALID",
+            "POLICY_MISMATCH", "MISSING", "RUNTIME_ADMISSION_DENIED");
     public record Claim(UUID runId,UUID token) {}
-    public record View(UUID runId,String state,String reason,UUID planId,RuntimeAdmission.Grant admission,OffsetDateTime updatedAt) {}
+    public record View(UUID runId,String state,String reason,UUID planId,RuntimeAdmission.Grant admission,OffsetDateTime updatedAt,String detail) {
+        public View(UUID runId,String state,String reason,UUID planId,RuntimeAdmission.Grant admission,OffsetDateTime updatedAt) {
+            this(runId,state,reason,planId,admission,updatedAt,null);
+        }
+    }
     private final JdbcTemplate db;private final RunIntents runs;private final ExecutionPlans plans;private final ObjectMapper json;
     public StartWorkflows(JdbcTemplate db,RunIntents runs,ExecutionPlans plans,ObjectMapper json){this.db=db;this.runs=runs;this.plans=plans;this.json=json.copy().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);}
     @Transactional public RunIntents.Run reserve(RunIntents.Start input,String actor){var run=runs.reserve(input,actor);enqueue(run.id(),actor);return run;}
@@ -41,8 +49,8 @@ public class StartWorkflows {
             RuntimeAdmission.Grant grant=null;String text=row.getString("admission_json");
             if(text!=null)try{if(!K6PlanEnvelope.hash(text).equals(row.getString("admission_sha256")))throw new IllegalArgumentException();grant=json.readValue(text,RuntimeAdmission.Grant.class);var saved=plans.get(id);if(!saved.id().equals(row.getObject("plan_id",UUID.class)) || !saved.sha256().equals(grant.planSha256()))throw new IllegalArgumentException();}
             catch(Exception invalid){throw new ExperimentDrafts.Problem(503,"Stored start admission cannot be verified.");}
-            return new View(id,row.getString("state"),row.getString("reason"),row.getObject("plan_id",UUID.class),grant,row.getObject("updated_at",OffsetDateTime.class));
-        },id);return rows.isEmpty()?new View(id,"NOT_SCHEDULED","WAITING",null,null,null):rows.getFirst();
+            return new View(id,row.getString("state"),row.getString("reason"),row.getObject("plan_id",UUID.class),grant,row.getObject("updated_at",OffsetDateTime.class),row.getString("admission_detail"));
+        },id);return rows.isEmpty()?new View(id,"NOT_SCHEDULED","WAITING",null,null,null,null):rows.getFirst();
     }
     @Transactional public void authorize(Claim claim,ExecutionPlans.Saved plan,RuntimeAdmission.Grant grant){
         requireOwner(claim);var run=runs.get(claim.runId());
@@ -53,8 +61,12 @@ public class StartWorkflows {
         db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES (?,'RUN_ADMISSION_RECORDED','EXPERIMENT',?,'SUCCESS')",actor(run.id()),run.id());
     }
     @Transactional public void finish(Claim claim,String state,String reason){
+        finish(claim,state,reason,null);
+    }
+    @Transactional public void finish(Claim claim,String state,String reason,String detail){
         if(!Set.of("OBSERVING","HALTED","FAILED","RECOVERY_REQUIRED").contains(state) || !Set.of("OBSERVING","STOP_REQUESTED","START_REJECTED","RECONCILIATION_REQUIRED").contains(reason))throw new IllegalArgumentException();
-        db.update("UPDATE experiment_start_workflow SET state=?,reason=?,lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE run_id=? AND lease_token=?",state,reason,claim.runId(),claim.token());
+        String safeDetail = detail != null && ALLOWED_DETAILS.contains(detail) ? detail : null;
+        db.update("UPDATE experiment_start_workflow SET state=?,reason=?,admission_detail=?,lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE run_id=? AND lease_token=?",state,reason,safeDetail,claim.runId(),claim.token());
     }
     /** Run lock and commit-before-effect receipts prove whether any external creation was possible. */
     @Transactional public boolean rejectWithoutEffects(UUID id){

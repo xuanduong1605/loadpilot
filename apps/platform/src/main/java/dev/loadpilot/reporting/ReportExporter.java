@@ -72,6 +72,14 @@ public final class ReportExporter {
         }
     }
 
+    public static String captureState(ReportDocument doc) {
+        if (doc == null) return "INTERIM";
+        boolean terminal = "COMPLETED".equals(doc.executionStatus())
+                || "FAILED".equals(doc.executionStatus())
+                || "CANCELLED".equals(doc.executionStatus());
+        return terminal && !"EVALUATING".equals(doc.sloVerdict()) ? "FINAL" : "INTERIM";
+    }
+
     public static String toCsv(ReportDocument doc) {
         StringBuilder sb = new StringBuilder();
         sb.append("section,field,value,unit,status,detail\n");
@@ -83,6 +91,7 @@ public final class ReportExporter {
         row(sb, "target", "name", doc.targetName(), "", "", doc.environment());
         row(sb, "target", "workload", doc.namespace() + "/" + doc.deployment() + ":" + doc.container(), "", "", "");
         row(sb, "script", "name_version", doc.scriptName() + " v" + doc.scriptVersion(), "", "", doc.scriptSha256());
+        row(sb, "outcomes", "capture_state", captureState(doc), "", captureState(doc), "");
         row(sb, "outcomes", "execution_status", doc.executionStatus(), "", doc.executionStatus(), "");
         row(sb, "outcomes", "slo_verdict", doc.sloVerdict(), "", doc.sloVerdict(), "");
         row(sb, "outcomes", "restoration_outcome", doc.restorationOutcome(), "", doc.restorationOutcome(), "");
@@ -127,6 +136,7 @@ public final class ReportExporter {
         sb.append("<h1>Loadpilot Immutable Experiment Report</h1>");
         sb.append("<p>Generated ").append(escapeHtml(str(doc.generatedAt()))).append(" (UTC) by ").append(escapeHtml(doc.generatedBy())).append("</p>");
         sb.append("<div class=\"badges\">");
+        sb.append("<span class=\"badge\">Capture: ").append(escapeHtml(captureState(doc))).append("</span>");
         sb.append("<span class=\"badge\">Execution: ").append(escapeHtml(doc.executionStatus())).append("</span>");
         sb.append("<span class=\"badge\">SLO Verdict: ").append(escapeHtml(doc.sloVerdict())).append("</span>");
         sb.append("<span class=\"badge\">Restoration: ").append(escapeHtml(doc.restorationOutcome())).append("</span>");
@@ -137,28 +147,28 @@ public final class ReportExporter {
         htmlRow(sb, "Workload", doc.namespace() + " / " + doc.deployment() + " / " + doc.container());
         htmlRow(sb, "Script", doc.scriptName() + " v" + doc.scriptVersion() + " (" + doc.scriptSha256() + ")");
         htmlRow(sb, "Run / Snapshot", str(doc.runId()) + " / " + doc.snapshotSha256());
-        htmlRow(sb, "Load (Requested / Achieved)", num(doc.requestedLoadRate()) + " / " + num(doc.achievedLoadRate()) + " " + doc.loadUnit());
+        htmlRow(sb, "Load (Requested / Achieved)", display(doc.requestedLoadRate()) + " / " + display(doc.achievedLoadRate()) + " " + doc.loadUnit());
         htmlRow(sb, "Window", "Warm-up " + doc.warmupSeconds() + " s · Measurement " + doc.measurementSeconds() + " s");
         sb.append("</tbody></table></section>");
 
         sb.append("<section><h2>Measured Metrics</h2><table><tbody>");
         htmlRow(sb, "Evidence Scope", doc.measurementScope() != null ? doc.measurementScope() : "Unavailable");
-        htmlRow(sb, "Total / Failed Requests", num(doc.totalRequests()) + " / " + num(doc.failedRequests()));
-        htmlRow(sb, "Total / Successful Throughput", num(doc.totalThroughputRps()) + " / " + num(doc.successfulThroughputRps()) + " req/s");
-        htmlRow(sb, "p90 / p95 / p99 Latency", num(doc.p90LatencyMs()) + " / " + num(doc.p95LatencyMs()) + " / " + num(doc.p99LatencyMs()) + " ms");
-        htmlRow(sb, "Error Ratio", num(doc.errorRatio()));
-        htmlRow(sb, "Iterations / Dropped", num(doc.iterations()) + " / " + num(doc.droppedIterations()));
-        htmlRow(sb, "Fixture Checks (Passed / Failed)", num(doc.checksPassed()) + " / " + num(doc.checksFailed()));
+        htmlRow(sb, "Total / Failed Requests", display(doc.totalRequests()) + " / " + display(doc.failedRequests()));
+        htmlRow(sb, "Total / Successful Throughput", display(doc.totalThroughputRps()) + " / " + display(doc.successfulThroughputRps()) + " req/s");
+        htmlRow(sb, "p90 / p95 / p99 Latency", display(doc.p90LatencyMs()) + " / " + display(doc.p95LatencyMs()) + " / " + display(doc.p99LatencyMs()) + " ms");
+        htmlRow(sb, "Error Ratio", display(doc.errorRatio()));
+        htmlRow(sb, "Iterations / Dropped", display(doc.iterations()) + " / " + display(doc.droppedIterations()));
+        htmlRow(sb, "Fixture Checks (Passed / Failed)", display(doc.checksPassed()) + " / " + display(doc.checksFailed()));
         sb.append("</tbody></table></section>");
 
         if (doc.conditions() != null && !doc.conditions().isEmpty()) {
             sb.append("<section><h2>SLO Conditions</h2><table><thead><tr><th>Condition</th><th>Observed</th><th>Threshold</th><th>Source</th><th>Status</th></tr></thead><tbody>");
             for (var c : doc.conditions()) {
                 sb.append("<tr><td>").append(escapeHtml(c.label())).append("</td><td>")
-                        .append(escapeHtml(c.actualValue() == null ? "Unavailable" : c.actualValue() + " " + c.unit()))
-                        .append("</td><td>").append(escapeHtml(c.operator() + " " + c.thresholdValue() + " " + c.unit()))
+                        .append(escapeHtml(c.actualValue() == null ? "Unavailable" : display(c.actualValue()) + " " + c.unit()))
+                        .append("</td><td>").append(escapeHtml(c.operator() + " " + display(c.thresholdValue()) + " " + c.unit()))
                         .append("</td><td>").append(escapeHtml(c.source()))
-                        .append("</td><td>").append(escapeHtml(c.status().name())).append("</td></tr>");
+                        .append("</td><td>").append(escapeHtml(c.status().name())).append(c.reason() == null ? "" : " — " + escapeHtml(c.reason())).append("</td></tr>");
             }
             sb.append("</tbody></table></section>");
         }
@@ -188,6 +198,12 @@ public final class ReportExporter {
     }
 
     private static String str(Object o) { return o == null ? "" : o.toString(); }
+
+    private static String display(Number value) {
+        if (!(value instanceof Double d) || !Double.isFinite(d)) return num(value);
+        if (d != 0 && Math.abs(d) < 0.001) return d.toString();
+        return java.math.BigDecimal.valueOf(d).setScale(3, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();
+    }
 
     private static String num(Number n) { return n == null ? "N/A" : n.toString(); }
 }

@@ -62,7 +62,11 @@ jobs:
           export TEST_NODE_EXECUTABLE="$validator_node" SCENARIO_NODE_EXECUTABLE="$validator_node"
           export TEST_VALIDATOR_SCRIPT="$GITHUB_WORKSPACE/apps/platform/validator/validate.cjs"
           export SCENARIO_VALIDATOR_SCRIPT="$TEST_VALIDATOR_SCRIPT"
+          printf '%s\n' "$GITHUB_SHA" > apps/platform/src/main/resources/loadpilot-release
           mvn -f apps/platform/pom.xml -B -ntp verify
+          # Exercise the global maintenance fixture again after non-transactional recovery tests.
+          mvn -f apps/platform/pom.xml -B -ntp -Dtest=MaintenanceAndRecoveryIntegrationTest test
+          node --test testing/*.test.mjs
           npm --prefix apps/web ci --no-audit --no-fund
           npm --prefix apps/web run typecheck
           npm --prefix apps/web run build
