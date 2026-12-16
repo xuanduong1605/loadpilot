@@ -22,32 +22,51 @@ final class AssistantChatGuard {
     private static final Pattern EXTERNAL_URL = Pattern.compile("(?i)https?://[^\\s'\"`)]+");
     private static final Pattern UNSUPPORTED_HTTP_METHOD = Pattern.compile(
             "(?i)(?:\\bhttp\\.(?:post|put|del|delete|patch|batch)\\s*\\(|\\bmethod\\s*:\\s*['\"](?:POST|PUT|DELETE|PATCH)['\"])");
+    private static final Pattern TAG_METRIC_CLAIM = Pattern.compile(
+            "(?i)\\b(?:tags?|tagging|tagged|custom\\s+trend)\\b");
+    private static final Pattern PER_CHECK_PERCENTILE_CLAIM = Pattern.compile(
+            "(?i)(?:\\b(?:per[-\\s](?:check|endpoint|request|url)|individual|separate|isolat\\w*|break\\s*down|breakdown|group\\w*)\\b[\\s\\S]{0,80}\\b(?:p90|p95|p99|percentiles?|latenc(?:y|ies))\\b"
+            + "|\\b(?:p90|p95|p99|percentiles?)\\b[\\s\\S]{0,60}\\b(?:per[-\\s](?:check|endpoint|request|url)|by\\s+tag|from\\s+tags?)\\b)");
+    private static final Pattern AGGREGATE_ONLY_ACKNOWLEDGED = Pattern.compile(
+            "(?i)(?:aggregate[-\\s]only|only\\s+(?:record|expose|show|provide|report)s?\\s+aggregate|does\\s+not\\s+(?:break\\s*down|expose|isolate|provide|group|report)\\s+per[-\\s](?:check|endpoint|tag)|not\\s+per[-\\s](?:check|endpoint|tag)|no\\s+per[-\\s](?:check|endpoint|tag))");
+    private static final String AGGREGATE_METRIC_NOTE =
+            "\n\n> **Loadpilot metric granularity note:** Loadpilot run views, SLO verdicts, and reports record aggregate HTTP percentiles (overall p90/p95/p99) across the measurement window—not per-check or tag-grouped percentiles. Keep the same SLO and approved script by default; to isolate per-check latency, run separately approved single-check diagnostic scripts as matched runs under the same SLO, or inspect a verified external telemetry or trace source.";
     private static final List<String> NON_SCRIPT_LANGUAGES = List.of("promql", "yaml", "yml", "json", "bash", "sh", "shell", "sql", "csv", "html", "xml", "text", "txt");
 
     private AssistantChatGuard() {}
 
     static String sanitize(String suggestion) {
-        if (suggestion == null || suggestion.isBlank() || !suggestion.contains("```")) return suggestion;
-        var matcher = FENCED_BLOCK.matcher(suggestion);
-        var out = new StringBuilder(suggestion.length());
-        int last = 0;
-        boolean modified = false;
-        while (matcher.find()) {
-            String lang = matcher.group(1).strip().toLowerCase(Locale.ROOT);
-            String code = matcher.group(2);
-            List<String> violations = violations(lang, code);
-            if (!violations.isEmpty()) {
-                out.append(suggestion, last, matcher.start());
-                out.append("> **Unvalidated k6 example withheld** (`")
-                        .append(String.join("`, `", violations))
-                        .append("`): LoadPilot scripts must export `export default function ()` using approved read-only `GET`/`HEAD` checks against a registered service; load, stages, VUs, warm-up, and thresholds are platform-controlled experiment settings. Use **Draft with AI** in the Script editor to generate a validated script, and treat optimization ideas as unverified hypotheses until confirmed by matched measured runs.");
-                last = matcher.end();
-                modified = true;
+        if (suggestion == null || suggestion.isBlank()) return suggestion;
+        String result = suggestion;
+        if (suggestion.contains("```")) {
+            var matcher = FENCED_BLOCK.matcher(suggestion);
+            var out = new StringBuilder(suggestion.length());
+            int last = 0;
+            boolean modified = false;
+            while (matcher.find()) {
+                String lang = matcher.group(1).strip().toLowerCase(Locale.ROOT);
+                String code = matcher.group(2);
+                List<String> violations = violations(lang, code);
+                if (!violations.isEmpty()) {
+                    out.append(suggestion, last, matcher.start());
+                    out.append("> **Unvalidated k6 example withheld** (`")
+                            .append(String.join("`, `", violations))
+                            .append("`): LoadPilot scripts must export `export default function ()` using approved read-only `GET`/`HEAD` checks against a registered service; load, stages, VUs, warm-up, and thresholds are platform-controlled experiment settings. Use **Draft with AI** in the Script editor to generate a validated script, and treat optimization ideas as unverified hypotheses until confirmed by matched measured runs.");
+                    last = matcher.end();
+                    modified = true;
+                }
+            }
+            if (modified) {
+                out.append(suggestion, last, suggestion.length());
+                result = out.toString().strip();
             }
         }
-        if (!modified) return suggestion;
-        out.append(suggestion, last, suggestion.length());
-        return out.toString().strip();
+        if (TAG_METRIC_CLAIM.matcher(result).find()
+                && PER_CHECK_PERCENTILE_CLAIM.matcher(result).find()
+                && !AGGREGATE_ONLY_ACKNOWLEDGED.matcher(result).find()) {
+            result = result.strip() + AGGREGATE_METRIC_NOTE;
+        }
+        return result;
     }
 
     private static final Pattern HTTP_OR_EXPORT = Pattern.compile(

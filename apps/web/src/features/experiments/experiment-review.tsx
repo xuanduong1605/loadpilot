@@ -116,6 +116,7 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
   }, [checkError, snapshot.inputs.target]);
   const [acknowledged, setAcknowledged] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [startPhase, setStartPhase] = useState<'checking' | 'queuing' | null>(null);
   const [error, setError] = useState('');
   const [scopeBusy, setScopeBusy] = useState(false);
   const [scopeFeedback, setScopeFeedback] = useState('');
@@ -202,8 +203,20 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
   async function start() {
     if ((needsResources && !resourceCheck) || !acknowledged || readiness?.gate !== 'READY' || (!repeatMode && readiness.existingRunId) || pending.current) return;
     pending.current = true;
-    setStarting(true); setError('');
+    let phase: 'checking' | 'queuing' = 'checking';
+    setStarting(true); setStartPhase(phase); setError('');
     try {
+      const params = new URLSearchParams({ snapshotId: snapshot.id });
+      if (repeatMode) params.set('repeat', 'true');
+      const fresh = await api<StartReadiness>(`/api/experiments/runs/start-readiness?${params}`);
+      if (!mounted.current) return;
+      setReadiness(fresh);
+      if (fresh.gate !== 'READY' || (!repeatMode && fresh.existingRunId)) {
+        setAcknowledged(false);
+        return;
+      }
+      phase = 'queuing';
+      setStartPhase(phase);
       requestKey.current ??= repeatMode ? requestId() : startRequestKey(snapshot);
       const run = await mutate<StartResponse>('/api/experiments/runs', 'POST', {
         snapshotId: snapshot.id,
@@ -216,13 +229,19 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
       if (!run.id || run.snapshotId !== snapshot.id || run.requestKey !== requestKey.current) {
         throw new Error('The platform could not confirm which run was queued. Retry this start request.');
       }
-      setReadiness({ ...readiness, existingRunId: run.id });
+      setReadiness({ ...fresh, existingRunId: run.id });
       router.push(`/experiments/monitor/?run=${encodeURIComponent(run.id)}`);
     } catch (reason) {
       if (!mounted.current) return;
+      if (reason instanceof ApiError && [400, 409].includes(reason.status) && phase === 'checking') {
+        setCheckError(reason);
+        setReadiness(undefined);
+        setAcknowledged(false);
+        return;
+      }
       setError(reason instanceof Error ? reason.message : 'The platform could not confirm the start. Retry this start request.');
       if (reason instanceof ApiError && (reason.status === 409 || reason.code === 'EXECUTION_UNAVAILABLE')) recheck();
-    } finally { pending.current = false; setStarting(false); }
+    } finally { pending.current = false; setStarting(false); setStartPhase(null); }
   }
 
   const needsReview = checkError instanceof ApiError && [400, 409].includes(checkError.status);
@@ -477,7 +496,7 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
             </label>
             <div className={summary.actions}>
               <Button busy={starting} disabled={!acknowledged || (needsResources && !resourceCheck)} onClick={() => void start()}>
-                {starting ? 'Queuing start…' : error ? 'Retry start' : repeatMode ? 'Start repeat run' : 'Start experiment'}
+                {starting ? (startPhase === 'checking' ? 'Checking readiness…' : 'Queuing start…') : error ? 'Retry start' : repeatMode ? 'Start repeat run' : 'Start experiment'}
               </Button>
             </div>
           </>

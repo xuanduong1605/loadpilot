@@ -25,12 +25,19 @@ import org.springframework.web.server.ResponseStatusException;
 public class AssistantApi {
     public enum Task { ASK, SCRIPT, STATUS, START, RESULT, EDIT, REPORT }
     public enum Destination { SYSTEMS, SCRIPTS, SCRIPT_EDITOR, RUNS, RUN_MONITOR, RUN_EVIDENCE, INPUTS, INPUT_REVIEW, SETUP }
+    public enum ResponseSource { BUILT_IN_ONLY, GEMINI, FALLBACK_AFTER_PROVIDER_ISSUE }
 
     public record Link(Destination destination, UUID recordId, Integer version, String label) {}
     public record Reply(String text, List<Link> links, String suggestion, boolean providerUnavailable,
                         @JsonInclude(JsonInclude.Include.NON_NULL) AssistantRunAnalysis.Report analysis,
                         @JsonInclude(JsonInclude.Include.NON_NULL) Issue providerIssue,
-                        @JsonInclude(JsonInclude.Include.NON_NULL) Boolean reportFollowUp) {}
+                        @JsonInclude(JsonInclude.Include.NON_NULL) Boolean reportFollowUp,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) ResponseSource responseSource) {
+        public Reply(String text, List<Link> links, String suggestion, boolean providerUnavailable,
+                     AssistantRunAnalysis.Report analysis, Issue providerIssue, Boolean reportFollowUp) {
+            this(text, links, suggestion, providerUnavailable, analysis, providerIssue, reportFollowUp, null);
+        }
+    }
     public record Message(@NotNull UUID requestId, @NotNull @Min(0) @Max(50) Integer expectedTurns,
                           @NotBlank @Size(max = 2000) String text, @NotNull Task task, UUID recordId) {}
     public record AnalysisRequest(@NotNull UUID requestId, @NotNull @Min(0) @Max(50) Integer expectedTurns,
@@ -180,8 +187,12 @@ public class AssistantApi {
         var report = request.task() == Task.REPORT ? runAnalysis.followUp(history.report(id, operator, request.recordId())) : null;
         var answer = guide.answer(request.task(), request.recordId(), request.text(), operator);
         var suggestion = suggestions.suggest(operator, request, answer, state.recent(), report);
+        var responseSource = suggestion.issue() != null ? ResponseSource.FALLBACK_AFTER_PROVIDER_ISSUE
+                : suggestion.text() != null ? ResponseSource.GEMINI
+                : ResponseSource.BUILT_IN_ONLY;
+        suggestions.recordReply(report == null ? "chat" : "report_followup", responseSource, suggestion.issue());
         var reply = new Reply(answer.text(), answer.links(), suggestion.text(), suggestion.issue() != null, null,
-                suggestion.issue(), report == null ? null : true);
+                suggestion.issue(), report == null ? null : true, responseSource);
         return replay(history.append(id, operator, request, reply), false);
     }
 
@@ -226,8 +237,12 @@ public class AssistantApi {
                     text += " Whole-run figures include warm-up and cannot establish SLO breaches.";
             }
         }
+        var responseSource = report.status() == AssistantRunAnalysis.Status.READY ? ResponseSource.GEMINI
+                : report.status() == AssistantRunAnalysis.Status.PROVIDER_UNAVAILABLE ? ResponseSource.FALLBACK_AFTER_PROVIDER_ISSUE
+                : ResponseSource.BUILT_IN_ONLY;
+        suggestions.recordReply(comparing ? "comparison" : "analysis", responseSource, report.providerIssue());
         var reply = new Reply(text, links, null,
-                report.status() == AssistantRunAnalysis.Status.PROVIDER_UNAVAILABLE, report, report.providerIssue(), null);
+                report.status() == AssistantRunAnalysis.Status.PROVIDER_UNAVAILABLE, report, report.providerIssue(), null, responseSource);
         return analysisReplay(history.append(id, operator, request, reply), comparisonId);
     }
 

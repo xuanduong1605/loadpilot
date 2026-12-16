@@ -18,12 +18,17 @@ import org.slf4j.MDC;
 final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(GeminiAssistantProvider.class);
     private static final int MAX_RESPONSE_BYTES = 64 * 1024;
+    static final int DEFAULT_TIMEOUT_SECONDS = 30;
+    static final int MIN_TIMEOUT_SECONDS = 5;
+    static final int MAX_TIMEOUT_SECONDS = 55;
+    static final int CHAT_MAX_OUTPUT_TOKENS = 3072;
+    static final int STRUCTURED_MAX_OUTPUT_TOKENS = 4096;
     private static final MediaType JSON = MediaType.get("application/json");
     private static final String INSTRUCTIONS = """
             You are Loadpilot's advisory assistant for test engineers. Help with k6 scenarios, bounded test setup,
             and interpreting test evidence. Infer what the engineer wants from the question and recent exchanges.
             Answer the question directly when you can, including a short example when asked.
-            Respect Loadpilot's script and execution rules in all replies, including optimization chat:
+            Respect Loadpilot's script, metric-granularity, and execution rules in all replies, including optimization chat:
             - Loadpilot scripts must export `export default function ()` and use only approved read-only `GET` or `HEAD`
               checks against a registered service (drafted and validated in the Script editor).
             - Never propose `export const options`, named k6 `scenarios`/`exec` functions, `setup`, `teardown`,
@@ -32,6 +37,14 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
             - Never invent external or private hostnames (`example.com`, `api.example.com`, `.internal`, etc.). When
               asked for a fictional or hypothetical k6 check example without a real endpoint, use a local stub response
               object (for example `const res = { status: 200, body: '{"ok":true}' };`).
+            - Loadpilot run views, SLO verdicts, and reports record aggregate HTTP percentiles (overall p90/p95/p99),
+              request counts, error ratio, and throughput across the measurement window—not per-check, per-endpoint,
+              or tag-grouped percentiles. Never claim that adding k6 request `tags` or custom metrics lets Loadpilot
+              isolate per-check percentiles in run or report views.
+            - For optimization or latency diagnosis, keep the same SLO policy and approved script by default. If
+              per-check diagnosis is requested and saved evidence is aggregate-only, propose separately approved
+              single-check diagnostic scripts run as matched runs under the same SLO and settings, or inspecting a
+              verified external telemetry or trace source (such as server-side metrics or OpenTelemetry traces).
             - Label optimization suggestions explicitly as unverified hypotheses, distinct from verified performance
               gains (which require matched measured runs under the same SLO policy).
             - When target CPU/memory telemetry is missing or unavailable, do not treat a raw cumulative counter
@@ -95,7 +108,10 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
             target namespace/pod/container labels, and windowed CPU rate rather than a raw cumulative counter alone,
             and keep capacity recommendations strictly evidence-bound. When the supplied metrics only show a threshold
             breach without deeper system telemetry, keep findings minimal or return an empty findings array rather
-            than speculating.
+            than speculating. Saved HTTP observations are aggregate percentiles across all requests in the window
+            (not per-check or tag-grouped percentiles); never advise k6 request tags to isolate per-check percentiles
+            in Loadpilot run or report views—propose separately approved matched diagnostic runs or verified external
+            traces/metrics instead.
             Keep each hypothesis and suggestedCheck concise (under 280 characters).
             """;
     private static final String SCRIPT_INSTRUCTIONS = """
@@ -112,33 +128,40 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
     private final ObjectMapper json;
     private final String key;
     private final HttpUrl endpoint;
-    private final OkHttpClient http = new OkHttpClient.Builder()
-            .connectTimeout(Duration.ofSeconds(3))
-            .callTimeout(Duration.ofSeconds(7))
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .retryOnConnectionFailure(false)
-            // Reject HTTP errors before OkHttp can replay a POST on Retry-After: 0.
-            .addNetworkInterceptor(chain -> {
-                var response = chain.proceed(chain.request());
-                if (response.isSuccessful()) return response;
-                int status = response.code();
-                response.close();
-                LOG.warn("gemini_http_error status={}", status);
-                throw new ProviderFailure(switch (status) {
-                    case 400 -> Issue.REQUEST_REJECTED;
-                    case 429 -> Issue.BUSY;
-                    default -> Issue.UNAVAILABLE;
-                });
-            })
-            .build();
+    private final OkHttpClient http;
 
     GeminiAssistantProvider(ObjectMapper json, String key, String model, HttpUrl api) {
+        this(json, key, model, api, Duration.ofSeconds(DEFAULT_TIMEOUT_SECONDS));
+    }
+
+    GeminiAssistantProvider(ObjectMapper json, String key, String model, HttpUrl api, Duration callTimeout) {
         if (!model.matches("gemini-[a-z0-9][a-z0-9.-]{0,63}"))
             throw new IllegalArgumentException("GEMINI_MODEL must be a Gemini model ID.");
+        Duration effectiveTimeout = callTimeout == null || callTimeout.isZero() || callTimeout.isNegative()
+                ? Duration.ofSeconds(DEFAULT_TIMEOUT_SECONDS) : callTimeout;
         this.json = json;
         this.key = key;
         this.endpoint = api.newBuilder().addPathSegments("v1beta/models").addPathSegment(model + ":generateContent").build();
+        this.http = new OkHttpClient.Builder()
+                .connectTimeout(Duration.ofSeconds(5))
+                .callTimeout(effectiveTimeout)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .retryOnConnectionFailure(false)
+                // Reject HTTP errors before OkHttp can replay a POST on Retry-After: 0.
+                .addNetworkInterceptor(chain -> {
+                    var response = chain.proceed(chain.request());
+                    if (response.isSuccessful()) return response;
+                    int status = response.code();
+                    response.close();
+                    LOG.warn("gemini_http_error status={}", status);
+                    throw new ProviderFailure(switch (status) {
+                        case 400 -> Issue.REQUEST_REJECTED;
+                        case 429 -> Issue.BUSY;
+                        default -> Issue.UNAVAILABLE;
+                    });
+                })
+                .build();
     }
 
     @Override
@@ -154,7 +177,7 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
             history.addObject().put("question", exchange.question()).put("reply", exchange.answer());
         if (request.reportContext() != null) prompt.set("reportContext", request.reportContext());
 
-        return generate("chat", payload(INSTRUCTIONS, json.writeValueAsString(prompt), 768));
+        return generate("chat", payload(INSTRUCTIONS, json.writeValueAsString(prompt), CHAT_MAX_OUTPUT_TOKENS));
     }
 
     @Override
@@ -173,7 +196,7 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
     }
 
     private String structured(String operation, String instructions, JsonNode prompt, JsonNode schema) throws IOException {
-        var payload = payload(instructions, json.writeValueAsString(prompt), 2048);
+        var payload = payload(instructions, json.writeValueAsString(prompt), STRUCTURED_MAX_OUTPUT_TOKENS);
         ((ObjectNode) payload.path("generationConfig")).put("responseMimeType", "application/json")
                 .set("responseJsonSchema", schema);
         return generate(operation, payload);
@@ -239,12 +262,13 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
         var parts = candidate.path("content").path("parts");
         if (!"STOP".equals(finishReason)) {
             var usage = body.path("usageMetadata");
-            LOG.warn("gemini_invalid_response request_id={} operation={} reason=unexpected_finish_reason finish_reason={} prompt_tokens={} candidate_tokens={} thought_tokens={}",
-                    requestId(), operation, sanitizeToken(finishReason),
+            boolean tokenLimit = "MAX_TOKENS".equals(finishReason);
+            LOG.warn("gemini_invalid_response request_id={} operation={} reason={} finish_reason={} prompt_tokens={} candidate_tokens={} thought_tokens={}",
+                    requestId(), operation, tokenLimit ? "max_tokens" : "unexpected_finish_reason", sanitizeToken(finishReason),
                     usage.path("promptTokenCount").asInt(-1),
                     usage.path("candidatesTokenCount").asInt(-1),
                     usage.path("thoughtsTokenCount").asInt(-1));
-            throw invalidReply();
+            throw tokenLimit ? new ProviderFailure(Issue.TOKEN_LIMIT) : invalidReply();
         }
         if (!parts.isArray()) {
             LOG.warn("gemini_invalid_response request_id={} operation={} reason=parts_not_array", requestId(), operation);

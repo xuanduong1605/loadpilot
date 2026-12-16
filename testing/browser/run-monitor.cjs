@@ -29,6 +29,9 @@ async function main() {
     let status = 'RECOVERY_REQUIRED';
     let reviewMode = 'DRIFT';
     let startDetail = null;
+    let staleReadyChecks = 0;
+    let startPostCount = 0;
+    const chatId = '00000008-0000-4000-8000-000000000008';
     await page.route('**/*', route => {
       const request = route.request();
       const url = new URL(request.url());
@@ -50,6 +53,24 @@ async function main() {
       const identity = { runId, attemptId: 'attempt', shardId: 'shard', jobUid: 'job' };
       if (p === '/api/access/session') return send({ username: 'fixture', idleTimeoutSeconds: 3600 });
       if (p === '/api/assistant/capabilities') return send({ providerAvailable: true, providerName: 'Google Gemini', storedInPlatform: true, analysisFields: [] });
+      if (p === '/api/assistant/conversations') return send({ items: [{ id: chatId, title: 'Assistant outcomes', turnCount: 4, updatedAt: now }], hasMore: false });
+      if (p === '/api/assistant/conversations/' + chatId) return send({
+        summary: { id: chatId, title: 'Assistant outcomes', turnCount: 4, updatedAt: now },
+        turns: [
+          { number: 1, requestId: '00000008-0000-4000-8000-000000000011', text: 'How do I approve a script?', task: 'ASK', recordId: null, createdAt: now,
+            reply: { text: 'Save and approve the exact hash.', links: [], suggestion: null, providerUnavailable: false, responseSource: 'BUILT_IN_ONLY' } },
+          { number: 2, requestId: '00000008-0000-4000-8000-000000000012', text: 'Isolate per-check p99?', task: 'ASK', recordId: null, createdAt: now,
+            reply: { text: 'Built-in aggregate note.', links: [], suggestion: 'Run separately approved matched scripts under the same SLO.', providerUnavailable: false, responseSource: 'GEMINI' } },
+          { number: 3, requestId: '00000008-0000-4000-8000-000000000013', text: 'Optimize p99 with same SLO?', task: 'ASK', recordId: null, createdAt: now,
+            reply: { text: 'Built-in guidance remains intact.', links: [], suggestion: null, providerUnavailable: true, providerIssue: 'TIMEOUT', responseSource: 'FALLBACK_AFTER_PROVIDER_ISSUE' } },
+          { number: 4, requestId: '00000008-0000-4000-8000-000000000014', text: 'Explain matched p99 delta', task: 'REPORT', recordId: '00000008-0000-4000-8000-000000000012', createdAt: now,
+            reply: { text: 'This reply uses the selected saved report.', links: [], suggestion: null, providerUnavailable: true, providerIssue: 'TOKEN_LIMIT', responseSource: 'FALLBACK_AFTER_PROVIDER_ISSUE' } },
+        ],
+      });
+      if (p === '/api/experiments/runs' && request.method() === 'POST') {
+        startPostCount++;
+        return send({ code: 'EXECUTION_UNAVAILABLE', reason: 'RUNTIME_EVIDENCE_MISSING', detail: 'RUNTIME_STATE_CHANGED', message: 'Cluster runtime state changed.' }, 503);
+      }
       if (p === '/api/assistant/script-draft' && request.method() === 'POST') return send({
         source: "import http from 'k6/http';\nexport default function () { http.get('https://old.example.test/ready'); }\n",
         method: 'GET', expectedStatus: 200, errors: [],
@@ -59,6 +80,26 @@ async function main() {
       if (p === '/api/targets/' + target.id) return send({ ...target, revision: 8, baseUrl: 'https://new.example.test' });
       if (p === '/api/integrations/config') return send({ secureTransport: false, encryptionAvailable: true, allowedOrigins: [] });
       if (p.endsWith('/connection')) return send({ worker: { url: 'https://worker.example.test', namespace: 'runners', version: 1, revision: 1 } });
+      if (reviewMode === 'STALE_READY_DRIFT' && p.endsWith('/start-readiness')) {
+        staleReadyChecks++;
+        if (staleReadyChecks === 1) {
+          return send({
+            gate: 'READY', message: 'The request can be queued for runtime checks.', existingRunId: null,
+            runtimeProfileSha256: 'c'.repeat(64), runtimeEvidenceValidUntil: validUntil, runtimeRunBudgetDeadline: budgetDeadline,
+            runtimeEvidenceVerifiedNodes: 2,
+          });
+        }
+        return send({
+          gate: 'RUNTIME_EVIDENCE_MISSING',
+          message: 'Cluster runtime state changed since the signed probe receipt was issued.',
+          existingRunId: null,
+          runtimeProfileSha256: 'c'.repeat(64),
+          runtimeEvidenceValidUntil: validUntil,
+          runtimeRunBudgetDeadline: budgetDeadline,
+          runtimeEvidenceFailureKind: 'RUNTIME_STATE_CHANGED',
+          runtimeEvidenceVerifiedNodes: 2,
+        });
+      }
       if (reviewMode === 'RENEWAL' && p.endsWith('/start-readiness')) return send({ gate: 'WORKER_CONNECTION_NOT_READY', message: 'Renew token' });
       if (reviewMode === 'SHORT_VALIDITY' && p.endsWith('/start-readiness')) return send({
         gate: 'RUNTIME_EVIDENCE_MISSING',
@@ -140,6 +181,26 @@ async function main() {
     await page.getByText('Use a secure connection').first().waitFor();
     assert.equal(await page.locator('#edit-worker-token').isDisabled(), true);
     assert.equal(await page.locator('#worker-execution-token').count(), 0);
+
+    // Stale Ready -> cluster drifts before Start is clicked -> UI refreshes readiness and shows typed block without POSTing /api/experiments/runs.
+    reviewMode = 'STALE_READY_DRIFT';
+    staleReadyChecks = 0;
+    startPostCount = 0;
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByText('Ready to start').first().waitFor();
+    await page.locator('input[type="checkbox"]').check();
+    await page.getByRole('button', { name: /Start experiment/i }).click();
+    await page.getByText('Cluster runtime state changed since signing').first().waitFor();
+    assert.equal(staleReadyChecks, 2);
+    assert.equal(startPostCount, 0);
+
+    // Assistant outcomes UI: distinguish Built-in guidance, Gemini, Gemini timed out, and Response token limit with Retry.
+    await page.goto(base + '/assistant/?chat=' + chatId, { waitUntil: 'networkidle' });
+    await page.getByText('Built-in guidance').first().waitFor();
+    await page.getByText('Gemini', { exact: true }).first().waitFor();
+    await page.getByText('Gemini timed out').first().waitFor();
+    await page.getByText('Response token limit').first().waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Retry' }).count(), 2);
 
     // Narrow-viewport script editor: Draft with AI -> Use in editor closes overlay drawer, removes inert, focuses #scenario-name.
     await page.goto(base + '/scenarios/editor/', { waitUntil: 'networkidle' });

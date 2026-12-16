@@ -41,16 +41,46 @@ type AnswerLink = { destination: Destination; recordId: string | null; version: 
 export type Message = { text: string; task: Task; recordId: string | null; requestId: string; expectedTurns: number };
 export type EvidenceId = 'WHOLE_RUN' | 'PARTIAL_HTTP' | 'COMPARISON_WHOLE_RUN' | 'MEASUREMENT_WINDOW' | 'COMPARISON_MEASUREMENT_WINDOW';
 export type SuggestedRunChange = 'CAPTURE_POST_WARMUP_WINDOW' | 'CHECK_MEASUREMENT_CAPTURE' | 'ISOLATE_FAILING_REQUEST' | 'REPEAT_MATCHED_RUN';
-type ProviderIssue = 'BUSY' | 'TIMEOUT' | 'REQUEST_REJECTED' | 'INVALID_RESPONSE' | 'UNAVAILABLE';
+export type ProviderIssue = 'BUSY' | 'TIMEOUT' | 'TOKEN_LIMIT' | 'REQUEST_REJECTED' | 'INVALID_RESPONSE' | 'UNAVAILABLE';
+export type ResponseSource = 'BUILT_IN_ONLY' | 'GEMINI' | 'FALLBACK_AFTER_PROVIDER_ISSUE';
 
 export function providerIssueMessage(issue?: ProviderIssue) {
   switch (issue) {
     case 'BUSY': return 'The AI assistant is handling too many requests. Wait a moment and try again.';
-    case 'TIMEOUT': return 'The AI assistant took too long to reply. Try again.';
-    case 'REQUEST_REJECTED': return 'The AI assistant rejected the request. You can continue without AI suggestions.';
-    case 'INVALID_RESPONSE': return 'The AI assistant returned an unusable response. Try again.';
-    default: return 'The AI assistant is temporarily unavailable. Try again later.';
+    case 'TIMEOUT': return 'The AI assistant took too long to reply. Built-in guidance remains available; try again.';
+    case 'TOKEN_LIMIT': return 'The AI assistant reached its response token limit before finishing. Retry or ask a narrower question.';
+    case 'REQUEST_REJECTED': return 'The AI assistant rejected the request. You can continue with built-in guidance.';
+    case 'INVALID_RESPONSE': return 'The AI assistant returned an unusable response. Built-in guidance remains available; try again.';
+    default: return 'The AI assistant is temporarily unavailable. Built-in guidance remains available; try again later.';
   }
+}
+
+export function providerIssueBadge(issue?: ProviderIssue): { tone: 'warning' | 'danger'; label: string } {
+  switch (issue) {
+    case 'TIMEOUT': return { tone: 'warning', label: 'Gemini timed out' };
+    case 'TOKEN_LIMIT': return { tone: 'warning', label: 'Response token limit' };
+    case 'BUSY': return { tone: 'warning', label: 'Gemini busy' };
+    case 'REQUEST_REJECTED': return { tone: 'warning', label: 'AI request rejected' };
+    case 'INVALID_RESPONSE': return { tone: 'warning', label: 'Invalid AI response' };
+    default: return { tone: 'warning', label: 'Gemini unavailable' };
+  }
+}
+
+export function replyOutcomeBadge(reply: Turn['reply']): { tone: 'neutral' | 'success' | 'warning' | 'danger'; label: string } {
+  if (reply.analysis) {
+    if (reply.analysis.status === 'READY') return { tone: 'success', label: 'Gemini findings' };
+    if (reply.analysis.status === 'PROVIDER_UNAVAILABLE') {
+      return providerIssueBadge(reply.analysis.providerIssue ?? reply.providerIssue);
+    }
+    return { tone: 'neutral', label: 'Built-in evidence only' };
+  }
+  if (reply.providerUnavailable || reply.responseSource === 'FALLBACK_AFTER_PROVIDER_ISSUE') {
+    return providerIssueBadge(reply.providerIssue);
+  }
+  if (reply.responseSource === 'GEMINI' || Boolean(reply.suggestion)) {
+    return { tone: 'success', label: 'Gemini' };
+  }
+  return { tone: 'neutral', label: 'Built-in guidance' };
 }
 
 export type RunAnalysis = {
@@ -88,7 +118,7 @@ export type RunAnalysis = {
 };
 export type Turn = Omit<Message, 'expectedTurns'> & {
   number: number;
-  reply: { text: string; links: AnswerLink[]; suggestion: string | null; providerUnavailable: boolean; analysis?: RunAnalysis; providerIssue?: ProviderIssue };
+  reply: { text: string; links: AnswerLink[]; suggestion: string | null; providerUnavailable: boolean; analysis?: RunAnalysis; providerIssue?: ProviderIssue; responseSource?: ResponseSource };
 };
 export type Conversation = { summary: Summary; turns: Turn[] };
 export type History = { items: Summary[]; hasMore: boolean };

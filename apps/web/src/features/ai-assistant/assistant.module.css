@@ -401,6 +401,14 @@
   color: var(--muted);
 }
 
+.replyMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
 .replyActions {
   display: flex;
   align-items: center;

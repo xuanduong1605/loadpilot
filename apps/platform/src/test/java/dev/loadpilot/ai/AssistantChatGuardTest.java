@@ -65,4 +65,22 @@ class AssistantChatGuardTest {
                 .contains("UNSUPPORTED_HTTP_METHOD")
                 .doesNotContain("http.post");
     }
+
+    @Test void appendsAggregateMetricGranularityNoteWhenTagPerCheckPercentileIsClaimed() {
+        String reply = """
+                Unverified hypothesis: tag each GET and HEAD check with `tags: { check: 'ready' }` so platform telemetry can isolate per-check p99 latency.
+                """;
+        String sanitized = AssistantChatGuard.sanitize(reply);
+        assertThat(sanitized)
+                .contains("Loadpilot metric granularity note")
+                .contains("aggregate HTTP percentiles")
+                .contains("separately approved single-check diagnostic scripts");
+    }
+
+    @Test void doesNotAppendMetricNoteWhenReplyAlreadyClarifiesAggregateOnlyTelemetry() {
+        String reply = """
+                Loadpilot only records aggregate HTTP percentiles (not per-check or tag-grouped percentiles). To isolate p99 per check under the same SLO, run separately approved matched runs rather than relying on k6 request tags.
+                """;
+        assertThat(AssistantChatGuard.sanitize(reply)).isEqualTo(reply);
+    }
 }

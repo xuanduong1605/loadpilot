@@ -95,8 +95,11 @@ class AssistantGuide {
         if (matches(question, " example", "fictional", "hypothetical") && matches(question, "k6", "script", "scenario"))
             return answer("Use the script editor to draft and check a k6 scenario before saving and approving it. Loadpilot scripts require `export default function ()` with approved read-only GET/HEAD checks, while load rate, stages, warm-up, and SLOs are platform-controlled experiment settings.", true,
                     link(Destination.SCRIPT_EDITOR, "Open script editor"));
-        if (matches(question, "optimiz", "faster", "improve throughput", "reduce latency", "tune k6", "multi-endpoint") && matches(question, "k6", "script", "scenario", "load"))
-            return answer("In Loadpilot, keep k6 scripts to `export default function ()` with approved read-only GET/HEAD requests, and configure load rate, stages, warm-up, and SLO thresholds in Experiment Setup rather than `export const options`. Treat optimization ideas as hypotheses until verified by matched measured runs.", true,
+        if (matches(question, "optimiz", "faster", "improve throughput", "reduce latency", "tune k6", "multi-endpoint",
+                "per-check", "per check", "per-endpoint", "per endpoint", "by endpoint", "by check",
+                "isolate", "diagnos", "bottleneck", "tag ", "tags", "tagged", "tagging", "improve p99", "improve p95", "improve p90")
+                && matches(question, "k6", "script", "scenario", "load", "p99", "p95", "p90", "latency", "percentile", "check", "endpoint", "slo", "throughput"))
+            return answer("Keep the same SLO policy and approved `export default function ()` read-only GET/HEAD script by default, with load rate, stages, warm-up, and thresholds configured in Experiment Setup rather than `export const options`. Loadpilot run views, SLO verdicts, and reports record aggregate HTTP percentiles (overall p90/p95/p99)—not per-check or tag-grouped percentiles. To isolate per-check latency under the same SLO, run separately approved single-check diagnostic scripts as matched runs under the same settings or inspect a verified external telemetry/trace source. Treat optimization ideas as unverified hypotheses until confirmed by matched measured runs.", true,
                     link(Destination.SCRIPT_EDITOR, "Open script editor"), link(Destination.SETUP, "Open experiment setup"));
         if (matches(question, "approv", "validation", "validate", "hash"))
             return answer("Save a script version, run the checks, then approve that exact version and hash. After you edit the script, save and review the new version before selecting it in an experiment.", false, link(Destination.SCRIPTS, "Open scripts"));

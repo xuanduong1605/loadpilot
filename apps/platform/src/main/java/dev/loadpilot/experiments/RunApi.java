@@ -2,7 +2,7 @@ package dev.loadpilot.experiments;
 
 import jakarta.validation.Valid;
 import java.security.Principal;
-import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -20,8 +20,12 @@ public class RunApi {
     @PostMapping public ResponseEntity<?> start(@Valid @RequestBody RunIntents.Start request,Principal actor) {
         try{return ResponseEntity.accepted().body(starts.request(request,actor.getName()));}
         catch(RunStarts.Unavailable unavailable){
-        return ResponseEntity.status(503).body(Map.of("code","EXECUTION_UNAVAILABLE",
-                "reason",unavailable.gate().name(),"message",unavailable.getMessage()));}
+        var body = new LinkedHashMap<String, Object>();
+        body.put("code","EXECUTION_UNAVAILABLE");
+        body.put("reason",unavailable.gate().name());
+        body.put("message",unavailable.getMessage());
+        if(unavailable.detail()!=null) body.put("detail",unavailable.detail());
+        return ResponseEntity.status(503).body(body);}
     }
     @GetMapping("/resource-readiness") public ResourceDiagnostics.Check resourceReadiness(@RequestParam UUID snapshotId) {
         return resources.preflight(snapshotId);

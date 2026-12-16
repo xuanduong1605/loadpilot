@@ -394,6 +394,39 @@ class StartFlowIntegrationTest {
    assertThat(server.requests.stream().filter(s->s.startsWith("PATCH ")).count()).isEqualTo(1);
   } finally { helper.closeObservationFixture(retryId); }
  }
+ @Test void staleReadyDriftBeforeStartBlocksQueueWithTypedDetailAndZeroJobsUntilCleared() throws Exception {
+  var request=input();
+  when(admission.checksProfileOnReadiness()).thenReturn(true);
+  when(admission.preflight(any())).thenReturn(new RuntimeAdmission.Preflight(true,"Ready","a".repeat(64),Instant.now().plusSeconds(600),2,null,Instant.now().plusSeconds(120)));
+  mvc.perform(get("/api/experiments/runs/start-readiness?snapshotId="+request.snapshotId()))
+     .andExpect(status().isOk()).andExpect(jsonPath("$.gate").value("READY"));
+
+  // Cluster namespace drifts before Start is clicked -> fresh readiness AND stale Start POST both block without queueing a run or creating a Job.
+  when(admission.preflight(any())).thenReturn(new RuntimeAdmission.Preflight(false,
+      "Cluster runtime state changed since the signed probe receipt was issued.",
+      "a".repeat(64),Instant.now().plusSeconds(600),2,"RUNTIME_STATE_CHANGED",Instant.now().plusSeconds(120)));
+  mvc.perform(get("/api/experiments/runs/start-readiness?snapshotId="+request.snapshotId()))
+     .andExpect(status().isOk())
+     .andExpect(jsonPath("$.gate").value("RUNTIME_EVIDENCE_MISSING"))
+     .andExpect(jsonPath("$.runtimeEvidenceFailureKind").value("RUNTIME_STATE_CHANGED"));
+  mvc.perform(post("/api/experiments/runs").with(csrf()).contentType("application/json").content(json.writeValueAsString(request)))
+     .andExpect(status().isServiceUnavailable())
+     .andExpect(jsonPath("$.code").value("EXECUTION_UNAVAILABLE"))
+     .andExpect(jsonPath("$.reason").value("RUNTIME_EVIDENCE_MISSING"))
+     .andExpect(jsonPath("$.detail").value("RUNTIME_STATE_CHANGED"));
+  assertThat(db.queryForObject("SELECT count(*) FROM experiment_run WHERE snapshot_id=?",Integer.class,request.snapshotId())).isZero();
+  assertThat(server.requests).isEmpty();
+
+  // Drift clears -> one intentional start succeeds and creates exactly one Job.
+  when(admission.preflight(any())).thenReturn(new RuntimeAdmission.Preflight(true,"Ready","a".repeat(64),Instant.now().plusSeconds(600),2,null,Instant.now().plusSeconds(120)));
+  UUID launchedId=start(request);
+  try {
+   assertThat(processor.process(launchedId)).isTrue();
+   assertThat(queue.read(launchedId).state()).isEqualTo("OBSERVING");
+   assertThat(server.requests.stream().filter(s->s.startsWith("POST ") && s.contains("/jobs")).count()).isEqualTo(1);
+   assertThat(server.requests.stream().filter(s->s.startsWith("PATCH ")).count()).isEqualTo(1);
+  } finally { helper.closeObservationFixture(launchedId); }
+ }
  @Test void staleRouteBlocksLaunchUntilClonedDraftAndReapprovedScriptFinalizeAndStartOneJob() throws Exception {
   var first=input();
   UUID firstSnapshotId=first.snapshotId();

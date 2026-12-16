@@ -1,6 +1,6 @@
 import { StatusBadge } from '../../components/console-ui';
 import { humanize } from '../../lib/format';
-import { providerIssueMessage, type EvidenceId, type RunAnalysis, type SuggestedRunChange } from './assistant-data';
+import { providerIssueBadge, providerIssueMessage, type EvidenceId, type RunAnalysis, type SuggestedRunChange } from './assistant-data';
 import styles from './assistant.module.css';
 
 const evidenceLabel = {
@@ -38,12 +38,18 @@ export function AssistantRunReport({ id, report, onAsk, disabled }: { id: string
     return evidenceLabel[scope];
   };
   const hasMeasurement = report.observations.some(o => o.id === 'MEASUREMENT_WINDOW' || o.id === 'COMPARISON_MEASUREMENT_WINDOW');
+  const aiBadge = report.status === 'READY'
+    ? { tone: 'success' as const, label: 'Gemini findings' }
+    : report.status === 'PROVIDER_UNAVAILABLE'
+      ? providerIssueBadge(report.providerIssue)
+      : { tone: 'neutral' as const, label: 'Built-in evidence only' };
 
   return (
     <section className={styles.runReport} aria-labelledby={`analysis-${id}`}>
       <div className={styles.runReportHead}>
         <h2 id={`analysis-${id}`} tabIndex={-1}>{report.comparison ? 'Run comparison' : 'Run analysis'}</h2>
         <div className={styles.runReportBadges}>
+          <StatusBadge tone={aiBadge.tone}>{aiBadge.label}</StatusBadge>
           <StatusBadge tone="neutral">{humanize(report.runStatus)}</StatusBadge>
           <StatusBadge tone={verdictTone(report.verdict)}>SLO: {humanize(report.verdict)}</StatusBadge>
         </div>

@@ -18,6 +18,7 @@ import dev.loadpilot.integrations.k6.K6LiveHttpMetrics;
 import dev.loadpilot.integrations.k6.K6TerminalSummary;
 import dev.loadpilot.scenarios.ScenarioApi;
 import dev.loadpilot.scenarios.ScenarioStore;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -59,6 +60,7 @@ class AssistantIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @Autowired JdbcTemplate db;
+    @Autowired MeterRegistry meters;
     @MockitoBean AssistantProvider provider;
     @MockitoSpyBean RunResults runResults;
     @MockitoSpyBean ExperimentSnapshots.Store snapshots;
@@ -140,6 +142,64 @@ class AssistantIntegrationTest {
                 .andExpect(jsonPath("$.turn.reply.suggestion", containsString("EXTERNAL_HOST_DISALLOWED")))
                 .andExpect(jsonPath("$.turn.reply.suggestion", org.hamcrest.Matchers.not(containsString("https://api.example.com/health"))))
                 .andExpect(jsonPath("$.turn.reply.suggestion", org.hamcrest.Matchers.not(containsString("export const options"))));
+    }
+
+    @Test void distinguishesBuiltInOnlyGeminiSuccessTimeoutAndTokenLimitWithAggregateGroundingAndTelemetry() throws Exception {
+        // 1. Built-in FAQ only (no provider call)
+        UUID faqChat = UUID.randomUUID();
+        mvc.perform(send(faqChat, new Message(UUID.randomUUID(), 0, "How do I approve a script?", Task.ASK, null)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.turn.reply.responseSource").value("BUILT_IN_ONLY"))
+                .andExpect(jsonPath("$.turn.reply.providerUnavailable").value(false))
+                .andExpect(jsonPath("$.turn.reply.providerIssue").doesNotExist());
+
+        // 2. Exact optimization/p99 diagnostic prompt -> routes to Gemini AND appends aggregate-only note when tags claim per-check p99
+        String optimizationPrompt = "Our script runs two read-only checks at 3 iterations/s and failed p99. How can we improve p99 diagnosis with the same SLO?";
+        when(provider.advise(any())).thenReturn(
+                "Unverified hypothesis: tag each request with `tags: { check: 'ready' }` so platform telemetry isolates individual per-check p99 latency.");
+        UUID optChat = UUID.randomUUID();
+        mvc.perform(send(optChat, new Message(UUID.randomUUID(), 0, optimizationPrompt, Task.ASK, null)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.turn.reply.responseSource").value("GEMINI"))
+                .andExpect(jsonPath("$.turn.reply.providerUnavailable").value(false))
+                .andExpect(jsonPath("$.turn.reply.text", containsString("aggregate HTTP percentiles")))
+                .andExpect(jsonPath("$.turn.reply.suggestion", containsString("Loadpilot metric granularity note")));
+
+        // 3. Provider TIMEOUT on optimization retry -> deterministic guidance preserved + TIMEOUT surfaced
+        doThrow(new AssistantProvider.ProviderFailure(AssistantProvider.Issue.TIMEOUT)).when(provider).advise(any());
+        mvc.perform(send(optChat, new Message(UUID.randomUUID(), 1, optimizationPrompt, Task.ASK, null)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.turn.reply.responseSource").value("FALLBACK_AFTER_PROVIDER_ISSUE"))
+                .andExpect(jsonPath("$.turn.reply.providerUnavailable").value(true))
+                .andExpect(jsonPath("$.turn.reply.providerIssue").value("TIMEOUT"))
+                .andExpect(jsonPath("$.turn.reply.text", containsString("separately approved single-check diagnostic scripts")));
+
+        // 4. Matched comparison analysis + attached follow-up hitting TOKEN_LIMIT
+        UUID baseline = completedRun(), comparison = completedRun(targetId(baseline)), matchChat = UUID.randomUUID(), analysisReq = UUID.randomUUID();
+        stubComparisonInputs(baseline, 3);
+        stubComparisonInputs(comparison, 3);
+        doReturn(viewWithWhole(baseline, 3.9)).when(runResults).read(baseline);
+        doReturn(viewWithWhole(comparison, 8.2)).when(runResults).read(comparison);
+        when(provider.analyzeRun(any(), any())).thenReturn("{\"findings\":[]}");
+        mvc.perform(analyze(matchChat, analysisReq, baseline, comparison))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.turn.reply.responseSource").value("GEMINI"))
+                .andExpect(jsonPath("$.turn.reply.analysis.status").value("READY"));
+        doThrow(new AssistantProvider.ProviderFailure(AssistantProvider.Issue.TOKEN_LIMIT)).when(provider).advise(any());
+        mvc.perform(send(matchChat, new Message(UUID.randomUUID(), 1, "Why did p99 differ across these matched runs?", Task.REPORT, analysisReq)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.turn.reply.responseSource").value("FALLBACK_AFTER_PROVIDER_ISSUE"))
+                .andExpect(jsonPath("$.turn.reply.providerUnavailable").value(true))
+                .andExpect(jsonPath("$.turn.reply.providerIssue").value("TOKEN_LIMIT"));
+
+        assertThat(meters.get("loadpilot.assistant.reply").tag("operation", "chat").tag("source", "BUILT_IN_ONLY").tag("issue", "NONE").counter().count())
+                .isGreaterThanOrEqualTo(1.0);
+        assertThat(meters.get("loadpilot.assistant.reply").tag("operation", "chat").tag("source", "GEMINI").tag("issue", "NONE").counter().count())
+                .isGreaterThanOrEqualTo(1.0);
+        assertThat(meters.get("loadpilot.assistant.reply").tag("operation", "chat").tag("source", "FALLBACK_AFTER_PROVIDER_ISSUE").tag("issue", "TIMEOUT").counter().count())
+                .isGreaterThanOrEqualTo(1.0);
+        assertThat(meters.get("loadpilot.assistant.reply").tag("operation", "report_followup").tag("source", "FALLBACK_AFTER_PROVIDER_ISSUE").tag("issue", "TOKEN_LIMIT").counter().count())
+                .isGreaterThanOrEqualTo(1.0);
     }
 
     @ParameterizedTest

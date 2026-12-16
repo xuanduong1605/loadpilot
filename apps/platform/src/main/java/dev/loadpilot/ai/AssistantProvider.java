@@ -13,12 +13,12 @@ public interface AssistantProvider {
         }
     }
 
-    enum Issue { BUSY, TIMEOUT, REQUEST_REJECTED, INVALID_RESPONSE, UNAVAILABLE }
+    enum Issue { BUSY, TIMEOUT, TOKEN_LIMIT, REQUEST_REJECTED, INVALID_RESPONSE, UNAVAILABLE }
 
     final class ProviderFailure extends IOException {
         private final Issue issue;
-        ProviderFailure(Issue issue) { super("Gemini request failed: " + issue.name()); this.issue = issue; }
-        Issue issue() { return issue; }
+        public ProviderFailure(Issue issue) { super("Gemini request failed: " + issue.name()); this.issue = issue; }
+        public Issue issue() { return issue; }
     }
 
     /**

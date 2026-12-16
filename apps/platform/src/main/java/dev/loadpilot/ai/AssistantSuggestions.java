@@ -15,6 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -23,7 +24,8 @@ import org.springframework.web.server.ResponseStatusException;
 @Component
 class AssistantSuggestions {
     private static final Logger LOG = LoggerFactory.getLogger(AssistantSuggestions.class);
-    private static final int OUTPUT_LIMIT = 4000;
+    private static final int OUTPUT_LIMIT = 8000;
+    private static final int WAIT_HEADROOM_SECONDS = 2;
     private static final Pattern SENSITIVE = Pattern.compile(
             "(?i)-----BEGIN [^-\\r\\n]{0,48}PRIVATE KEY-----|\\b(?:bearer|basic)\\s+[a-z0-9+/=_.-]{8,}"
             + "|\\b(?:[a-z0-9]+_)*(?:password|passwd|token|secret|api[_ -]?key)[\"']?\\s*[:=]"
@@ -31,6 +33,7 @@ class AssistantSuggestions {
     private final AssistantProvider provider;
     private final String geminiKey;
     private final MeterRegistry metrics;
+    private final int waitTimeoutSeconds;
     private final ConcurrentMap<Job, Flight> inFlight = new ConcurrentHashMap<>();
     private final Semaphore slots = new Semaphore(2);
     private final ThreadPoolExecutor calls = createExecutor();
@@ -43,11 +46,17 @@ class AssistantSuggestions {
         return executor;
     }
 
+    AssistantSuggestions(ObjectProvider<AssistantProvider> providers, String geminiKey, MeterRegistry metrics) {
+        this(providers, geminiKey, "", metrics);
+    }
+
+    @Autowired
     AssistantSuggestions(ObjectProvider<AssistantProvider> providers, @Value("${GEMINI_API_KEY:}") String geminiKey,
-                         MeterRegistry metrics) {
+                         @Value("${GEMINI_TIMEOUT_SECONDS:}") String geminiTimeoutSeconds, MeterRegistry metrics) {
         provider = providers.getIfUnique();
         this.geminiKey = geminiKey.strip();
         this.metrics = metrics;
+        this.waitTimeoutSeconds = GeminiAssistantConfiguration.parseTimeoutSeconds(geminiTimeoutSeconds) + WAIT_HEADROOM_SECONDS;
     }
 
     private record Job(String operation, String operator, Object input) {}
@@ -89,12 +98,13 @@ class AssistantSuggestions {
             var status = switch (issue) {
                 case BUSY -> HttpStatus.TOO_MANY_REQUESTS;
                 case TIMEOUT -> HttpStatus.GATEWAY_TIMEOUT;
-                case REQUEST_REJECTED, INVALID_RESPONSE -> HttpStatus.BAD_GATEWAY;
+                case TOKEN_LIMIT, REQUEST_REJECTED, INVALID_RESPONSE -> HttpStatus.BAD_GATEWAY;
                 case UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE;
             };
             var message = switch (issue) {
                 case BUSY -> "Gemini is handling too many requests.";
                 case TIMEOUT -> "Gemini took too long to reply.";
+                case TOKEN_LIMIT -> "Gemini reached its response token limit before finishing.";
                 case REQUEST_REJECTED -> "Gemini rejected the request.";
                 case INVALID_RESPONSE -> "Gemini returned an unusable response.";
                 case UNAVAILABLE -> "Gemini is currently unavailable.";
@@ -104,6 +114,13 @@ class AssistantSuggestions {
     }
 
     boolean available() { return provider != null; }
+
+    void recordReply(String operation, ResponseSource source, Issue issue) {
+        metrics.counter("loadpilot.assistant.reply",
+                "operation", operation,
+                "source", source.name(),
+                "issue", issue == null ? "NONE" : issue.name()).increment();
+    }
 
     boolean containsCredentials(String text) {
         return SENSITIVE.matcher(text).find() || (!geminiKey.isEmpty() && text.contains(geminiKey));
@@ -171,7 +188,7 @@ class AssistantSuggestions {
             }
         }
         try {
-            return active.get(8, TimeUnit.SECONDS);
+            return active.get(waitTimeoutSeconds, TimeUnit.SECONDS);
         } catch (CancellationException cancelled) {
             return Result.failed(active.cancellation);
         } catch (InterruptedException interrupted) {

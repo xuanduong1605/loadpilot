@@ -2,6 +2,7 @@ package dev.loadpilot.experiments;
 
 import dev.loadpilot.integrations.WorkerConnections;
 import dev.loadpilot.integrations.WorkerCredentialVerifier;
+import dev.loadpilot.integrations.k6.ExecutionClusterClients;
 import dev.loadpilot.integrations.k6.RuntimeAdmission;
 import dev.loadpilot.shared.HttpRequestLog;
 import java.time.Instant;
@@ -62,9 +63,12 @@ public class RunStarts {
     }
     public static class Unavailable extends RuntimeException {
         private final Gate gate;
-        Unavailable(Gate gate) { super(gate.message()); this.gate = gate; }
-        Unavailable(Gate gate, String message) { super(message); this.gate = gate; }
+        private final String detail;
+        Unavailable(Gate gate) { this(gate, gate.message(), null); }
+        Unavailable(Gate gate, String message) { this(gate, message, null); }
+        Unavailable(Gate gate, String message, String detail) { super(message); this.gate = gate; this.detail = detail; }
         public Gate gate() { return gate; }
+        public String detail() { return detail; }
     }
     private final RunIntents runs;private final StartWorkflows workflows;private final RuntimeAdmission admission;private final boolean monitoring;
     private final ExperimentSnapshots.Store snapshots;
@@ -132,13 +136,35 @@ public class RunStarts {
             HttpRequestLog.recordReason(gate.name());
             throw new Unavailable(gate);
         }
-        if (!Boolean.TRUE.equals(input.repeat()) && runs.checkStartInputs(input.snapshotId(), false) != null) {
+        boolean repeat = Boolean.TRUE.equals(input.repeat());
+        UUID existing = runs.checkStartInputs(input.snapshotId(), repeat);
+        if (!repeat && existing != null) {
             return runs.reserve(input, actor); // Replays same requestKey or returns 409 under the reservation lock.
         }
         var worker = checkWorker(input.snapshotId());
         if (worker.state() != WorkerCredentialVerifier.State.READY) {
             HttpRequestLog.recordReason("WORKER_" + worker.state().name());
             throw new Unavailable(Gate.WORKER_CONNECTION_NOT_READY, worker.message());
+        }
+        if (probeScope != null && admission.checksProfileOnReadiness()) {
+            RuntimeAdmission.Preflight preflight;
+            try {
+                var review = probeScope.review(input.snapshotId());
+                preflight = admission.preflight(review.sourcePlan());
+            } catch (ExperimentDrafts.Problem | ExecutionClusterClients.Problem problem) {
+                throw problem;
+            } catch (RuntimeException unavailable) {
+                String message = unavailable.getMessage() != null ? unavailable.getMessage() : Gate.RUNTIME_EVIDENCE_MISSING.message();
+                HttpRequestLog.recordReason("RUNTIME_UNAVAILABLE");
+                throw new Unavailable(Gate.RUNTIME_EVIDENCE_MISSING, message, "RUNTIME_UNAVAILABLE");
+            }
+            if (!preflight.ready()) {
+                String detail = preflight.failureKind() != null ? preflight.failureKind() : Gate.RUNTIME_EVIDENCE_MISSING.name();
+                HttpRequestLog.recordReason(detail);
+                throw new Unavailable(Gate.RUNTIME_EVIDENCE_MISSING,
+                        preflight.reason() != null ? preflight.reason() : Gate.RUNTIME_EVIDENCE_MISSING.message(),
+                        preflight.failureKind());
+            }
         }
         return workflows.reserve(input,actor); // Run/attempt/intent and queue entry commit together.
     }

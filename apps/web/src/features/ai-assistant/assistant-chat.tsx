@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from '../../components/icon';
+import { StatusBadge } from '../../components/console-ui';
 import { BrowserTransportNotice } from '../../components/browser-transport-notice';
 import { api, ApiError, mutate } from '../../lib/api';
 import { requestId } from '../../lib/request-id';
@@ -11,6 +12,7 @@ import { SanitizedMarkdown } from './markdown-view';
 import {
   answerHref,
   providerIssueMessage,
+  replyOutcomeBadge,
   starterPrompts,
   uuid,
   type Capabilities,
@@ -334,10 +336,16 @@ function Question({ text }: { text: string }) {
 
 function Exchange({ turn, onAsk, onRetry, disabled }: { turn: Turn; onAsk: () => void; onRetry: () => void; disabled: boolean }) {
   const hasSavedEvidence = turn.reply.links.some(link => link.destination === 'RUN_EVIDENCE');
+  const outcome = replyOutcomeBadge(turn.reply);
   return (
     <div className={styles.exchange}>
       <Question text={turn.text} />
       <article className={styles.answer} aria-label="Assistant reply">
+        {!turn.reply.analysis && (
+          <div className={styles.replyMeta}>
+            <StatusBadge tone={outcome.tone}>{outcome.label}</StatusBadge>
+          </div>
+        )}
         {turn.reply.suggestion && hasSavedEvidence ? (
           <>
             <SanitizedMarkdown text={turn.reply.text} className={styles.copy} />
