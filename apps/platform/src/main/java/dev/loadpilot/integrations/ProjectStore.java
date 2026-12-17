@@ -110,6 +110,64 @@ public class ProjectStore {
 
     private record StoredWorker(ConnectionStore.WorkerView view, String token) {}
 
+    record RenewableProjectWorker(String namespace, long revision, long version, String url, String ca,
+                                  String runnerNamespace, String accountName, String accountUid, String token) {
+        @Override public String toString() {
+            return "RenewableProjectWorker[namespace=" + namespace + ",credentials=redacted]";
+        }
+    }
+
+    List<RenewableProjectWorker> listRenewableWorkers() {
+        if (!cipher.available()) return List.of();
+        return database.query("""
+                SELECT namespace, revision, version, kubernetes_url, kubernetes_ca, kubernetes_token,
+                       runner_namespace, account_name, account_uid
+                FROM project_worker_connection
+                WHERE account_name IS NOT NULL
+                  AND account_uid IS NOT NULL
+                  AND runner_namespace IS NOT NULL
+                ORDER BY namespace ASC
+                """, (row, index) -> {
+            String ns = row.getString("namespace");
+            String token = openToken(row.getString("kubernetes_token"), "project:" + ns + ":execution");
+            return new RenewableProjectWorker(
+                    ns, row.getLong("revision"), row.getLong("version"),
+                    row.getString("kubernetes_url"), row.getString("kubernetes_ca"),
+                    row.getString("runner_namespace"), row.getString("account_name"),
+                    row.getString("account_uid"), token);
+        });
+    }
+
+    RenewableProjectWorker findRenewableWorker(String rawNamespace) {
+        String ns = normalizeNamespace(rawNamespace);
+        StoredWorker stored = readWorker(ns);
+        if (stored == null) return null;
+        var worker = stored.view();
+        if (worker.accountName() == null || worker.accountUid() == null || worker.namespace() == null) return null;
+        String token = cipher.available() ? openToken(stored.token(), "project:" + ns + ":execution") : null;
+        return new RenewableProjectWorker(ns, worker.revision(), worker.version(), worker.url(), worker.ca(),
+                worker.namespace(), worker.accountName(), worker.accountUid(), token);
+    }
+
+    @Transactional
+    boolean applyRenewedToken(String rawNamespace, long expectedVersion, long expectedRevision, String url, String ca,
+                              String runnerNamespace, String accountName, String accountUid,
+                              String newToken, String actor, String auditAction) {
+        String ns = normalizeNamespace(rawNamespace);
+        if (!cipher.available()) throw ConnectionProblem.unavailable();
+        String sealed = cipher.seal(newToken, "project:" + ns + ":execution");
+        int updated = database.update("""
+                UPDATE project_worker_connection
+                SET version = version + 1, kubernetes_token = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE namespace = ? AND version = ? AND revision = ?
+                  AND kubernetes_url = ? AND kubernetes_ca = ? AND runner_namespace = ?
+                  AND account_name = ? AND account_uid = ?
+                """, sealed, ns, expectedVersion, expectedRevision, url, ca, runnerNamespace, accountName, accountUid);
+        if (updated != 1) return false;
+        recordAudit(actor, auditAction);
+        return true;
+    }
+
     public List<ProjectView> list() {
         return database.query(
                 PROJECT_VIEW_SELECT + " ORDER BY p.name ASC, p.namespace ASC",
@@ -459,10 +517,7 @@ public class ProjectStore {
     }
 
     private String validateClusterEndpoint(String url, String ca) {
-        var uri = policy.validate(url, true);
-        if (uri.getPath() != null && !uri.getPath().isEmpty() && !"/".equals(uri.getPath())) throw ConnectionProblem.invalid();
-        ConnectionStore.validateCertificate(ca);
-        return origin(url);
+        return ConnectionStore.validateClusterEndpoint(policy, url, ca);
     }
 
     private void validateDefaultBaseUrl(String value) {
@@ -494,8 +549,6 @@ public class ProjectStore {
     }
 
     private static String origin(String value) {
-        if (value == null || value.isBlank()) return "";
-        URI uri = URI.create(value.trim());
-        return uri.getScheme() + "://" + uri.getRawAuthority();
+        return ConnectionStore.origin(value);
     }
 }

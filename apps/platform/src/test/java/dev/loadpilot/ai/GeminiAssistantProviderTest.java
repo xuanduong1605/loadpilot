@@ -169,6 +169,19 @@ class GeminiAssistantProviderTest {
         }
     }
 
+    @Test void alignsReadAndWriteTimeoutsWithConfiguredCallTimeoutForThinkingModels() throws Exception {
+        try (var fixture = new Fixture();
+             var defaultProvider = fixture.provider();
+             var customProvider = fixture.provider(Duration.ofSeconds(25))) {
+            assertThat(defaultProvider.callTimeoutMillis()).isEqualTo(30_000);
+            assertThat(defaultProvider.readTimeoutMillis()).isEqualTo(30_000);
+            assertThat(defaultProvider.writeTimeoutMillis()).isEqualTo(30_000);
+            assertThat(customProvider.callTimeoutMillis()).isEqualTo(25_000);
+            assertThat(customProvider.readTimeoutMillis()).isEqualTo(25_000);
+            assertThat(customProvider.writeTimeoutMillis()).isEqualTo(25_000);
+        }
+    }
+
     @Test void instructsChatToEnforceLoadpilotScriptConstraintsAndResourceFreshnessChecks() throws Exception {
         try (var fixture = new Fixture(); var assistant = fixture.provider()) {
             fixture.reply.set("""
@@ -183,6 +196,9 @@ class GeminiAssistantProviderTest {
                     .contains("platform-controlled experiment settings")
                     .contains("aggregate HTTP percentiles")
                     .contains("separately approved")
+                    .contains("endpoint diagnostic")
+                    .contains("iterations/s")
+                    .contains("requests/s")
                     .contains("unverified hypotheses")
                     .contains("container_cpu_usage_seconds_total");
         }

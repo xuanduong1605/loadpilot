@@ -3,6 +3,8 @@ package dev.loadpilot.reporting;
 import com.fasterxml.jackson.databind.*;
 import dev.loadpilot.measurements.SloVerdict;
 import dev.loadpilot.reporting.ReportModels.ReportDocument;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -202,7 +204,7 @@ public final class ReportExporter {
     private static String display(Number value) {
         if (!(value instanceof Double d) || !Double.isFinite(d)) return num(value);
         if (d != 0 && Math.abs(d) < 0.001) return d.toString();
-        return java.math.BigDecimal.valueOf(d).setScale(3, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();
+        return BigDecimal.valueOf(d).setScale(3, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();
     }
 
     private static String num(Number n) { return n == null ? "N/A" : n.toString(); }

@@ -14,6 +14,7 @@ import dev.loadpilot.measurements.SloVerdict;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -269,7 +270,7 @@ class AssistantRunAnalysis {
         String summary = "Captured post-warm-up HTTP window with " + verdict.evidence().totalRequests()
                 + " requests. Saved verdict: " + verdict.outcome() + ".";
         if (evaluation == null) return summary;
-        var reasons = new java.util.LinkedHashSet<String>();
+        var reasons = new LinkedHashSet<String>();
         if (evaluation.conditions() != null) {
             for (var condition : evaluation.conditions()) {
                 if (condition.status() == SloVerdict.ConditionStatus.INSUFFICIENT_DATA)

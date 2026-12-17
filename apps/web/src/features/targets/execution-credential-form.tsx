@@ -4,14 +4,15 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { StatusBadge } from '../../components/console-ui';
 import { Button, Notice, TextField } from '../../components/form-controls';
 import { Icon } from '../../components/icon';
-import { ApiError, mutate } from '../../lib/api';
-import type { ConnectionView } from './connection-types';
+import { ApiError, api, mutate } from '../../lib/api';
+import { formatUtcDateTime } from '../../lib/format';
+import type { ConnectionView, WorkerRenewalResult } from './connection-types';
 import type { Target } from './types';
 import detail from './system-detail.module.css';
 import styles from './targets.module.css';
 
-export function ExecutionCredentialForm({ target, connection, encryptionAvailable, onSaved, secureTransport, renewalOnly = false }: {
-  target: Pick<Target, 'id' | 'revision'>; renewalOnly?: boolean; secureTransport?: boolean; connection: ConnectionView; encryptionAvailable: boolean; onSaved: (view: ConnectionView) => void;
+export function ExecutionCredentialForm({ target, connection, encryptionAvailable, onSaved, secureTransport, renewalOnly = false, autoRenewalEnabled, renewBeforeSeconds }: {
+  target: Pick<Target, 'id' | 'revision'>; renewalOnly?: boolean; secureTransport?: boolean; autoRenewalEnabled?: boolean; renewBeforeSeconds?: number; connection: ConnectionView; encryptionAvailable: boolean; onSaved: (view: ConnectionView) => void;
 }) {
   const [secure, setSecure] = useState<boolean>();
   const worker = connection.worker;
@@ -26,6 +27,8 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
   const [saved, setSaved] = useState<{ revision: number; renewed: boolean }>();
   const [check, setCheck] = useState<{ state: string; message: string; tokenExpiresAt?: string | null; expiringSoon?: boolean }>();
   const [checking, setChecking] = useState(false);
+  const [renewing, setRenewing] = useState(false);
+  const [renewalResult, setRenewalResult] = useState<WorkerRenewalResult>();
 
   useEffect(() => setSecure(window.isSecureContext && secureTransport !== false), [secureTransport]);
   useEffect(() => {
@@ -78,6 +81,7 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
   async function checkConnection() {
     setChecking(true);
     setCheck(undefined);
+    setRenewalResult(undefined);
     try {
       setCheck(await mutate<{ state: string; message: string; tokenExpiresAt?: string | null; expiringSoon?: boolean }>(
         `/api/integrations/targets/${target.id}/execution-credential/check`, 'POST', {}));
@@ -85,6 +89,35 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
       setCheck({ state: 'UNAVAILABLE', message: reason instanceof Error ? reason.message : 'Cannot complete the worker connection check.' });
     } finally {
       setChecking(false);
+    }
+  }
+
+  async function renewAutomatically() {
+    if (renewing || checking || !encryptionAvailable) return;
+    setRenewing(true);
+    setRenewalResult(undefined);
+    setCheck(undefined);
+    setSaved(undefined);
+    try {
+      const result = await mutate<WorkerRenewalResult>(
+        `/api/integrations/targets/${target.id}/execution-credential/renew`, 'POST', {});
+      setRenewalResult(result);
+      if (result.renewed) {
+        try {
+          onSaved(await api<ConnectionView>(`/api/integrations/targets/${target.id}/connection`));
+        } catch {
+          // Keep the renewal result visible even if the follow-up view refresh fails.
+        }
+      }
+    } catch (reason) {
+      setRenewalResult({
+        state: 'UNAVAILABLE',
+        message: reason instanceof Error ? reason.message : 'Cannot renew the worker token automatically.',
+        renewed: false,
+        inherited: Boolean(worker?.inherited),
+      });
+    } finally {
+      setRenewing(false);
     }
   }
 
@@ -101,11 +134,16 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
       {!editing && (
         <div className={detail.settingsCardActions}>
           {worker && (
-            <Button variant="secondary" busy={checking} onClick={() => void checkConnection()}>
+            <Button variant="secondary" busy={checking} disabled={renewing} onClick={() => void checkConnection()}>
               Check worker connection
             </Button>
           )}
-          <Button id="edit-worker-token" variant="secondary" disabled={!secure || !encryptionAvailable || checking} onClick={edit}>
+          {worker && !worker.legacy && (
+            <Button variant="secondary" busy={renewing} disabled={checking || !encryptionAvailable} onClick={() => void renewAutomatically()}>
+              Renew token now
+            </Button>
+          )}
+          <Button id="edit-worker-token" variant="secondary" disabled={!secure || !encryptionAvailable || checking || renewing} onClick={edit}>
             {renewalOnly ? 'Renew token for this worker' : worker ? (worker.inherited ? 'Override for service' : 'Edit worker connection') : 'Set up worker connection'}
           </Button>
         </div>
@@ -122,6 +160,17 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
         {saved.renewed ? `The verified account and worker revision ${saved.revision} remain in use.`
           : `Bind the execution grant to worker revision ${saved.revision}, then renew signed runtime evidence.`}
       </Notice>}
+      {renewalResult && (
+        <Notice
+          title={renewalResult.renewed ? 'Worker token renewed via Kubernetes TokenRequest' : 'Automatic token renewal did not complete'}
+          tone={renewalResult.renewed ? 'info' : 'error'}
+        >
+          {renewalResult.message}
+          {renewalResult.tokenExpiresAt && (
+            <> New token expiry: {formatUtcDateTime(renewalResult.tokenExpiresAt)}.</>
+          )}
+        </Notice>
+      )}
       {check && (
         <Notice
           title={check.state === 'READY'
@@ -131,11 +180,15 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
         >
           {check.message}
           {check.tokenExpiresAt && (
-            <> Token expiry: {new Date(check.tokenExpiresAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC.</>
+            <> Token expiry: {formatUtcDateTime(check.tokenExpiresAt)}.</>
           )}
         </Notice>
       )}
-      {secure === false && <Notice title="Use a secure connection" tone="error">Open the configured HTTPS site or use the direct loopback API through the operator tunnel. An HTTP reverse proxy cannot accept worker tokens.</Notice>}
+      {secure === false && (
+        <Notice title="Use a secure connection" tone="error">
+          An HTTP reverse proxy cannot accept worker tokens. Open this page on the configured HTTPS site, or renew through a direct operator SSH loopback tunnel (<code>http://127.0.0.1:8080</code> → <code>PUT /api/integrations/targets/{target.id}/execution-credential</code>) while preserving the approved runner namespace and target scope.
+        </Notice>
+      )}
       {!encryptionAvailable && <Notice title="Credential storage unavailable" tone="error">Ask the platform operator to configure connection encryption.</Notice>}
 
       {editing ? (
@@ -179,6 +232,14 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
             <dt>ServiceAccount token</dt>
             <dd>{worker.legacy ? 'Legacy (renewal required)' : 'Stored (encrypted)'}</dd>
           </div>
+          {autoRenewalEnabled !== undefined && (
+            <div className={detail.kvItem}>
+              <dt>Automatic renewal</dt>
+              <dd>{autoRenewalEnabled
+                ? `Enabled (renews ${Math.max(1, Math.round((renewBeforeSeconds ?? 1800) / 60))}m before expiry)`
+                : 'Disabled (manual or on-demand)'}</dd>
+            </div>
+          )}
         </dl>
       ) : (
         <p className={detail.setupCallout}>

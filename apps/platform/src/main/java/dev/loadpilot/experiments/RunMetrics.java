@@ -34,7 +34,7 @@ public class RunMetrics {
         String state=observed.metrics()==null?"UNAVAILABLE":observed.metrics().state();
         boolean valid=kubeReady && "READY".equals(state) && !pods.isEmpty();
         Instant now=Instant.now(),oldest=null,newest=null;BigDecimal cpu=BigDecimal.ZERO,memory=BigDecimal.ZERO;var names=new HashSet<String>();
-        var gaps = new java.util.LinkedHashSet<String>();
+        var gaps = new LinkedHashSet<String>();
         if (!kubeReady) gaps.add("Workload discovery unavailable. Check Kubernetes access.");
         if (!"READY".equals(state) && !"INCOMPLETE".equals(state))
             gaps.add("PodMetrics source " + state + ". Check the metrics API and read permissions.");

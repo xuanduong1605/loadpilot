@@ -39,6 +39,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.*;
@@ -140,8 +141,8 @@ class AssistantIntegrationTest {
                 .andExpect(jsonPath("$.turn.reply.suggestion", containsString("PLATFORM_CONTROLLED_EXPORT")))
                 .andExpect(jsonPath("$.turn.reply.suggestion", containsString("DEFAULT_FUNCTION_REQUIRED")))
                 .andExpect(jsonPath("$.turn.reply.suggestion", containsString("EXTERNAL_HOST_DISALLOWED")))
-                .andExpect(jsonPath("$.turn.reply.suggestion", org.hamcrest.Matchers.not(containsString("https://api.example.com/health"))))
-                .andExpect(jsonPath("$.turn.reply.suggestion", org.hamcrest.Matchers.not(containsString("export const options"))));
+                .andExpect(jsonPath("$.turn.reply.suggestion", not(containsString("https://api.example.com/health"))))
+                .andExpect(jsonPath("$.turn.reply.suggestion", not(containsString("export const options"))));
     }
 
     @Test void distinguishesBuiltInOnlyGeminiSuccessTimeoutAndTokenLimitWithAggregateGroundingAndTelemetry() throws Exception {

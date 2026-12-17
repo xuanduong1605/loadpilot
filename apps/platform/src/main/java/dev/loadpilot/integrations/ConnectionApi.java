@@ -26,14 +26,19 @@ public class ConnectionApi {
     private final SystemRegistration registration;
     private final WorkerConnections workers;
     private final WorkerCredentialVerifier verifier;
+    private final WorkerTokenRenewer renewer;
     public ConnectionApi(ConnectionStore store, SecretCipher cipher, EndpointPolicy policy, SystemInspector inspector,
-                         SystemRegistration registration, WorkerConnections workers, WorkerCredentialVerifier verifier) {
+                         SystemRegistration registration, WorkerConnections workers, WorkerCredentialVerifier verifier,
+                         WorkerTokenRenewer renewer) {
         this.store = store; this.cipher = cipher; this.policy = policy; this.inspector = inspector;
-        this.registration = registration; this.workers = workers; this.verifier = verifier;
+        this.registration = registration; this.workers = workers; this.verifier = verifier; this.renewer = renewer;
     }
     @GetMapping("/config") Map<String, Object> config(HttpServletRequest request) {
         return Map.of("encryptionAvailable", cipher.available(), "allowedOrigins", policy.origins(),
-                "secureTransport", TransportGuards.secureTransport(request));
+                "secureTransport", TransportGuards.secureTransport(request),
+                "workerTokenAutoRenewal", renewer.isAutoRenewalEnabled(),
+                "workerTokenRenewBeforeSeconds", renewer.renewBeforeExpirySeconds(),
+                "workerTokenDurationSeconds", renewer.tokenDurationSeconds());
     }
     @GetMapping("/targets/{id}/connection") ConnectionStore.View connection(@PathVariable UUID id) { return store.view(id); }
     @GetMapping("/targets/{id}/status") Inspection status(@PathVariable UUID id) { return inspector.inspect(id); }
@@ -56,6 +61,10 @@ public class ConnectionApi {
     }
     @PostMapping("/targets/{id}/execution-credential/check")
     WorkerCredentialVerifier.Check checkExecutionCredential(@PathVariable UUID id) { return workers.checkAndRemember(id); }
+    @PostMapping("/targets/{id}/execution-credential/renew")
+    WorkerTokenRenewer.Outcome renewExecutionCredential(@PathVariable UUID id, Principal actor) {
+        return renewer.renewTargetNow(id, actor == null ? null : actor.getName());
+    }
     @PostMapping("/preview-check")
     SystemInspector.PreviewInspection previewCheck(@Valid @RequestBody SystemInspector.PreviewInput input, HttpServletRequest request) {
         TransportGuards.requireSecureTransport(request);

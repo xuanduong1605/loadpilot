@@ -11,6 +11,7 @@ import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -130,6 +131,66 @@ public class ConnectionStore {
     public record KubernetesMaterial(long revision,String url,String ca,String token) {
         @Override public String toString() { return "KubernetesMaterial[credentials=redacted]"; }
     }
+    record RenewableWorker(UUID targetId, long revision, long version, String url, String ca,
+                           String runnerNamespace, String accountName, String accountUid, String token) {
+        @Override public String toString() { return "RenewableWorker[targetId=" + targetId + ",credentials=redacted]"; }
+    }
+    List<RenewableWorker> listRenewableWorkers() {
+        if (!cipher.available()) return List.of();
+        return database.query("""
+                SELECT w.target_id, w.revision, w.version, w.kubernetes_url, w.kubernetes_ca, w.kubernetes_token,
+                       w.runner_namespace, w.account_name, w.account_uid
+                FROM worker_connection w
+                JOIN registered_target t ON t.id = w.target_id
+                WHERE t.archived_at IS NULL
+                  AND w.legacy = FALSE
+                  AND w.account_name IS NOT NULL
+                  AND w.account_uid IS NOT NULL
+                  AND w.runner_namespace IS NOT NULL
+                ORDER BY w.target_id ASC
+                """, (row, index) -> {
+            UUID id = row.getObject("target_id", UUID.class);
+            String token = openInspectionToken(row.getString("kubernetes_token"), id + ":execution");
+            return new RenewableWorker(
+                    id, row.getLong("revision"), row.getLong("version"),
+                    row.getString("kubernetes_url"), row.getString("kubernetes_ca"),
+                    row.getString("runner_namespace"), row.getString("account_name"),
+                    row.getString("account_uid"), token);
+        });
+    }
+    RenewableWorker findRenewableWorker(UUID targetId) {
+        var target = targets.get(targetId);
+        if (target.archivedAt() != null) return null;
+        var stored = readWorker(targetId);
+        if (stored == null) return null;
+        var worker = stored.view;
+        if (worker.legacy() || worker.accountName() == null || worker.accountUid() == null || worker.namespace() == null) {
+            return null;
+        }
+        String token = cipher.available() ? openInspectionToken(stored.token, targetId + ":execution") : null;
+        return new RenewableWorker(targetId, worker.revision(), worker.version(), worker.url(), worker.ca(),
+                worker.namespace(), worker.accountName(), worker.accountUid(), token);
+    }
+    String targetNamespace(UUID targetId) {
+        return targets.get(targetId).namespace();
+    }
+    @Transactional
+    boolean applyRenewedToken(UUID targetId, long expectedVersion, long expectedRevision, String url, String ca,
+                              String runnerNamespace, String accountName, String accountUid,
+                              String newToken, String actor, String auditAction) {
+        if (!cipher.available()) throw ConnectionProblem.unavailable();
+        String sealed = cipher.seal(newToken, targetId + ":execution");
+        int updated = database.update("""
+                UPDATE worker_connection
+                SET version = version + 1, kubernetes_token = ?
+                WHERE target_id = ? AND version = ? AND revision = ? AND legacy = FALSE
+                  AND kubernetes_url = ? AND kubernetes_ca = ? AND runner_namespace = ?
+                  AND account_name = ? AND account_uid = ?
+                """, sealed, targetId, expectedVersion, expectedRevision, url, ca, runnerNamespace, accountName, accountUid);
+        if (updated != 1) return false;
+        audit.record(actor, auditAction, targetId);
+        return true;
+    }
     /** Material for the execution client, which separately enforces an explicit revision-bound grant. */
     public KubernetesMaterial kubernetesMaterial(UUID id) {
         var stored = readWorker(id);
@@ -202,9 +263,12 @@ public class ConnectionStore {
         return view(id);
     }
     String validateWorkerEndpoint(String url, String ca) {
+        return validateClusterEndpoint(policy, url, ca);
+    }
+    static String validateClusterEndpoint(EndpointPolicy policy, String url, String ca) {
         var uri = policy.validate(url, true);
         if (uri.getPath() != null && !uri.getPath().isEmpty() && !"/".equals(uri.getPath())) throw ConnectionProblem.invalid();
-        certificate(ca);
+        validateCertificate(ca);
         return origin(url);
     }
     @Transactional
@@ -256,9 +320,9 @@ public class ConnectionStore {
         return new ConnectionProblem(409, "CONNECTION_IN_USE",
                 "During a run or unresolved cleanup, renew the same verified worker account and keep its endpoint and CA.");
     }
-    private String origin(String value) {
-        if (value.isBlank()) return "";
-        var uri = URI.create(value);
+    static String origin(String value) {
+        if (value == null || value.isBlank()) return "";
+        var uri = URI.create(value.trim());
         return uri.getScheme() + "://" + uri.getRawAuthority();
     }
 }

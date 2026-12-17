@@ -74,7 +74,9 @@ function WorkerRenewal({ target, onRenewed }: { target: Snapshot['inputs']['targ
   const worker = details.connection.worker;
   if (!worker?.namespace || worker.inherited || worker.legacy) return <p>Manage this connection in service settings.</p>;
   return <ExecutionCredentialForm renewalOnly target={target} connection={details.connection}
-    secureTransport={details.policy.secureTransport} encryptionAvailable={details.policy.encryptionAvailable} onSaved={onRenewed} />;
+    secureTransport={details.policy.secureTransport} encryptionAvailable={details.policy.encryptionAvailable}
+    autoRenewalEnabled={details.policy.workerTokenAutoRenewal} renewBeforeSeconds={details.policy.workerTokenRenewBeforeSeconds}
+    onSaved={onRenewed} />;
 }
 
 function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; initialRepeat?: boolean }) {
@@ -285,23 +287,29 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
         {!readiness && !checkError && <p role="status">Checking whether this snapshot can start…</p>}
 
         {needsResources && (
-          <Notice title="Target resource evidence" tone="info">
+          <Notice title="Windowed resource SLO unsupported on this HTTP-only worker">
             {resourceCheck ? (
               <>
-                Status: <strong>{humanize(resourceCheck.state)}</strong>
-                {' · '}Scope:{' '}
-                <code>
-                  {resourceCheck.namespace ?? snapshot.inputs.target.namespace} / {resourceCheck.deployment ?? snapshot.inputs.target.deployment} ({resourceCheck.container ?? snapshot.inputs.target.container})
-                </code>
-                {' · '}Source: {resourceCheck.source || 'Kubernetes Metrics API (PodMetrics)'}
-                {resourceCheck.sampleAt
-                  ? <> · Oldest sample: {formatUtcDateTime(resourceCheck.sampleAt)}</>
-                  : ' · No sample timestamp'}
-                {resourceCheck.checkedAt && <> · Checked: {formatUtcDateTime(resourceCheck.checkedAt)}</>}.
-                {resourceCheck.reason && <> {resourceCheck.reason}</>}
-                {' '}This worker captures HTTP only. Even a fresh point sample cannot establish the maximum over the
-                measurement window. Required resource conditions will yield Insufficient data.
-                <Button variant="secondary" disabled={starting} onClick={recheck}>Recheck resources</Button>
+                <p>
+                  Status: <strong>{humanize(resourceCheck.state)}</strong>
+                  {' · '}Scope:{' '}
+                  <code>
+                    {resourceCheck.namespace ?? snapshot.inputs.target.namespace} / {resourceCheck.deployment ?? snapshot.inputs.target.deployment} ({resourceCheck.container ?? snapshot.inputs.target.container})
+                  </code>
+                  {' · '}Source: {resourceCheck.source || 'Kubernetes Metrics API (PodMetrics)'}
+                  {resourceCheck.sampleAt
+                    ? <> · Oldest sample: {formatUtcDateTime(resourceCheck.sampleAt)}</>
+                    : ' · No sample timestamp'}
+                  {resourceCheck.checkedAt && <> · Checked: {formatUtcDateTime(resourceCheck.checkedAt)}</>}.
+                  {resourceCheck.reason && <> {resourceCheck.reason}</>}
+                </p>
+                <p>
+                  This worker captures HTTP evidence only; windowed CPU/memory maximum collection is not supported on this worker.
+                  Even a fresh point-in-time sample cannot establish the measurement-window maximum, so required resource SLO conditions will yield <strong>Insufficient data</strong>.
+                </p>
+                <div className={summary.actions}>
+                  <Button variant="secondary" disabled={starting} onClick={recheck}>Recheck resources</Button>
+                </div>
               </>
             ) : 'Checking PodMetrics access and sample freshness…'}
           </Notice>
@@ -365,7 +373,7 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
               {readiness.runtimeRunBudgetDeadline && (
                 <> Run budget deadline: {formatUtcDateTime(readiness.runtimeRunBudgetDeadline)}.</>
               )}
-              {readiness.workerTokenExpiresAt && (
+              {readiness.workerTokenExpiresAt && !/\bexpir(?:ed|es)\b/i.test(readiness.message) && (
                 <> Worker token expires: {formatUtcDateTime(readiness.workerTokenExpiresAt)}.</>
               )}
             </Notice>

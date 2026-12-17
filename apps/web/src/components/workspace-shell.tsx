@@ -288,10 +288,12 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
         <div className={styles.accountArea}>
           {!onAssistantPage && (
             <button
+              id="assistant-dock-toggle"
               type="button"
               className={styles.assistantToggle}
               aria-label={dock.visible ? 'Close AI Assistant side panel' : 'Open AI Assistant side panel'}
               aria-pressed={dock.visible}
+              aria-controls="assistant-dock-panel"
               title="Toggle AI Assistant (Ctrl+I)"
               onClick={dock.toggle}
             >

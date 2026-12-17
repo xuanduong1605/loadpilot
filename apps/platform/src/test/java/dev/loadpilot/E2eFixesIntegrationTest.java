@@ -35,6 +35,8 @@ import java.time.temporal.ChronoUnit;
 import java.util.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -331,8 +333,8 @@ class E2eFixesIntegrationTest {
                 .andExpect(jsonPath("$.runtimeEvidenceFailureKind").value("SIGNATURE_INVALID"));
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.EnumSource(value = RunLifecycle.WorkerState.class, names = {"UNREACHABLE", "PENDING"})
+    @ParameterizedTest
+    @EnumSource(value = RunLifecycle.WorkerState.class, names = {"UNREACHABLE", "PENDING"})
     void transientObservationFailurePreservesLastVerifiedWorkerStateAndRecoversWithSingleSubmission(RunLifecycle.WorkerState gap) throws Exception {
         UUID snapshotId = createFinalizedSnapshot("Catalog transient observation", 2, SloPolicy.Percentile.P99, 5);
         String sha256 = snapshots.get(snapshotId).sha256();

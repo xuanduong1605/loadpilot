@@ -3,6 +3,8 @@ package dev.loadpilot.experiments;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.integrations.k6.*;
 import io.kubernetes.client.openapi.JSON;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
@@ -60,9 +62,9 @@ public class WorkerActivationDispatch {
         private static String releaseCommit() {
             try (var stream = WorkerActivationDispatch.class.getResourceAsStream("/loadpilot-release")) {
                 if (stream == null) return null;
-                String value = new String(stream.readNBytes(42), java.nio.charset.StandardCharsets.US_ASCII).strip();
+                String value = new String(stream.readNBytes(42), StandardCharsets.US_ASCII).strip();
                 return value.matches("[0-9a-f]{40}") ? value : null;
-            } catch (java.io.IOException unavailable) {
+            } catch (IOException unavailable) {
                 return null;
             }
         }

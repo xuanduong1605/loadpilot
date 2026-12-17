@@ -43,8 +43,12 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
               isolate per-check percentiles in run or report views.
             - For optimization or latency diagnosis, keep the same SLO policy and approved script by default. If
               per-check diagnosis is requested and saved evidence is aggregate-only, propose separately approved
-              single-check diagnostic scripts run as matched runs under the same SLO and settings, or inspecting a
-              verified external telemetry or trace source (such as server-side metrics or OpenTelemetry traces).
+              single-check diagnostic scripts or inspecting a verified external telemetry or trace source (such as
+              server-side metrics or OpenTelemetry traces). Always distinguish k6 `iterations/s` from HTTP `requests/s`
+              and state explicitly which load measure stays fixed: label a single-check run as an endpoint diagnostic
+              (not a throughput-equivalent baseline comparison) and note any request-rate difference (for example,
+              1 check/iter at 3 iter/s yields ~3 req/s vs. 2 checks/iter at 3 iter/s yielding ~6 req/s; matching
+              6 req/s requires 6 iter/s and changes the experiment settings).
             - Label optimization suggestions explicitly as unverified hypotheses, distinct from verified performance
               gains (which require matched measured runs under the same SLO policy).
             - When target CPU/memory telemetry is missing or unavailable, do not treat a raw cumulative counter
@@ -110,8 +114,8 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
             breach without deeper system telemetry, keep findings minimal or return an empty findings array rather
             than speculating. Saved HTTP observations are aggregate percentiles across all requests in the window
             (not per-check or tag-grouped percentiles); never advise k6 request tags to isolate per-check percentiles
-            in Loadpilot run or report views—propose separately approved matched diagnostic runs or verified external
-            traces/metrics instead.
+            in Loadpilot run or report views—propose separately approved endpoint-diagnostic scripts (clearly noting
+            any iterations/s vs. requests/s difference) or verified external traces/metrics instead.
             Keep each hypothesis and suggestedCheck concise (under 280 characters).
             """;
     private static final String SCRIPT_INSTRUCTIONS = """
@@ -144,6 +148,8 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
         this.endpoint = api.newBuilder().addPathSegments("v1beta/models").addPathSegment(model + ":generateContent").build();
         this.http = new OkHttpClient.Builder()
                 .connectTimeout(Duration.ofSeconds(5))
+                .readTimeout(effectiveTimeout)
+                .writeTimeout(effectiveTimeout)
                 .callTimeout(effectiveTimeout)
                 .followRedirects(false)
                 .followSslRedirects(false)
@@ -210,68 +216,77 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
         return payload;
     }
 
+    int readTimeoutMillis() { return http.readTimeoutMillis(); }
+    int writeTimeoutMillis() { return http.writeTimeoutMillis(); }
+    int callTimeoutMillis() { return http.callTimeoutMillis(); }
+
     private String generate(String operation, ObjectNode payload) throws IOException {
+        long startedNanos = System.nanoTime();
         try {
             var outgoing = new okhttp3.Request.Builder().url(endpoint).header("x-goog-api-key", key)
                     .post(RequestBody.create(json.writeValueAsBytes(payload), JSON)).build();
             try (var response = http.newCall(outgoing).execute()) {
                 var body = response.body();
                 if (body == null || body.contentLength() > MAX_RESPONSE_BYTES) {
-                    LOG.warn("gemini_invalid_response request_id={} operation={} reason=body_missing_or_oversize content_length={}",
-                            requestId(), operation, body == null ? -1 : body.contentLength());
+                    LOG.warn("gemini_invalid_response request_id={} operation={} elapsed_ms={} reason=body_missing_or_oversize content_length={}",
+                            requestId(), operation, elapsedMs(startedNanos), body == null ? -1 : body.contentLength());
                     throw invalidReply();
                 }
                 byte[] bytes = body.byteStream().readNBytes(MAX_RESPONSE_BYTES + 1);
                 if (bytes.length > MAX_RESPONSE_BYTES) {
-                    LOG.warn("gemini_invalid_response request_id={} operation={} reason=response_exceeded_max_bytes bytes={}",
-                            requestId(), operation, bytes.length);
+                    LOG.warn("gemini_invalid_response request_id={} operation={} elapsed_ms={} reason=response_exceeded_max_bytes bytes={}",
+                            requestId(), operation, elapsedMs(startedNanos), bytes.length);
                     throw invalidReply();
                 }
-                return textReply(operation, json.readTree(bytes));
+                return textReply(operation, json.readTree(bytes), startedNanos);
             }
         } catch (ProviderFailure failure) {
             throw failure;
         } catch (InterruptedIOException timedOut) {
-            LOG.warn("gemini_provider_timeout request_id={} operation={}", requestId(), operation);
+            LOG.warn("gemini_provider_timeout request_id={} operation={} elapsed_ms={}",
+                    requestId(), operation, elapsedMs(startedNanos));
             throw new ProviderFailure(Issue.TIMEOUT);
         } catch (JsonProcessingException malformed) {
-            LOG.warn("gemini_invalid_response request_id={} operation={} reason=malformed_envelope_json", requestId(), operation);
+            LOG.warn("gemini_invalid_response request_id={} operation={} elapsed_ms={} reason=malformed_envelope_json",
+                    requestId(), operation, elapsedMs(startedNanos));
             throw invalidReply();
         } catch (IOException | IllegalArgumentException failure) {
             // HTTP and parser errors can include request headers or provider content.
-            LOG.warn("gemini_provider_unavailable request_id={} operation={} failure_type={}",
-                    requestId(), operation, failure.getClass().getSimpleName());
+            LOG.warn("gemini_provider_unavailable request_id={} operation={} elapsed_ms={} failure_type={}",
+                    requestId(), operation, elapsedMs(startedNanos), failure.getClass().getSimpleName());
             throw new ProviderFailure(Issue.UNAVAILABLE);
         }
     }
 
-    private static String textReply(String operation, JsonNode body) throws IOException {
+    private static String textReply(String operation, JsonNode body, long startedNanos) throws IOException {
         if (body == null || body.isMissingNode() || body.isNull()) {
-            LOG.warn("gemini_invalid_response request_id={} operation={} reason=envelope_null", requestId(), operation);
+            LOG.warn("gemini_invalid_response request_id={} operation={} elapsed_ms={} reason=envelope_null",
+                    requestId(), operation, elapsedMs(startedNanos));
             throw invalidReply();
         }
         var candidates = body.path("candidates");
         if (!candidates.isArray() || candidates.isEmpty()) {
             String blockReason = body.path("promptFeedback").path("blockReason").asText("-");
-            LOG.warn("gemini_invalid_response request_id={} operation={} reason=missing_candidates block_reason={}",
-                    requestId(), operation, sanitizeToken(blockReason));
+            LOG.warn("gemini_invalid_response request_id={} operation={} elapsed_ms={} reason=missing_candidates block_reason={}",
+                    requestId(), operation, elapsedMs(startedNanos), sanitizeToken(blockReason));
             throw invalidReply();
         }
         var candidate = candidates.path(0);
         String finishReason = candidate.path("finishReason").asText("");
         var parts = candidate.path("content").path("parts");
+        var usage = body.path("usageMetadata");
         if (!"STOP".equals(finishReason)) {
-            var usage = body.path("usageMetadata");
             boolean tokenLimit = "MAX_TOKENS".equals(finishReason);
-            LOG.warn("gemini_invalid_response request_id={} operation={} reason={} finish_reason={} prompt_tokens={} candidate_tokens={} thought_tokens={}",
-                    requestId(), operation, tokenLimit ? "max_tokens" : "unexpected_finish_reason", sanitizeToken(finishReason),
+            LOG.warn("gemini_invalid_response request_id={} operation={} elapsed_ms={} reason={} finish_reason={} prompt_tokens={} candidate_tokens={} thought_tokens={}",
+                    requestId(), operation, elapsedMs(startedNanos), tokenLimit ? "max_tokens" : "unexpected_finish_reason", sanitizeToken(finishReason),
                     usage.path("promptTokenCount").asInt(-1),
                     usage.path("candidatesTokenCount").asInt(-1),
                     usage.path("thoughtsTokenCount").asInt(-1));
             throw tokenLimit ? new ProviderFailure(Issue.TOKEN_LIMIT) : invalidReply();
         }
         if (!parts.isArray()) {
-            LOG.warn("gemini_invalid_response request_id={} operation={} reason=parts_not_array", requestId(), operation);
+            LOG.warn("gemini_invalid_response request_id={} operation={} elapsed_ms={} reason=parts_not_array",
+                    requestId(), operation, elapsedMs(startedNanos));
             throw invalidReply();
         }
 
@@ -289,19 +304,28 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
                     if (!keys.isEmpty()) keys.append(',');
                     keys.append(sanitizeToken(k));
                 });
-                LOG.warn("gemini_invalid_response request_id={} operation={} reason=non_text_part part_keys={}",
-                        requestId(), operation, keys.isEmpty() ? "-" : keys.toString());
+                LOG.warn("gemini_invalid_response request_id={} operation={} elapsed_ms={} reason=non_text_part part_keys={}",
+                        requestId(), operation, elapsedMs(startedNanos), keys.isEmpty() ? "-" : keys.toString());
                 throw invalidReply();
             }
             textParts++;
             answer.append(part.path("text").textValue());
         }
         if (answer.toString().isBlank()) {
-            LOG.warn("gemini_invalid_response request_id={} operation={} reason=blank_text thought_parts={} text_parts={}",
-                    requestId(), operation, thoughtParts, textParts);
+            LOG.warn("gemini_invalid_response request_id={} operation={} elapsed_ms={} reason=blank_text thought_parts={} text_parts={}",
+                    requestId(), operation, elapsedMs(startedNanos), thoughtParts, textParts);
             throw invalidReply();
         }
+        LOG.info("gemini_call_completed request_id={} operation={} elapsed_ms={} prompt_tokens={} candidate_tokens={} thought_tokens={}",
+                requestId(), operation, elapsedMs(startedNanos),
+                usage.path("promptTokenCount").asInt(-1),
+                usage.path("candidatesTokenCount").asInt(-1),
+                usage.path("thoughtsTokenCount").asInt(-1));
         return answer.toString();
+    }
+
+    private static long elapsedMs(long startedNanos) {
+        return Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
     }
 
     private static String requestId() {

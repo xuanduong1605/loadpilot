@@ -42,7 +42,7 @@ function notify() {
   listeners.forEach(listener => listener());
 }
 
-export function subscribeExperimentNames(listener: () => void) {
+function subscribeExperimentNames(listener: () => void) {
   listeners.add(listener);
   if (typeof window !== 'undefined') {
     const onStorage = (event: StorageEvent) => {

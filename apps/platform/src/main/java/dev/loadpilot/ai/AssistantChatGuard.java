@@ -28,9 +28,13 @@ final class AssistantChatGuard {
             "(?i)(?:\\b(?:per[-\\s](?:check|endpoint|request|url)|individual|separate|isolat\\w*|break\\s*down|breakdown|group\\w*)\\b[\\s\\S]{0,80}\\b(?:p90|p95|p99|percentiles?|latenc(?:y|ies))\\b"
             + "|\\b(?:p90|p95|p99|percentiles?)\\b[\\s\\S]{0,60}\\b(?:per[-\\s](?:check|endpoint|request|url)|by\\s+tag|from\\s+tags?)\\b)");
     private static final Pattern AGGREGATE_ONLY_ACKNOWLEDGED = Pattern.compile(
-            "(?i)(?:aggregate[-\\s]only|only\\s+(?:record|expose|show|provide|report)s?\\s+aggregate|does\\s+not\\s+(?:break\\s*down|expose|isolate|provide|group|report)\\s+per[-\\s](?:check|endpoint|tag)|not\\s+per[-\\s](?:check|endpoint|tag)|no\\s+per[-\\s](?:check|endpoint|tag))");
+            "(?i)(?:aggregate[-\\s]only"
+            + "|only\\s+(?:record|expose|show|provide|report|store)s?\\s+aggregate"
+            + "|aggregate(?:[-\\s]+(?:http|latency|request))?\\s+(?:percentiles?|metrics?)"
+            + "|(?:does\\s+not|doesn't|do\\s+not|don't|cannot|can't|will\\s+not|won't|no|not)\\s+(?:[a-z]+\\s+){0,3}(?:per[-\\s](?:check|endpoint|operation|request|tag)|tag[-\\s]grouped|by\\s+tag)"
+            + "|loadpilot\\s+metric\\s+granularity\\s+note)");
     private static final String AGGREGATE_METRIC_NOTE =
-            "\n\n> **Loadpilot metric granularity note:** Loadpilot run views, SLO verdicts, and reports record aggregate HTTP percentiles (overall p90/p95/p99) across the measurement window—not per-check or tag-grouped percentiles. Keep the same SLO and approved script by default; to isolate per-check latency, run separately approved single-check diagnostic scripts as matched runs under the same SLO, or inspect a verified external telemetry or trace source.";
+            "\n\n> **Loadpilot metric granularity note:** Loadpilot run views, SLO verdicts, and reports record aggregate HTTP percentiles (overall p90/p95/p99) across the measurement window—not per-check or tag-grouped percentiles. Keep the same SLO and approved script by default; to diagnose an individual check, run separately approved single-check endpoint-diagnostic scripts (noting any `iterations/s` vs. `requests/s` difference) or inspect a verified external telemetry or trace source.";
     private static final List<String> NON_SCRIPT_LANGUAGES = List.of("promql", "yaml", "yml", "json", "bash", "sh", "shell", "sql", "csv", "html", "xml", "text", "txt");
 
     private AssistantChatGuard() {}

@@ -38,6 +38,11 @@ management:
 platform:
   execution:
     monitor-enabled: ${EXECUTION_MONITOR_ENABLED:false}
+    worker-token-renewal-enabled: ${EXECUTION_WORKER_TOKEN_RENEWAL_ENABLED:false}
+    worker-token-renewal-check-interval-ms: ${EXECUTION_WORKER_TOKEN_RENEWAL_CHECK_INTERVAL_MS:300000}
+    worker-token-renewal-initial-delay-ms: ${EXECUTION_WORKER_TOKEN_RENEWAL_INITIAL_DELAY_MS:60000}
+    worker-token-renewal-before-expiry-seconds: ${EXECUTION_WORKER_TOKEN_RENEWAL_BEFORE_EXPIRY_SECONDS:1800}
+    worker-token-renewal-duration-seconds: ${EXECUTION_WORKER_TOKEN_RENEWAL_DURATION_SECONDS:3600}
     cluster-grants-json: ${EXECUTION_CLUSTER_GRANTS_JSON:}
     destinations-json: ${EXECUTION_DESTINATIONS_JSON:}
     runtime-policy-json: ${EXECUTION_RUNTIME_POLICY_JSON:}

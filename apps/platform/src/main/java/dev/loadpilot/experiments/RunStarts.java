@@ -47,19 +47,6 @@ public class RunStarts {
             this(gate, message, existingRunId, workerState, workerTokenExpiresAt, workerTokenExpiringSoon,
                     runtimeProfileSha256, runtimeEvidenceValidUntil, null, null, null);
         }
-        public Readiness(Gate gate, String message, UUID existingRunId, WorkerCredentialVerifier.State workerState,
-                         Instant workerTokenExpiresAt, boolean workerTokenExpiringSoon,
-                         String runtimeProfileSha256, Instant runtimeEvidenceValidUntil, String runtimeEvidenceFailureKind) {
-            this(gate, message, existingRunId, workerState, workerTokenExpiresAt, workerTokenExpiringSoon,
-                    runtimeProfileSha256, runtimeEvidenceValidUntil, runtimeEvidenceFailureKind, null, null);
-        }
-        public Readiness(Gate gate, String message, UUID existingRunId, WorkerCredentialVerifier.State workerState,
-                         Instant workerTokenExpiresAt, boolean workerTokenExpiringSoon,
-                         String runtimeProfileSha256, Instant runtimeEvidenceValidUntil, String runtimeEvidenceFailureKind,
-                         Integer runtimeEvidenceVerifiedNodes) {
-            this(gate, message, existingRunId, workerState, workerTokenExpiresAt, workerTokenExpiringSoon,
-                    runtimeProfileSha256, runtimeEvidenceValidUntil, runtimeEvidenceFailureKind, runtimeEvidenceVerifiedNodes, null);
-        }
     }
     public static class Unavailable extends RuntimeException {
         private final Gate gate;

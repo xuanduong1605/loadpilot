@@ -12,11 +12,14 @@ public class ProjectApi {
     private final ProjectStore projects;
     private final WorkerCredentialVerifier verifier;
     private final SystemInspector inspector;
+    private final WorkerTokenRenewer renewer;
 
-    public ProjectApi(ProjectStore projects, WorkerCredentialVerifier verifier, SystemInspector inspector) {
+    public ProjectApi(ProjectStore projects, WorkerCredentialVerifier verifier, SystemInspector inspector,
+                      WorkerTokenRenewer renewer) {
         this.projects = projects;
         this.verifier = verifier;
         this.inspector = inspector;
+        this.renewer = renewer;
     }
 
     @GetMapping
@@ -57,6 +60,11 @@ public class ProjectApi {
             Principal actor) {
         TransportGuards.requireSecureTransport(request);
         return projects.saveWorker(namespace, input, verifier, actor == null ? "system" : actor.getName());
+    }
+
+    @PostMapping("/{namespace}/worker/renew")
+    WorkerTokenRenewer.Outcome renewWorker(@PathVariable String namespace, Principal actor) {
+        return renewer.renewProjectNow(namespace, actor == null ? null : actor.getName());
     }
 
     @GetMapping("/{namespace}/discover-services")

@@ -1,12 +1,8 @@
-import { Suspense } from 'react';
+import type { Metadata } from 'next';
 import { ProjectsWorkspace } from '../../../features/projects/projects-workspace';
 
-export const metadata = { title: 'Projects | Loadpilot' };
+export const metadata: Metadata = { title: 'Projects | Loadpilot' };
 
 export default function ProjectsPage() {
-  return (
-    <Suspense fallback={<p role="status">Loading projects…</p>}>
-      <ProjectsWorkspace />
-    </Suspense>
-  );
+  return <ProjectsWorkspace />;
 }

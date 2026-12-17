@@ -100,7 +100,11 @@ async function main() {
           runtimeEvidenceVerifiedNodes: 2,
         });
       }
-      if (reviewMode === 'RENEWAL' && p.endsWith('/start-readiness')) return send({ gate: 'WORKER_CONNECTION_NOT_READY', message: 'Renew token' });
+      if (reviewMode === 'RENEWAL' && p.endsWith('/start-readiness')) return send({
+        gate: 'WORKER_CONNECTION_NOT_READY',
+        message: 'The saved worker token expired at 2026-12-16T08:00:00Z UTC. Renew it in service worker settings.',
+        workerTokenExpiresAt: '2026-12-16T08:00:00Z',
+      });
       if (reviewMode === 'SHORT_VALIDITY' && p.endsWith('/start-readiness')) return send({
         gate: 'RUNTIME_EVIDENCE_MISSING',
         message: 'Signed runtime probe receipt is still valid until ' + validUntil + ', before run budget deadline.',
@@ -178,7 +182,12 @@ async function main() {
     assert.match(await page.locator('body').innerText(), /Run budget deadline:/);
     reviewMode = 'RENEWAL';
     await page.reload({ waitUntil: 'networkidle' });
+    await page.getByText('Windowed resource SLO unsupported on this HTTP-only worker').first().waitFor();
+    const renewalText = await page.locator('body').innerText();
+    assert.doesNotMatch(renewalText, /Insufficient data\.Recheck resources/);
+    assert.doesNotMatch(renewalText, /Worker token expires:/);
     await page.getByText('Use a secure connection').first().waitFor();
+    assert.match(renewalText, /http:\/\/127\.0\.0\.1:8080/);
     assert.equal(await page.locator('#edit-worker-token').isDisabled(), true);
     assert.equal(await page.locator('#worker-execution-token').count(), 0);
 
@@ -201,6 +210,37 @@ async function main() {
     await page.getByText('Gemini timed out').first().waitFor();
     await page.getByText('Response token limit').first().waitFor();
     assert.equal(await page.getByRole('button', { name: 'Retry' }).count(), 2);
+
+    // Desktop (1280px) Compare & Export: open Assistant side panel -> Shift+Tab -> Escape closes panel and returns focus to toggle.
+    await page.setViewportSize({ width: 1280, height: 840 });
+    await page.goto(base + '/comparisons/', { waitUntil: 'networkidle' });
+    await page.locator('#assistant-dock-toggle').click();
+    await page.locator('#assistant-dock-panel').waitFor();
+    await page.waitForTimeout(100);
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    const desktopDockState = await page.evaluate(() => ({
+      panelCount: document.querySelectorAll('#assistant-dock-panel').length,
+      activeId: document.activeElement?.id ?? '',
+    }));
+    assert.deepEqual(desktopDockState, { panelCount: 0, activeId: 'assistant-dock-toggle' });
+
+    // Desktop nested menu: Escape closes Saved threads dropdown first, then second Escape closes the panel.
+    await page.locator('#assistant-dock-toggle').click();
+    await page.locator('#assistant-dock-panel').waitFor();
+    await page.getByRole('button', { name: 'Saved threads' }).click();
+    await page.getByRole('menu', { name: 'Saved threads' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(50);
+    assert.equal(await page.getByRole('menu', { name: 'Saved threads' }).count(), 0);
+    assert.equal(await page.locator('#assistant-dock-panel').count(), 1);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator('#assistant-dock-panel').count(), 0);
+    assert.equal(await page.evaluate(() => document.activeElement?.id ?? ''), 'assistant-dock-toggle');
+
+    await page.setViewportSize({ width: 390, height: 844 });
 
     // Narrow-viewport script editor: Draft with AI -> Use in editor closes overlay drawer, removes inert, focuses #scenario-name.
     await page.goto(base + '/scenarios/editor/', { waitUntil: 'networkidle' });

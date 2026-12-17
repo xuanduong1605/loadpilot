@@ -46,6 +46,9 @@ export function AssistantDockPanel() {
   const dockRef = useRef<HTMLElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+  const threadsOpenRef = useRef(false);
+  threadsOpenRef.current = threadsOpen;
+  const didMountRef = useRef(false);
 
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 999px)');
@@ -55,34 +58,73 @@ export function AssistantDockPanel() {
     return () => mq.removeEventListener('change', sync);
   }, []);
 
-  // Modal focus management + background inertness when acting as an overlay (<= 999px)
+  // Keyboard & focus management: modal trap on overlay (<= 999px), Escape + focus return on desktop too
   useEffect(() => {
+    const mounted = didMountRef.current;
+    didMountRef.current = true;
     if (!visible) return;
-    if (!isOverlay) return;
 
-    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const capturedOpener = activeEl && !dockRef.current?.contains(activeEl)
+      ? activeEl
+      : document.getElementById('assistant-dock-toggle');
+    openerRef.current = capturedOpener;
+
     const backgroundNodes: HTMLElement[] = [];
-    const main = document.getElementById('main-content');
-    const nav = document.getElementById('workspace-navigation')?.closest('aside');
-    if (main instanceof HTMLElement) backgroundNodes.push(main);
-    if (nav instanceof HTMLElement) backgroundNodes.push(nav);
-    for (const node of backgroundNodes) {
-      node.setAttribute('inert', '');
-      node.setAttribute('aria-hidden', 'true');
+    if (isOverlay) {
+      const main = document.getElementById('main-content');
+      const nav = document.getElementById('workspace-navigation')?.closest('aside');
+      if (main instanceof HTMLElement) backgroundNodes.push(main);
+      if (nav instanceof HTMLElement) backgroundNodes.push(nav);
+      for (const node of backgroundNodes) {
+        node.setAttribute('inert', '');
+        node.setAttribute('aria-hidden', 'true');
+      }
     }
 
-    const focusTimer = window.requestAnimationFrame(() => {
-      const target = dockRef.current?.querySelector<HTMLElement>('textarea, input, button:not([disabled])') ?? closeBtnRef.current;
+    const shouldMoveFocus = isOverlay || mounted;
+    const focusTimer = shouldMoveFocus
+      ? window.requestAnimationFrame(() => {
+          const target = dockRef.current?.querySelector<HTMLElement>('textarea:not([disabled]), input:not([disabled])')
+            ?? dockRef.current?.querySelector<HTMLElement>('button:not([disabled])')
+            ?? closeBtnRef.current;
+          target?.focus({ preventScroll: true });
+        })
+      : 0;
+
+    const restoreOpenerFocus = () => {
+      if (consumeSkipFocusRestore()) return;
+      const target = capturedOpener && document.contains(capturedOpener)
+        ? capturedOpener
+        : document.getElementById('assistant-dock-toggle');
       target?.focus({ preventScroll: true });
-    });
+    };
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (threadsOpenRef.current) {
+          event.preventDefault();
+          setThreadsOpen(false);
+          return;
+        }
+        if (!isOverlay) {
+          // Leave nested or external modal dialogs (e.g. Command Palette) intact.
+          const externalModal = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'))
+            .some(el => !dockRef.current?.contains(el));
+          if (externalModal) return;
+          const active = document.activeElement;
+          const focusInDock = Boolean(dockRef.current && active && dockRef.current.contains(active));
+          const focusOnToggle = active?.id === 'assistant-dock-toggle';
+          if (!focusInDock && !focusOnToggle) return;
+        }
         event.preventDefault();
         close();
+        if (!isOverlay) {
+          window.requestAnimationFrame(restoreOpenerFocus);
+        }
         return;
       }
-      if (event.key !== 'Tab' || !dockRef.current) return;
+      if (!isOverlay || event.key !== 'Tab' || !dockRef.current) return;
       const focusable = Array.from(
         dockRef.current.querySelectorAll<HTMLElement>(
           'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
@@ -104,14 +146,14 @@ export function AssistantDockPanel() {
     window.addEventListener('keydown', onKeyDown);
 
     return () => {
-      window.cancelAnimationFrame(focusTimer);
+      if (focusTimer) window.cancelAnimationFrame(focusTimer);
       window.removeEventListener('keydown', onKeyDown);
       for (const node of backgroundNodes) {
         node.removeAttribute('inert');
         node.removeAttribute('aria-hidden');
       }
-      if (!consumeSkipFocusRestore() && openerRef.current && document.contains(openerRef.current)) {
-        openerRef.current.focus({ preventScroll: true });
+      if (isOverlay) {
+        restoreOpenerFocus();
       }
       openerRef.current = null;
     };
@@ -146,14 +188,9 @@ export function AssistantDockPanel() {
         setThreadsOpen(false);
       }
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setThreadsOpen(false);
-    };
     window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
     };
   }, [threadsOpen]);
 
@@ -213,6 +250,7 @@ export function AssistantDockPanel() {
     <>
       <div className={styles.mobileScrim} aria-hidden="true" onClick={() => close()} />
       <aside
+        id="assistant-dock-panel"
         ref={dockRef}
         className={styles.dock}
         data-dragging={dragging || undefined}

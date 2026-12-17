@@ -4,6 +4,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.context.annotation.*;
 import org.springframework.beans.factory.annotation.Value;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
 import java.time.Clock;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -37,7 +38,7 @@ public class RuntimeAdmissionConfiguration {
                         if (bytes.length > 16384) return null;
                         return new SignedRuntimeEvidence(directory, new String(bytes, StandardCharsets.UTF_8), json, maximumValiditySeconds);
                     }
-                } catch (java.io.IOException | RuntimeException invalid) {
+                } catch (IOException | RuntimeException invalid) {
                     return null;
                 }
             }, state, Clock.systemUTC());

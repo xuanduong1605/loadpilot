@@ -237,5 +237,5 @@
 .emptyBody p { margin: 0; font-size: var(--text-metadata); color: var(--muted); line-height: 1.5; max-width: 58ch; }
 
 @media (max-width: 600px) {
-  .cardHead, .prefRow, .toggleRow, .statusRow, .systemRow, .cardFoot, .originDisclosure { padding-inline: 14px; }
+  .cardHead, .prefRow, .statusRow, .systemRow, .cardFoot, .originDisclosure { padding-inline: 14px; }
 }

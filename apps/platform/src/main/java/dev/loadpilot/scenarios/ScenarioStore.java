@@ -5,6 +5,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.OffsetDateTime;
 import java.util.HexFormat;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -35,13 +36,13 @@ public class ScenarioStore {
                 db.queryForObject("SELECT count(*) FROM scenario", Long.class), offset, limit);
     }
     @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)
-    public java.util.Optional<ScenarioApi.Version> latestApproved(UUID id) {
+    public Optional<ScenarioApi.Version> latestApproved(UUID id) {
         Integer approved = db.queryForObject("""
                 SELECT max(v.version) FROM scenario_version v JOIN scenario_approval a
                   ON a.scenario_id=v.scenario_id AND a.version=v.version AND a.sha256=v.sha256
                 WHERE v.scenario_id=? AND a.policy_version='static-review-v1' AND a.parser_version='8.19.0'
                 """, Integer.class, id);
-        return java.util.Optional.ofNullable(approved).map(number -> version(id, number));
+        return Optional.ofNullable(approved).map(number -> version(id, number));
     }
 
     public ScenarioApi.Version latest(UUID id) {

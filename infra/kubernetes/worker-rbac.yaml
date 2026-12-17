@@ -1,0 +1,50 @@
+# Template only: replace runner namespace and ServiceAccount name before operator review.
+# Grants scoped k6 worker permissions plus self-only TokenRequest renewal
+# (resourceNames restricts token creation strictly to this ServiceAccount).
+# No cluster-admin permissions. Do not apply automatically.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: replace-worker-sa
+  namespace: replace-runner-namespace
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loadpilot-worker-runner
+  namespace: replace-runner-namespace
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, create, patch, delete]
+  - apiGroups: ['']
+    resources: [configmaps]
+    verbs: [get, create, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, create, delete]
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: ['']
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: ['']
+    resources: [serviceaccounts/token]
+    resourceNames: [replace-worker-sa]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loadpilot-worker-runner
+  namespace: replace-runner-namespace
+subjects:
+  - kind: ServiceAccount
+    name: replace-worker-sa
+    namespace: replace-runner-namespace
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: loadpilot-worker-runner
