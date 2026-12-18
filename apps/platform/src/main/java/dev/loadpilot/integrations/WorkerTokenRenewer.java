@@ -246,7 +246,8 @@ public class WorkerTokenRenewer {
                     capitalize(spec.scopeLabel()), spec.label(), outcome.state(), outcome.message());
             return State.AUTHENTICATION_FAILED.name().equals(outcome.state()) ? TickStatus.EXPIRED : TickStatus.FAILED;
         } catch (RuntimeException failure) {
-            log.warn("{} token auto-renewal failed unexpectedly for {}", capitalize(spec.scopeLabel()), spec.label());
+            log.warn("{} token auto-renewal failed unexpectedly for {} exception={}",
+                    capitalize(spec.scopeLabel()), spec.label(), failure.getClass().getSimpleName());
             return TickStatus.FAILED;
         }
     }
