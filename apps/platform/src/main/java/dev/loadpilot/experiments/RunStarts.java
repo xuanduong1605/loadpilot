@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import dev.loadpilot.integrations.WorkerConnections;
 import dev.loadpilot.integrations.WorkerCredentialVerifier;
 import dev.loadpilot.integrations.k6.ExecutionClusterClients;
+import dev.loadpilot.integrations.k6.ExecutionRuntimePolicy;
 import dev.loadpilot.integrations.k6.ExecutionSourcePolicy;
 import dev.loadpilot.integrations.k6.RuntimeAdmission;
 import dev.loadpilot.scenarios.ScriptParser;
@@ -78,6 +79,10 @@ public class RunStarts {
     private final WorkerConnections workers;
     private final RuntimeProbeScopeApi probeScope;
     private final ExecutionSourcePolicy sourcePolicy;
+    @Autowired(required = false)
+    private RuntimeVerificationService runtimeVerification;
+    @Autowired(required = false)
+    private ExecutionRuntimePolicy runtimePolicy;
 
     public RunStarts(RunIntents runs, StartWorkflows workflows, RuntimeAdmission admission,
                      ExperimentSnapshots.Store snapshots, WorkerConnections workers,
@@ -167,6 +172,12 @@ public class RunStarts {
                         "SCOPE_REVIEW_FAILED", null, null, null);
             }
         }
+        if (hasActiveVerificationLease()) {
+            return new Readiness(Gate.RUNTIME_EVIDENCE_MISSING,
+                    "Automatic signed runtime verification is currently probing the worker namespace. Wait for it to finish before starting.",
+                    null, worker.state(), worker.tokenExpiresAt(), worker.expiringSoon(),
+                    profileHash, evidenceValidUntil, "VERIFICATION_IN_PROGRESS", verifiedNodes, runBudgetDeadline);
+        }
         String readyMessage = worker.expiringSoon() ? worker.message() : gate.message();
         return new Readiness(gate, readyMessage, null, worker.state(), worker.tokenExpiresAt(), worker.expiringSoon(),
                 profileHash, evidenceValidUntil, null, verifiedNodes, runBudgetDeadline);
@@ -208,7 +219,21 @@ public class RunStarts {
                         preflight.failureKind());
             }
         }
+        if (hasActiveVerificationLease()) {
+            HttpRequestLog.recordReason("VERIFICATION_IN_PROGRESS");
+            throw new Unavailable(Gate.RUNTIME_EVIDENCE_MISSING,
+                    "Automatic signed runtime verification is currently probing the worker namespace. Wait for it to finish before starting.",
+                    "ACTIVE_EGRESS_POLICY");
+        }
         return workflows.reserve(input,actor); // Run/attempt/intent and queue entry commit together.
+    }
+    private boolean hasActiveVerificationLease() {
+        if (runtimeVerification == null || runtimePolicy == null) return false;
+        try {
+            return runtimeVerification.hasActiveLeaseInNamespace(runtimePolicy.current().namespace());
+        } catch (RuntimeException unconfigured) {
+            return false;
+        }
     }
     private WorkerCredentialVerifier.Check checkWorker(UUID snapshotId) {
         return workers.check(snapshots.get(snapshotId).inputs().target().id());

@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
 
@@ -14,6 +15,10 @@ public class RunStartProcessor {
     private static final Logger log=LoggerFactory.getLogger(RunStartProcessor.class);
     private final StartWorkflows queue;private final RunIntents runs;private final RunDispatch dispatch;private final ExecutionPreflight preflight;private final ExecutionPlans plans;
     private final RuntimeAdmission admission;private final WorkerPreparationService preparation;private final WorkerActivationService activation;private final RunMonitorStore monitor;
+    @Autowired(required = false)
+    private RuntimeVerificationService runtimeVerification;
+    @Autowired(required = false)
+    private ExecutionRuntimePolicy runtimePolicy;
     public RunStartProcessor(StartWorkflows queue,RunIntents runs,RunDispatch dispatch,ExecutionPreflight preflight,ExecutionPlans plans,RuntimeAdmission admission,WorkerPreparationService preparation,WorkerActivationService activation,RunMonitorStore monitor){this.queue=queue;this.runs=runs;this.dispatch=dispatch;this.preflight=preflight;this.plans=plans;this.admission=admission;this.preparation=preparation;this.activation=activation;this.monitor=monitor;}
     @Transactional(propagation=Propagation.NEVER) public boolean tick(){var claim=queue.claimNext();return claim!=null && process(claim);}
     @Transactional(propagation=Propagation.NEVER) public boolean process(UUID id){var claim=queue.claim(id);return claim!=null && process(claim);}
@@ -33,6 +38,15 @@ public class RunStartProcessor {
                 queue.requireOwner(claim);saved=preflight.persist(id,candidate.plan().sha256(),candidate.destination(),queue.actor(id));queue.authorize(claim,saved,grant);
             }else saved=plans.get(id);
             var exact=new K6PlanEnvelope.Prepared(saved.canonicalJson(),saved.sha256());var grant=queue.read(id).admission();
+            if (runtimeVerification != null && runtimePolicy != null) {
+                String ns = null;
+                try { ns = runtimePolicy.current().namespace(); } catch (RuntimeException ignored) {}
+                if (ns != null && runtimeVerification.hasActiveLeaseInNamespace(ns)) {
+                    stage = "RUNTIME_ADMISSION";
+                    throw new RuntimeAdmission.Rejection("ACTIVE_EGRESS_POLICY",
+                            "Worker namespace is reserved by an active automatic runtime verification lease.");
+                }
+            }
             for(var resource:KubernetesWorkerPreparer.Resource.values()){
                 stage="RUNTIME_ADMISSION";
                 check(claim);verify(exact,grant);

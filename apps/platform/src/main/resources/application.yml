@@ -50,6 +50,9 @@ platform:
     runtime-evidence-keys-file: ${EXECUTION_RUNTIME_EVIDENCE_KEYS_FILE:}
     runtime-evidence-keys-json: ${EXECUTION_RUNTIME_EVIDENCE_KEYS_JSON:}
     runtime-evidence-max-validity-seconds: ${EXECUTION_RUNTIME_EVIDENCE_MAX_VALIDITY_SECONDS:900}
+    runtime-verification-refresh-lead-seconds: ${EXECUTION_RUNTIME_VERIFICATION_REFRESH_LEAD_SECONDS:300}
+    runtime-verification-check-interval-ms: ${EXECUTION_RUNTIME_VERIFICATION_CHECK_INTERVAL_MS:15000}
+    runtime-verification-initial-delay-ms: ${EXECUTION_RUNTIME_VERIFICATION_INITIAL_DELAY_MS:10000}
     runtime-cni-namespace: ${EXECUTION_RUNTIME_CNI_NAMESPACE:}
     runtime-cni-daemonset: ${EXECUTION_RUNTIME_CNI_DAEMONSET:}
     runtime-probe-archive-directory: ${EXECUTION_RUNTIME_PROBE_ARCHIVE_DIRECTORY:}

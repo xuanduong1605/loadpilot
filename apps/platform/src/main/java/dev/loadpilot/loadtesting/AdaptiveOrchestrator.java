@@ -57,6 +57,8 @@ public class AdaptiveOrchestrator {
     private final ExecutionSourcePolicy sourcePolicy;
     private final RuntimeAdmission admission;
     private final boolean monitoring;
+    @Autowired(required = false)
+    private RuntimeVerificationService runtimeVerification;
 
     @Autowired
     public AdaptiveOrchestrator(
@@ -271,6 +273,9 @@ public class AdaptiveOrchestrator {
                 var ready = runStarts.readiness(trialSnapshot.id(), false);
                 profileSha = ready.runtimeProfileSha256();
             } catch (RuntimeException ignored) {}
+            if (blocked.gate() == RunStarts.Gate.RUNTIME_EVIDENCE_MISSING && runtimeVerification != null) {
+                runtimeVerification.enqueueForSystem(trialSnapshot.id(), "ADAPTIVE", summary.createdBy());
+            }
             sessions.markWaiting(sessionId, trialSnapshot.id(), blocked.gate().name(), blocked.getMessage(), profileSha);
         } catch (ExperimentDrafts.Problem problem) {
             sessions.markWaiting(sessionId, trialSnapshot.id(), "TRIAL_BLOCKED_" + problem.status(), problem.getMessage(), null);

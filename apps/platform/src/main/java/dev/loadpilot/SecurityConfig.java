@@ -6,12 +6,17 @@ import dev.loadpilot.access.LoginThrottle;
 import dev.loadpilot.access.IdleSessionFilter;
 import dev.loadpilot.access.AccountStatusFilter;
 import dev.loadpilot.access.DatabaseAccounts;
+import dev.loadpilot.access.WorkerVerifierAuthFilter;
+import dev.loadpilot.integrations.k6.RuntimeVerifierStore;
 import dev.loadpilot.shared.HttpRequestLog;
 import javax.sql.DataSource;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.provisioning.JdbcUserDetailsManager;
 import org.springframework.security.authentication.AuthenticationServiceException;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -35,6 +40,26 @@ class SecurityConfig {
     @Bean HttpSessionEventPublisher sessionEvents() { return new HttpSessionEventPublisher(); }
 
     @Bean
+    @Order(1)
+    SecurityFilterChain workerVerificationSecurity(
+            HttpSecurity http,
+            AccessResponses responses,
+            ObjectProvider<RuntimeVerifierStore> verifiersProvider) throws Exception {
+        return http.securityMatcher("/api/workers/runtime-verification/v1/**")
+                .requestCache(cache -> cache.disable())
+                .csrf(csrf -> csrf.disable())
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .addFilterBefore(new WorkerVerifierAuthFilter(verifiersProvider.getIfAvailable(), responses),
+                        UsernamePasswordAuthenticationFilter.class)
+                .authorizeHttpRequests(a -> a.anyRequest().hasRole("VERIFIER_WORKER"))
+                .exceptionHandling(errors -> errors
+                        .authenticationEntryPoint((req, res, ex) -> responses.error(res, 401, "UNAUTHENTICATED", "Worker authentication required."))
+                        .accessDeniedHandler((req, res, ex) -> responses.error(res, 403, "FORBIDDEN", "Worker request not permitted.")))
+                .build();
+    }
+
+    @Bean
+    @Order(2)
     SecurityFilterChain security(HttpSecurity http, AccessResponses responses, AccessAudit audit, JdbcUserDetailsManager users) throws Exception {
         return http.requestCache(cache -> cache.disable())
                 .addFilterAfter(new IdleSessionFilter(responses), SecurityContextHolderFilter.class)
