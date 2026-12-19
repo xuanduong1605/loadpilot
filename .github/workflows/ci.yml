@@ -85,6 +85,16 @@ jobs:
           tar -czf bundle/web.tar.gz -C apps/web/out .
           printf '%s\n' "$GITHUB_SHA" > bundle/COMMIT
           (cd bundle && sha256sum platform.jar web.tar.gz COMMIT deploy-vps.sh > SHA256SUMS)
+          mkdir -p verifier-artifact
+          cp apps/platform/target/platform-0.1.0-SNAPSHOT.jar verifier-artifact/platform.jar
+          (cd verifier-artifact && sha256sum platform.jar > platform.jar.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() && github.ref == 'refs/heads/main'
+        with:
+          name: runtime-verifier-artifact-${{ github.run_attempt }}
+          path: verifier-artifact/
+          if-no-files-found: error
+          retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
