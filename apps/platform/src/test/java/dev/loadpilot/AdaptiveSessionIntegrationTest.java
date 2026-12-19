@@ -37,7 +37,9 @@ class AdaptiveSessionIntegrationTest {
     @Autowired ScenarioStore scenarios;
     @Autowired ExperimentDrafts.Store drafts;
     @Autowired ExperimentSnapshots.Store snapshots;
+    @Autowired RunIntents runs;
     @Autowired AdaptiveSessionStore adaptive;
+    @Autowired AdaptiveOrchestrator orchestrator;
     @Autowired ObjectMapper json;
 
     @Test
@@ -95,6 +97,48 @@ class AdaptiveSessionIntegrationTest {
         assertThatThrownBy(() -> adaptive.recordTrial(second.summary().id(), new AdaptiveSessionStore.RecordTrialRequest(
                 null, 10, 10.0, SloVerdict.Outcome.PASS, UUID.randomUUID(), 30, false, null), "admin"))
                 .isInstanceOf(ExperimentDrafts.Problem.class);
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    void lp01AdaptiveReadinessDerivesBoundedSingleRunTrialSnapshotAndHandlesWaitingAndIdempotentRecording() throws Exception {
+        var adaptiveSnap = createAdaptiveSnapshot();
+
+        // Adaptive readiness endpoint accepts ADAPTIVE_LOAD snapshots (reporting initial rate & bounds)
+        mvc.perform(get("/api/experiments/adaptive/readiness?snapshotId=" + adaptiveSnap.id()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.initialProposedRate").value(10))
+                .andExpect(jsonPath("$.minimumRate").value(10))
+                .andExpect(jsonPath("$.maximumRate").value(50))
+                .andExpect(jsonPath("$.precision").value(5));
+
+        // Derived single-run trial snapshot is valid SINGLE_RUN and rejected by adaptive readiness with MODE_MISMATCH
+        var derived = snapshots.deriveSingleRunTrial(adaptiveSnap.id(), 10, "Trial 1 (10 iter/s)", "admin");
+        assertThat(derived.inputs().mode()).isEqualTo("SINGLE_RUN");
+        assertThat(derived.inputs().measurementRate()).isEqualTo(10);
+        assertThat(derived.inputs().target()).isEqualTo(adaptiveSnap.inputs().target());
+
+        mvc.perform(get("/api/experiments/adaptive/readiness?snapshotId=" + derived.id()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("MODE_MISMATCH"));
+
+        // Advancing an active session without runtime admission configured records a clear waiting diagnostic without failing the session
+        var session = adaptive.create(adaptiveSnap.id(), "admin");
+        var advanced = orchestrator.advanceSession(session.summary().id());
+        assertThat(advanced.summary().status()).isEqualTo("ACTIVE");
+        assertThat(advanced.summary().waitingReason()).isNotBlank();
+        assertThat(advanced.summary().activeTrialSnapshotId()).isNotNull();
+
+        // Idempotent completeActiveTrial ignores duplicate recording of the same real persisted runId
+        var reservedRun = runs.reserve(new RunIntents.Start(derived.id(), UUID.randomUUID(), derived.sha256(), true), "admin");
+        runs.stop(reservedRun.id(), "admin");
+        var rec1 = adaptive.completeActiveTrial(session.summary().id(),
+                new AdaptiveSessionStore.RecordTrialRequest(reservedRun.id(), 10, 10.0, SloVerdict.Outcome.PASS, UUID.randomUUID(), 25, false, "ok"), "admin");
+        var rec2 = adaptive.completeActiveTrial(session.summary().id(),
+                new AdaptiveSessionStore.RecordTrialRequest(reservedRun.id(), 10, 10.0, SloVerdict.Outcome.PASS, UUID.randomUUID(), 25, false, "ok"), "admin");
+        assertThat(rec1.summary().usedTrials()).isEqualTo(1);
+        assertThat(rec2.summary().usedTrials()).isEqualTo(1);
+        assertThat(rec2.trialRunIds().get(1)).isEqualTo(reservedRun.id());
     }
 
     private ExperimentSnapshots.Snapshot createAdaptiveSnapshot() {

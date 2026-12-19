@@ -33,7 +33,9 @@ public class ExperimentLibrary {
             this(id, targetName, scriptName, scriptVersion, revision, status, listedAt, null);
         }
     }
-    public record Page(List<Entry> items, boolean hasMore) {}
+    public record Page(List<Entry> items, boolean hasMore, long total) {
+        public Page(List<Entry> items, boolean hasMore) { this(items, hasMore, items.size()); }
+    }
     public record ComparisonCandidate(Entry entry, UUID snapshotId) {}
 
     private final JdbcTemplate db;
@@ -42,9 +44,46 @@ public class ExperimentLibrary {
 
     @GetMapping
     public Page list(@RequestParam Kind kind, @RequestParam(defaultValue = "0") int offset,
-                     @RequestParam(defaultValue = "20") int limit, Principal operator) {
+                     @RequestParam(defaultValue = "20") int limit,
+                     @RequestParam(required = false) String project, Principal operator) {
         if (offset < 0 || limit < 1 || limit > 100)
             throw new ExperimentDrafts.Problem(400, "Choose a nonnegative offset and a page size from 1 to 100.");
+        String namespace = project == null || project.isBlank() ? null : project.trim();
+        if (namespace != null && !namespace.matches("[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?"))
+            throw new ExperimentDrafts.Problem(400, "Invalid project namespace filter.");
+        String actor = operator.getName();
+        if (namespace == null) {
+            String query = switch (kind) {
+                case DRAFTS -> """
+                    SELECT d.id, t.name AS target_name, sc.name AS script_name, d.scenario_version AS script_version,
+                           d.revision, 'DRAFT' AS status, d.updated_at AS listed_at, d.display_name
+                    FROM experiment_draft d
+                    JOIN registered_target t ON t.id = d.target_id
+                    LEFT JOIN scenario sc ON sc.id = d.scenario_id
+                    WHERE d.created_by = ?
+                    ORDER BY d.updated_at DESC, d.id DESC
+                    LIMIT ? OFFSET ?
+                    """;
+                case SNAPSHOTS -> """
+                    SELECT s.id, s.inputs_json::jsonb #>> '{target,name}' AS target_name,
+                           s.inputs_json::jsonb #>> '{scenario,script,name}' AS script_name,
+                           (s.inputs_json::jsonb #>> '{scenario,script,version}')::integer AS script_version,
+                           s.draft_revision AS revision, 'FINALIZED' AS status, s.created_at AS listed_at, s.display_name
+                    FROM experiment_input_snapshot s
+                    WHERE s.created_by = ? AND s.derived_from_snapshot_id IS NULL
+                    ORDER BY s.created_at DESC, s.id DESC
+                    LIMIT ? OFFSET ?
+                    """;
+                case RUNS -> RUN_ENTRIES + RUN_ORDER;
+            };
+            String countQuery = switch (kind) {
+                case DRAFTS -> "SELECT count(*) FROM experiment_draft d JOIN registered_target t ON t.id = d.target_id WHERE d.created_by = ?";
+                case SNAPSHOTS -> "SELECT count(*) FROM experiment_input_snapshot s WHERE s.created_by = ? AND s.derived_from_snapshot_id IS NULL";
+                case RUNS -> "SELECT count(*) FROM experiment_run r WHERE r.created_by = ?";
+            };
+            long total = count(countQuery, actor);
+            return page(query, limit, total, actor, limit + 1, offset);
+        }
         String query = switch (kind) {
             case DRAFTS -> """
                 SELECT d.id, t.name AS target_name, sc.name AS script_name, d.scenario_version AS script_version,
@@ -52,7 +91,7 @@ public class ExperimentLibrary {
                 FROM experiment_draft d
                 JOIN registered_target t ON t.id = d.target_id
                 LEFT JOIN scenario sc ON sc.id = d.scenario_id
-                WHERE d.created_by = ?
+                WHERE d.created_by = ? AND t.namespace = ?
                 ORDER BY d.updated_at DESC, d.id DESC
                 LIMIT ? OFFSET ?
                 """;
@@ -62,13 +101,19 @@ public class ExperimentLibrary {
                        (s.inputs_json::jsonb #>> '{scenario,script,version}')::integer AS script_version,
                        s.draft_revision AS revision, 'FINALIZED' AS status, s.created_at AS listed_at, s.display_name
                 FROM experiment_input_snapshot s
-                WHERE s.created_by = ?
+                WHERE s.created_by = ? AND s.derived_from_snapshot_id IS NULL AND s.inputs_json::jsonb #>> '{target,namespace}' = ?
                 ORDER BY s.created_at DESC, s.id DESC
                 LIMIT ? OFFSET ?
                 """;
-            case RUNS -> RUN_ENTRIES + RUN_ORDER;
+            case RUNS -> RUN_ENTRIES + " AND s.inputs_json::jsonb #>> '{target,namespace}' = ? " + RUN_ORDER;
         };
-        return page(query, limit, operator.getName(), limit + 1, offset);
+        String countQuery = switch (kind) {
+            case DRAFTS -> "SELECT count(*) FROM experiment_draft d JOIN registered_target t ON t.id = d.target_id WHERE d.created_by = ? AND t.namespace = ?";
+            case SNAPSHOTS -> "SELECT count(*) FROM experiment_input_snapshot s WHERE s.created_by = ? AND s.derived_from_snapshot_id IS NULL AND s.inputs_json::jsonb #>> '{target,namespace}' = ?";
+            case RUNS -> "SELECT count(*) FROM experiment_run r JOIN experiment_input_snapshot s ON s.id = r.snapshot_id WHERE r.created_by = ? AND s.inputs_json::jsonb #>> '{target,namespace}' = ?";
+        };
+        long total = count(countQuery, actor, namespace);
+        return page(query, limit, total, actor, namespace, limit + 1, offset);
     }
 
     /** Filtered batch fetch of same-target completed runs that have a recorded worker result row. */
@@ -123,12 +168,17 @@ public class ExperimentLibrary {
                 operator, baseline, target, limit);
     }
 
-    private Page page(String query, int limit, Object... parameters) {
+    private long count(String query, Object... parameters) {
+        Long value = db.queryForObject(query, Long.class, parameters);
+        return value == null ? 0L : value;
+    }
+
+    private Page page(String query, int limit, long total, Object... parameters) {
         var entries = db.query(query, (row, index) -> new Entry(row.getObject("id", UUID.class),
                 row.getString("target_name"), row.getString("script_name"), row.getObject("script_version", Integer.class),
                 row.getLong("revision"), row.getString("status"), row.getObject("listed_at", OffsetDateTime.class),
                 row.getString("display_name")),
                 parameters);
-        return new Page(entries.subList(0, Math.min(limit, entries.size())), entries.size() > limit);
+        return new Page(entries.subList(0, Math.min(limit, entries.size())), entries.size() > limit, total);
     }
 }

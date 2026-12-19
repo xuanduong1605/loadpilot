@@ -17,6 +17,10 @@ import dev.loadpilot.integrations.k6.KubernetesWorkerLogs;
 import dev.loadpilot.integrations.k6.RuntimeAdmission;
 import dev.loadpilot.measurements.MeasurementService;
 import dev.loadpilot.measurements.ValidityPolicy;
+import dev.loadpilot.scenarios.ScenarioApi;
+import dev.loadpilot.scenarios.ScenarioStore;
+import dev.loadpilot.targets.TargetInput;
+import dev.loadpilot.targets.TargetStore;
 import io.kubernetes.client.openapi.apis.CoreV1Api;
 import io.kubernetes.client.openapi.models.V1ContainerState;
 import io.kubernetes.client.openapi.models.V1ContainerStateTerminated;
@@ -93,6 +97,9 @@ class E2eFixesIntegrationTest {
     @Autowired JdbcTemplate db;
     @Autowired ObjectMapper json;
     @Autowired ExperimentSnapshots.Store snapshots;
+    @Autowired ExperimentDrafts.Store drafts;
+    @Autowired TargetStore targets;
+    @Autowired ScenarioStore scenarios;
     @Autowired RunIntents runs;
     @Autowired RunObservations observations;
     @Autowired RunResults runResults;
@@ -806,6 +813,53 @@ class E2eFixesIntegrationTest {
                 .andExpect(jsonPath("$.errors[0]").value(allOf(
                         containsString("HTTP POST is not supported"),
                         containsString("GET or HEAD"))));
+    }
+
+    @Test
+    void lp12ExperimentLibraryReturnsTrueProjectScopedTotalsBeyondFiveAndExcludesDerivedTrialSnapshots() throws Exception {
+        String nsA = "proj-a-" + UUID.randomUUID().toString().substring(0, 6);
+        String nsB = "proj-b-" + UUID.randomUUID().toString().substring(0, 6);
+        var targetA = targets.create(new TargetInput("SvcA " + nsA, "https://a.invalid", "STAGING", nsA, "dep-a", "app", "c", "m", null), "admin");
+        var targetB = targets.create(new TargetInput("SvcB " + nsB, "https://b.invalid", "STAGING", nsB, "dep-b", "app", "c", "m", null), "admin");
+        var scenario = scenarios.save(null, new ScenarioApi.Input("LibScript " + nsA, "export default function() {}", null), "admin");
+        UUID valId = UUID.randomUUID();
+        db.update("INSERT INTO scenario_validation(id, scenario_id, version, sha256, syntax_valid, policy_accepted, policy_version, parser_version, findings, created_by) VALUES (?,?,?,?, true, true, 'static-review-v1', '8.19.0', '[]'::jsonb, 'admin')",
+                valId, scenario.scenarioId(), scenario.version(), scenario.sha256());
+        db.update("INSERT INTO scenario_approval(id, scenario_id, version, sha256, validation_id, policy_version, parser_version, approved_by) VALUES (?,?,?,?,?, 'static-review-v1', '8.19.0', 'admin')",
+                UUID.randomUUID(), scenario.scenarioId(), scenario.version(), scenario.sha256(), valId);
+
+        var settings = new ExperimentSettingsApi.Settings(1, 20, 30, 5, 250, 0.01, 1, 3, 300);
+        var bounds = new ExecutionBounds(null, 10, 20, 1, 250, 256, 2000, 30, 10, 1);
+        var profile = new LoadProfile(LoadProfile.Mode.SINGLE_RUN, LoadProfile.Shape.STEADY, 5, List.of(new LoadProfile.Stage(30, 5)), 25);
+        var slo = new SloPolicy(SloPolicy.Percentile.P95, 250, 0.01, SloPolicy.SuccessDefinition.HTTP_200_399_WITHOUT_TRANSPORT_ERROR, null, null, null, List.of());
+
+        ExperimentSnapshots.Snapshot lastA = null;
+        for (int i = 0; i < 7; i++) {
+            var draft = drafts.save(null, new ExperimentDrafts.Input(targetA.id(), settings, null, scenario.scenarioId(), scenario.version(), bounds, profile, slo, "A-" + i), "admin");
+            var rev = snapshots.preview(draft.id());
+            lastA = snapshots.finalizeInputs(draft.id(), new ExperimentSnapshots.Finalize(draft.revision(), rev.sha256(), true), "admin");
+        }
+        // Derive a trial snapshot under project A: it MUST NOT inflate user Saved inputs total!
+        snapshots.deriveSingleRunTrial(lastA.id(), 5, "Trial 1", "admin");
+
+        for (int i = 0; i < 2; i++) {
+            var draft = drafts.save(null, new ExperimentDrafts.Input(targetB.id(), settings, null, scenario.scenarioId(), scenario.version(), bounds, profile, slo, "B-" + i), "admin");
+            var rev = snapshots.preview(draft.id());
+            snapshots.finalizeInputs(draft.id(), new ExperimentSnapshots.Finalize(draft.revision(), rev.sha256(), true), "admin");
+        }
+
+        // Page size 5 in project A must return 5 items, hasMore=true, AND true total=7 (not truncated to 5!)
+        mvc.perform(get("/api/experiments/library?kind=SNAPSHOTS&limit=5&offset=0&project=" + nsA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(5))
+                .andExpect(jsonPath("$.hasMore").value(true))
+                .andExpect(jsonPath("$.total").value(7));
+
+        mvc.perform(get("/api/experiments/library?kind=SNAPSHOTS&limit=5&offset=0&project=" + nsB))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.hasMore").value(false))
+                .andExpect(jsonPath("$.total").value(2));
     }
 
     private static String point(String metric, Instant time, double value, String status, String errorCode) {

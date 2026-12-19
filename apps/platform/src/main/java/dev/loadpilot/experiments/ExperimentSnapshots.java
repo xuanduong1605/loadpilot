@@ -134,7 +134,7 @@ public class ExperimentSnapshots {
         @Transactional public Snapshot finalizeInputs(UUID id, Finalize request, String actor) {
             if (!Boolean.TRUE.equals(request.acknowledged())) throw new ExperimentDrafts.Problem(400, "Explicit input review is required.");
             lock(id, true);
-            var existing = db.query("SELECT * FROM experiment_input_snapshot WHERE draft_id=? AND draft_revision=?", mapper(), id, request.revision());
+            var existing = db.query("SELECT * FROM experiment_input_snapshot WHERE draft_id=? AND draft_revision=? AND derived_from_snapshot_id IS NULL", mapper(), id, request.revision());
             if (!existing.isEmpty()) {
                 if (!existing.getFirst().sha256().equals(request.reviewHash())) throw new ExperimentDrafts.Problem(409, "This draft revision already has a different input snapshot. Save a new draft revision before finalizing changed inputs.");
                 return existing.getFirst();
@@ -148,6 +148,67 @@ public class ExperimentSnapshots {
                     snapshotId, id, request.revision(), review.sha256(), encode(review.inputs()), draft.displayName(), actor);
             db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES (?,'EXPERIMENT_INPUTS_FINALIZED','EXPERIMENT',?,'SUCCESS')", actor, snapshotId);
             return get(snapshotId);
+        }
+
+        /**
+         * Derives a bounded immutable single-run trial snapshot at a specific steady arrival rate
+         * from a finalized adaptive or optimization parent snapshot without mutating the parent.
+         */
+        @Transactional public Snapshot deriveSingleRunTrial(UUID parentSnapshotId, int trialRate, String label, String actor) {
+            var parent = get(parentSnapshotId);
+            var base = parent.inputs();
+            if (trialRate < base.settings().minimumRate() || trialRate > base.settings().maximumRate()) {
+                throw new ExperimentDrafts.Problem(400, "Trial load rate (" + trialRate + ") is outside snapshot bounds ["
+                        + base.settings().minimumRate() + ", " + base.settings().maximumRate() + "].");
+            }
+            var trialProfile = new LoadProfile(
+                    LoadProfile.Mode.SINGLE_RUN,
+                    LoadProfile.Shape.STEADY,
+                    trialRate,
+                    java.util.List.of(new LoadProfile.Stage(base.settings().durationSeconds(), trialRate)),
+                    base.measurementSeconds());
+            var trialBounds = new ExecutionBounds(
+                    null,
+                    base.executionBounds().preAllocatedVUs(),
+                    base.executionBounds().maximumVUs(),
+                    base.executionBounds().workerCount(),
+                    base.executionBounds().generatorCpuMillicores(),
+                    base.executionBounds().generatorMemoryMiB(),
+                    base.executionBounds().requestTimeoutMs(),
+                    base.executionBounds().startupTimeoutSeconds(),
+                    base.executionBounds().gracefulStopSeconds(),
+                    base.executionBounds().maximumAttemptsPerRun());
+            var derived = new Inputs(
+                    "experiment-input-v5",
+                    base.draftId(),
+                    base.draftRevision(),
+                    LoadProfile.Mode.SINGLE_RUN.name(),
+                    base.target(),
+                    base.scenario(),
+                    base.settings(),
+                    base.loadUnit(),
+                    trialProfile.executor(),
+                    trialProfile.measurementSeconds(),
+                    base.sloOperator(),
+                    trialBounds,
+                    trialBounds.maximumAttemptSeconds(base.settings()),
+                    trialBounds.reservedAttemptsPerLoad(base.settings()),
+                    trialProfile,
+                    trialRate,
+                    base.sloPolicy());
+            String encoded = encode(derived);
+            String sha = hash(encoded);
+            UUID trialId = UUID.randomUUID();
+            String baseName = parent.displayName() != null && !parent.displayName().isBlank()
+                    ? parent.displayName() : base.target().name();
+            String rawDisplay = baseName + " · " + label;
+            String displayName = rawDisplay.length() > 120 ? rawDisplay.substring(0, 120) : rawDisplay;
+            db.update("""
+                    INSERT INTO experiment_input_snapshot
+                        (id, draft_id, draft_revision, sha256, inputs_json, display_name, created_by, derived_from_snapshot_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """, trialId, base.draftId(), base.draftRevision(), sha, encoded, displayName, actor, parentSnapshotId);
+            return get(trialId);
         }
     }
 }

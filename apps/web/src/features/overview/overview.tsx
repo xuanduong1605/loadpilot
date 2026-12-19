@@ -16,7 +16,7 @@ import { ClusterMetrics } from './cluster-metrics';
 import styles from './overview.module.css';
 
 type ScenarioSummaryPage = { total: number };
-type LibraryPage = { items: Entry[]; hasMore: boolean };
+type LibraryPage = { items: Entry[]; hasMore: boolean; total?: number };
 
 type ActivityItem = {
   id: string;
@@ -39,10 +39,11 @@ export function Overview() {
   const names = useExperimentNames();
   const { checks } = useConnectionChecks();
   const [scriptTotal, setScriptTotal] = useState<number | null>(null);
-  const [runs, setRuns] = useState<{ items: Entry[]; hasMore: boolean } | null>(null);
-  const [snapshots, setSnapshots] = useState<{ items: Entry[]; hasMore: boolean } | null>(null);
+  const [runs, setRuns] = useState<LibraryPage | null>(null);
+  const [snapshots, setSnapshots] = useState<LibraryPage | null>(null);
   const [policy, setPolicy] = useState<ConnectionPolicy | null>(null);
   const [secure, setSecure] = useState<boolean>(true);
+  const projectNamespace = selectedProject?.namespace;
 
   useEffect(() => {
     setSecure(window.isSecureContext);
@@ -53,18 +54,6 @@ export function Overview() {
       .then(res => { if (active) setScriptTotal(res.total); })
       .catch(() => {});
 
-    void api<LibraryPage>('/api/experiments/library?kind=RUNS&limit=5&offset=0', { signal: controller.signal })
-      .then(res => {
-        if (active) setRuns({ items: res.items, hasMore: res.hasMore });
-      })
-      .catch(() => {});
-
-    void api<LibraryPage>('/api/experiments/library?kind=SNAPSHOTS&limit=5&offset=0', { signal: controller.signal })
-      .then(res => {
-        if (active) setSnapshots({ items: res.items, hasMore: res.hasMore });
-      })
-      .catch(() => {});
-
     void api<ConnectionPolicy>('/api/integrations/config', { signal: controller.signal })
       .then(res => { if (active) setPolicy(res); })
       .catch(() => {});
@@ -72,9 +61,28 @@ export function Overview() {
     return () => { active = false; controller.abort(); };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    const scopeParam = projectNamespace ? `&project=${encodeURIComponent(projectNamespace)}` : '';
+
+    void api<LibraryPage>(`/api/experiments/library?kind=RUNS&limit=5&offset=0${scopeParam}`, { signal: controller.signal })
+      .then(res => {
+        if (active) setRuns({ items: res.items, hasMore: res.hasMore, total: res.total });
+      })
+      .catch(() => {});
+
+    void api<LibraryPage>(`/api/experiments/library?kind=SNAPSHOTS&limit=5&offset=0${scopeParam}`, { signal: controller.signal })
+      .then(res => {
+        if (active) setSnapshots({ items: res.items, hasMore: res.hasMore, total: res.total });
+      })
+      .catch(() => {});
+
+    return () => { active = false; controller.abort(); };
+  }, [projectNamespace]);
+
   const targetById = new Map(allTargets.map(t => [t.id, t]));
   const scopedIds = new Set(targets.map(t => t.id));
-  const scopedNames = new Set(targets.map(t => t.name));
   const alerts: ActivityItem[] = [];
 
   if (!secure) {
@@ -88,6 +96,20 @@ export function Overview() {
       showSourceTag: true,
       title: 'Insecure browser context',
       detail: 'Open Loadpilot over HTTPS or direct loopback before entering credentials.',
+      href: '/settings/',
+      linkLabel: 'Open settings',
+    });
+  } else if (policy && policy.secureTransport === false) {
+    alerts.push({
+      id: 'alert-proxied-http',
+      category: 'Alert',
+      tone: 'warning',
+      sortTime: Number.MAX_SAFE_INTEGER,
+      sourceKind: 'platform',
+      source: 'Platform',
+      showSourceTag: true,
+      title: 'Credential writes blocked over HTTP proxy',
+      detail: 'Open Loadpilot on the configured HTTPS site or direct loopback API tunnel (127.0.0.1:8080) to save or rotate tokens.',
       href: '/settings/',
       linkLabel: 'Open settings',
     });
@@ -126,7 +148,7 @@ export function Overview() {
   }
 
   for (const [targetId, check] of Object.entries(checks)) {
-    if (!check || check.pending) continue;
+    if (!check || check.pending || check.busy) continue;
     if (selectedProject && !scopedIds.has(targetId)) continue;
     const status = connectionStatus(check);
     if (status.tone === 'danger' || status.tone === 'warning') {
@@ -148,13 +170,8 @@ export function Overview() {
     }
   }
 
-  const scopedRuns = selectedProject
-    ? (runs?.items ?? []).filter(run => run.targetName != null && scopedNames.has(run.targetName))
-    : (runs?.items ?? []);
-
-  const scopedSnapshots = selectedProject
-    ? (snapshots?.items ?? []).filter(snap => snap.targetName != null && scopedNames.has(snap.targetName))
-    : (snapshots?.items ?? []);
+  const scopedRuns = runs?.items ?? [];
+  const scopedSnapshots = snapshots?.items ?? [];
 
   const events: ActivityItem[] = [];
 
@@ -238,14 +255,14 @@ export function Overview() {
 
   const runsDisplay = runs === null
     ? '—'
-    : selectedProject
-      ? String(scopedRuns.length)
+    : runs.total !== undefined
+      ? String(runs.total)
       : `${runs.items.length}${runs.hasMore ? '+' : ''}`;
 
   const snapshotsDisplay = snapshots === null
     ? '—'
-    : selectedProject
-      ? String(scopedSnapshots.length)
+    : snapshots.total !== undefined
+      ? String(snapshots.total)
       : `${snapshots.items.length}${snapshots.hasMore ? '+' : ''}`;
 
   return (
