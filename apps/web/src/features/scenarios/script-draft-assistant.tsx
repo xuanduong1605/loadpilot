@@ -9,9 +9,27 @@ import type { TargetPage } from '../targets/types';
 import styles from './scenarios.module.css';
 
 type Check = { method: 'GET' | 'HEAD'; expectedStatus: number | null };
-type ScriptDraft = { source: string | null; method: Check['method'] | null; expectedStatus: number | null;
-  errors: string[]; steps?: (Check & { path: string })[] };
+type ScriptDraft = {
+  source: string | null;
+  method: Check['method'] | null;
+  expectedStatus: number | null;
+  errors: string[];
+  steps?: (Check & { path: string })[];
+  requestTimeoutMs?: number | null;
+  resolvedPath?: string | null;
+};
 const PAGE_SIZE = 20;
+
+export function extractGoalPaths(goal: string): string[] {
+  const found: string[] = [];
+  const pattern = /(?:^|[\s"'`([,])(\/[^\s"'`)\],;:]*)/g;
+  for (const match of goal.matchAll(pattern)) {
+    let token = match[1];
+    while (token.length > 1 && /[.,;!?]$/.test(token)) token = token.slice(0, -1);
+    if (token !== '/' && !found.includes(token)) found.push(token);
+  }
+  return found;
+}
 
 export function ScriptDraftAssistant({ readSource, version, disabled, apply, providerName }: {
   readSource: () => string; version: string; disabled: boolean; apply: (source: string) => void; providerName?: string;
@@ -22,7 +40,7 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply, pro
   const [retry, setRetry] = useState(0);
   const [targetsError, setTargetsError] = useState('');
   const [targetId, setTargetId] = useState('');
-  const [timeout, setTimeoutValue] = useState('5000');
+  const [timeout, setTimeoutValue] = useState('2000');
   const [pathText, setPathText] = useState('');
   const [goal, setGoal] = useState('');
   const [busy, setBusy] = useState(false);
@@ -34,7 +52,9 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply, pro
   const timeoutMs = Number(timeout);
   const validTimeout = /^\d+$/.test(timeout) && timeoutMs >= 1 && timeoutMs <= 120000;
   const paths = pathText.split(/\r?\n/).map(path => path.trim()).filter(Boolean);
-  const invalidPaths = paths.length > 4 || paths.some(path => path.length > 512 || !/^\/(?!\/)[^?#\\\s]*$/.test(path));
+  const invalidPaths = paths.length > 4 || paths.some(path => path.length > 512 || !/^\/(?!\/)[^?#\\\s]*$/.test(path) || path.split('/').some(seg => seg === '.' || seg === '..'));
+  const detectedPaths = extractGoalPaths(goal);
+  const missingDetectedPaths = detectedPaths.filter(p => !paths.includes(p));
 
   useEffect(() => {
     if (preselected.current || targetId) return;
@@ -121,18 +141,31 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply, pro
         </span>
       </div>
 
-      <details className={styles.subDisclosure}>
-        <summary>Request paths{paths.length ? ` (${paths.length})` : ' (optional)'}</summary>
-        <div className={`${controls.field} ${styles.disclosureField}`}>
-          <label htmlFor="script-draft-paths">Paths on the selected origin</label>
-          <textarea id="script-draft-paths" className={controls.input} value={pathText} readOnly={disabled || busy} rows={2} maxLength={2051}
-            placeholder={'/health\n/products'} aria-invalid={invalidPaths || undefined} aria-describedby="script-draft-paths-help"
-            onChange={event => { setPathText(event.target.value); clearPreview(); }} />
-          <span id="script-draft-paths-help" className={controls.hint}>{invalidPaths
-            ? 'Up to 4 paths starting with /, no query strings or fragments.'
-            : 'One path per line.'}</span>
-        </div>
-      </details>
+      <div className={controls.field}>
+        <label htmlFor="script-draft-paths">Request paths on selected origin{paths.length ? ` (${paths.length})` : ' (leave blank only for base URL)'}</label>
+        <textarea id="script-draft-paths" className={controls.input} value={pathText} readOnly={disabled || busy} rows={2} maxLength={2051}
+          placeholder={'/actuator/health/readiness\n/products'} aria-invalid={invalidPaths || undefined} aria-describedby="script-draft-paths-help"
+          onChange={event => { setPathText(event.target.value); clearPreview(); }} />
+        <span id="script-draft-paths-help" className={controls.hint}>{invalidPaths
+          ? 'Up to 4 paths starting with /, no query strings, fragments, or dot segments.'
+          : 'One path per line. Loadpilot builds literal URLs locally from these paths; paths stay local and are never sent to Gemini.'}</span>
+        {missingDetectedPaths.length > 0 && (
+          <div className={styles.actions}>
+            <Button
+              className={styles.compactButton}
+              variant="secondary"
+              disabled={disabled || busy}
+              onClick={() => {
+                const merged = [...paths, ...missingDetectedPaths].slice(0, 4);
+                setPathText(merged.join('\n'));
+                clearPreview();
+              }}
+            >
+              Use detected path{missingDetectedPaths.length > 1 ? 's' : ''}: {missingDetectedPaths.join(', ')}
+            </Button>
+          </div>
+        )}
+      </div>
 
       <div className={styles.actions}>
         <Button className={styles.compactButton} variant="secondary" busy={busy}
@@ -145,11 +178,17 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply, pro
 
       {preview && <>
         {preview.draft.steps?.length ? <div className={styles.scriptDraftSteps}>
-          <p className={styles.status}>{preview.draft.steps.length} {preview.draft.steps.length === 1 ? 'request' : 'requests'} per iteration</p>
+          <p className={styles.status}>
+            {preview.draft.steps.length} {preview.draft.steps.length === 1 ? 'request' : 'requests'} per iteration
+            {' · '}timeout {preview.draft.requestTimeoutMs ?? timeoutMs} ms
+          </p>
           <ol aria-label="Proposed request order">{preview.draft.steps.map((step, index) => <li key={index}>
             <strong>{step.method}</strong> <code>{step.path}</code> · HTTP {step.expectedStatus ?? '2xx–3xx'}
           </li>)}</ol>
-        </div> : <p className={styles.status}>{preview.draft.method} · HTTP {preview.draft.expectedStatus ?? '2xx–3xx'}</p>}
+        </div> : <p className={styles.status}>
+          <strong>{preview.draft.method}</strong>{' '}
+          <code>{preview.draft.resolvedPath ?? '/'}</code> (service base URL) · HTTP {preview.draft.expectedStatus ?? '2xx–3xx'} · timeout {preview.draft.requestTimeoutMs ?? timeoutMs} ms
+        </p>}
         <pre className={styles.scriptDraftSource} aria-label="Proposed script source" tabIndex={0}>{preview.draft.source}</pre>
         <div className={styles.actions}>
           <Button className={styles.compactButton} disabled={disabled} onClick={useDraft}>Use in editor</Button>

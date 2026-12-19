@@ -53,8 +53,64 @@ class AssistantScriptDraft {
     record Step(String path, String method, Integer expectedStatus) {}
     record Draft(String source, String method, Integer expectedStatus, ScriptParser.Result review,
                  ScriptParser.Result executionReview, List<String> errors,
-                 @JsonInclude(JsonInclude.Include.NON_NULL) List<Step> steps) {}
+                 @JsonInclude(JsonInclude.Include.NON_NULL) List<Step> steps,
+                 @JsonInclude(JsonInclude.Include.NON_NULL) Integer requestTimeoutMs,
+                 @JsonInclude(JsonInclude.Include.NON_NULL) String resolvedPath) {
+        Draft(String source, String method, Integer expectedStatus, ScriptParser.Result review,
+              ScriptParser.Result executionReview, List<String> errors, List<Step> steps) {
+            this(source, method, expectedStatus, review, executionReview, errors, steps, null, null);
+        }
+    }
     private record Check(String method, Integer expectedStatus) {}
+
+    private static final Pattern GOAL_PATH_TOKEN = Pattern.compile("(?<=^|[\\s\"'`(\\[,])(/[^\\s\"'`)\\],;:]*)");
+
+    static List<String> extractMentionedPaths(String goal) {
+        if (goal == null || goal.isBlank()) return List.of();
+        var matcher = GOAL_PATH_TOKEN.matcher(goal);
+        var found = new ArrayList<String>();
+        while (matcher.find()) {
+            String token = matcher.group(1);
+            while (token.length() > 1 && (token.endsWith(".") || token.endsWith(",") || token.endsWith(";")
+                    || token.endsWith("!") || token.endsWith("?") || token.endsWith(":"))) {
+                token = token.substring(0, token.length() - 1);
+            }
+            if (!found.contains(token)) found.add(token);
+        }
+        return List.copyOf(found);
+    }
+
+    private static void validateMentionedPaths(String goal, URI base, List<String> explicitPaths) {
+        List<String> mentioned = extractMentionedPaths(goal);
+        if (mentioned.isEmpty()) return;
+        for (String token : mentioned) {
+            if (token.startsWith("//") || token.contains("\\") || token.contains("?") || token.contains("#")
+                    || Arrays.stream(token.split("/")).anyMatch(seg -> seg.equals(".") || seg.equals(".."))) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Goal references an unsupported path (" + token + "). Enter valid paths beginning with a single slash, without query strings, fragments, or dot segments.");
+            }
+        }
+        String basePath = base.getPath() == null || base.getPath().isBlank() ? "/" : base.getPath();
+        if (explicitPaths.isEmpty()) {
+            List<String> nonBase = mentioned.stream()
+                    .filter(p -> !p.equals(basePath) && !("/".equals(p) && ("/".equals(basePath) || basePath.isEmpty())))
+                    .toList();
+            if (!nonBase.isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Your goal references explicit path(s) (" + String.join(", ", nonBase)
+                                + "). Enter them in Request paths so Loadpilot constructs the exact local URL instead of substituting the service base URL.");
+            }
+        } else {
+            List<String> mismatched = mentioned.stream()
+                    .filter(p -> !explicitPaths.contains(p))
+                    .toList();
+            if (!mismatched.isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Your goal references path(s) (" + String.join(", ", mismatched)
+                                + ") that do not match the entered Request paths. Align Request paths with the goal before previewing.");
+            }
+        }
+    }
 
     @PostMapping("/api/assistant/script-draft")
     Draft draft(@Valid @RequestBody Input input, Principal operator) {
@@ -73,7 +129,13 @@ class AssistantScriptDraft {
         if (target.archivedAt() != null) throw new ResponseStatusException(HttpStatus.CONFLICT, "Choose a system that is not archived.");
 
         var paths = input.paths() == null ? List.<String>of() : input.paths();
+        String unsupportedOnly = detectUnsupportedMethod(goal);
+        if (unsupportedOnly != null && !SUPPORTED_METHOD.matcher(goal).find()) {
+            return new Draft(null, null, null, null, null, List.of(
+                    "HTTP " + unsupportedOnly + " is not supported for automated script drafts. Loadpilot script drafts support read-only GET or HEAD requests only."), null);
+        }
         URI base = URI.create(target.baseUrl());
+        validateMentionedPaths(goal, base, paths);
         List<String> urls = paths.isEmpty() ? List.of(target.baseUrl()) : paths.stream().map(path -> resolvePath(base, path)).toList();
         String response = suggestions.proposeScript(operator.getName(), goal, schema(paths.size())).require("Continue editing manually or try again later.");
         try {
@@ -102,9 +164,11 @@ class AssistantScriptDraft {
             String source = render(checks, urls, input.requestTimeoutMs());
             var review = parser.parse(source);
             if (!review.policyAccepted()) return new Draft(null, method, expected, review, null, List.of("The script did not pass static review."), steps);
+            String resolvedBasePath = paths.isEmpty() ? (base.getPath() == null || base.getPath().isBlank() ? "/" : base.getPath()) : null;
             var execution = parser.parseExecution(source, target.baseUrl(), input.requestTimeoutMs());
-            return execution.policyAccepted() ? new Draft(source, method, expected, review, execution, List.of(), steps)
-                    : new Draft(null, method, expected, review, execution, List.of("The script did not pass the literal HTTP policy."), steps);
+            return execution.policyAccepted()
+                    ? new Draft(source, method, expected, review, execution, List.of(), steps, input.requestTimeoutMs(), resolvedBasePath)
+                    : new Draft(null, method, expected, review, execution, List.of("The script did not pass the literal HTTP policy."), steps, input.requestTimeoutMs(), resolvedBasePath);
         } catch (JsonProcessingException invalid) {
             throw malformed();
         }
@@ -188,6 +252,7 @@ class AssistantScriptDraft {
     }
 
     private static final Pattern UNSUPPORTED_METHOD = Pattern.compile("(?i)\\b(POST|PUT|PATCH|DELETE|OPTIONS)\\b");
+    private static final Pattern SUPPORTED_METHOD = Pattern.compile("(?i)\\b(GET|HEAD)\\b");
 
     private static String detectUnsupportedMethod(String goal) {
         var matcher = UNSUPPORTED_METHOD.matcher(goal);

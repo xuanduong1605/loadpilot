@@ -76,7 +76,14 @@ export function AssistantRunReport({ id, report, onAsk, disabled }: { id: string
             </div>
           </dl>
           <p className={styles.runNote}>
-            Requested {number.format(report.comparison.requestedIterationsPerSecond)} iter/s. Achieved load is unverified.
+            Requested {number.format(report.comparison.requestedIterationsPerSecond)} iter/s.{' '}
+            {report.comparison.achievedLoadVerified
+              && report.comparison.baselineAchievedIterationsPerSecond != null
+              && report.comparison.candidateAchievedIterationsPerSecond != null
+              ? `Verified achieved load: ${number.format(report.comparison.baselineAchievedIterationsPerSecond)} iter/s (baseline) vs ${number.format(report.comparison.candidateAchievedIterationsPerSecond)} iter/s (candidate).`
+              : report.comparison.baselineAchievedIterationsPerSecond != null || report.comparison.candidateAchievedIterationsPerSecond != null
+                ? `Recorded achieved load: ${report.comparison.baselineAchievedIterationsPerSecond != null ? `${number.format(report.comparison.baselineAchievedIterationsPerSecond)} iter/s` : 'unrecorded'} (baseline) vs ${report.comparison.candidateAchievedIterationsPerSecond != null ? `${number.format(report.comparison.candidateAchievedIterationsPerSecond)} iter/s` : 'unrecorded'} (candidate) — window validity unverified.`
+                : 'Achieved iteration rate is unverified (no valid post-warm-up iteration measurement recorded).'}
           </p>
         </div>
       )}

@@ -202,6 +202,50 @@ class AssistantRunAnalysisTest {
         }
     }
 
+    @Test void lp11ComparisonExposesAuthoritativeAchievedIterationRateDistinctFromHttpThroughput() throws Exception {
+        var provider = mock(AssistantProvider.class);
+        when(provider.analyzeRun(any(), any())).thenReturn("{\"findings\":[]}");
+        var suggestions = newSuggestions(provider);
+        try {
+            var analysis = new AssistantRunAnalysis(json, suggestions);
+            var view = viewWithWholeAndPartial();
+            var other = viewWithWholeAndPartial();
+            var input = fixtureInputs(new SloPolicy(SloPolicy.Percentile.P95, 250, 0.01,
+                    SloPolicy.SuccessDefinition.HTTP_200_399_WITHOUT_TRANSPORT_ERROR, null, null, null, List.of()));
+
+            // Two-request-per-iteration fixture: 3 iter/s achieved while HTTP throughput is 6 req/s
+            Instant start = Instant.now().minusSeconds(40), end = start.plusSeconds(25);
+            var twoReqEv = new MeasurementEvidence(
+                    view.runId(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                    "k6_measurement_window", "POST_WARMUP_MEASUREMENT_WINDOW",
+                    start, end, end, true, 25.0, 1.0, 0L,
+                    3.0, "iterations/s", 3.0, 150L, 0L, 75L, 0L,
+                    false, null, null, 20.0, 40.0, 50.0,
+                    null, null, null, false, false, 150L, 0L, null);
+            var validEval = new SloVerdict.Evaluation(SloVerdict.ALGORITHM_VERSION, SloVerdict.Outcome.PASS,
+                    ValidityPolicy.defaults(), new SloVerdict.ValidityCheck(true, List.of(), true, 150L, 1.0, 0L, false, 1.0),
+                    6.0, 6.0, 0.0, "P95", 40.0, List.of(), "pass");
+            var savedValid = new MeasurementService.SavedVerdict(UUID.randomUUID(), view.runId(), twoReqEv.attemptId(),
+                    twoReqEv.snapshotId(), SloVerdict.ALGORITHM_VERSION, SloVerdict.Outcome.PASS, twoReqEv, validEval,
+                    "a".repeat(64), OffsetDateTime.ofInstant(end, ZoneOffset.UTC));
+
+            var compared = analysis.compare("admin", view, other, input, input, savedValid, savedValid);
+            assertThat(compared.comparison().achievedLoadVerified()).isTrue();
+            assertThat(compared.comparison().baselineAchievedIterationsPerSecond()).isEqualTo(3.0);
+            assertThat(compared.comparison().candidateAchievedIterationsPerSecond()).isEqualTo(3.0);
+            assertThat(compared.observations().getFirst().httpRequestsPerSecond()).isEqualTo(6.0);
+            assertThat(compared.observations().getFirst().achievedIterationsPerSecond()).isEqualTo(3.0);
+
+            // Legacy / missing measurement verdicts remain unverified
+            var legacyCompared = analysis.compare("admin", view, other, input, input, null, null);
+            assertThat(legacyCompared.comparison().achievedLoadVerified()).isFalse();
+            assertThat(legacyCompared.comparison().baselineAchievedIterationsPerSecond()).isNull();
+            assertThat(legacyCompared.comparison().candidateAchievedIterationsPerSecond()).isNull();
+        } finally {
+            suggestions.close();
+        }
+    }
+
     private AssistantSuggestions newSuggestions(AssistantProvider provider) {
         @SuppressWarnings("unchecked")
         ObjectProvider<AssistantProvider> providerRef = mock(ObjectProvider.class);

@@ -99,7 +99,16 @@ export type RunAnalysis = {
     coverageGapReason: string;
     evidenceGapKind?: 'CAPTURED' | 'CAPTURE_OR_PERSISTENCE_FAILED' | 'NOT_CONFIGURED';
   };
-  comparison?: { runId: string; runStatus: string; verdict: string; requestedIterationsPerSecond: number; sloContext?: RunAnalysis['sloContext'] };
+  comparison?: {
+    runId: string;
+    runStatus: string;
+    verdict: string;
+    requestedIterationsPerSecond: number;
+    sloContext?: RunAnalysis['sloContext'];
+    baselineAchievedIterationsPerSecond?: number | null;
+    candidateAchievedIterationsPerSecond?: number | null;
+    achievedLoadVerified?: boolean | null;
+  };
   observations: {
     id: EvidenceId;
     from: string;
@@ -113,6 +122,8 @@ export type RunAnalysis = {
     podSpanSeconds?: number | null;
     k6DurationSeconds?: number | null;
     rateDenominator?: string | null;
+    achievedIterationsPerSecond?: number | null;
+    achievedLoadVerified?: boolean | null;
   }[];
   findings: { hypothesis: string; suggestedCheck: string; evidenceIds: EvidenceId[]; suggestedChange?: SuggestedRunChange }[];
 };

@@ -79,26 +79,16 @@ class ReportExporterTest {
         assertThat(json).contains("[REDACTED]", "23.923456789123");
         assertThat(json).contains("\"sloVerdict\" : \"PASS\"");
         assertThat(json).contains("\"restorationOutcome\" : \"RESTORED\"");
-    }
 
-    @Test
-    void csvCellSanitizerHandlesAllFormulaPrefixesAndQuotes() {
         assertThat(ReportExporter.sanitizeCsvCell("=1+1")).isEqualTo("'=1+1");
         assertThat(ReportExporter.sanitizeCsvCell("+2+2")).isEqualTo("'+2+2");
         assertThat(ReportExporter.sanitizeCsvCell("-3+3")).isEqualTo("'-3+3");
         assertThat(ReportExporter.sanitizeCsvCell("@SUM(A1)")).isEqualTo("'@SUM(A1)");
         assertThat(ReportExporter.sanitizeCsvCell("normal, \"quoted\"")).isEqualTo("\"normal, \"\"quoted\"\"\"");
-    }
 
-    @Test
-    void redactsBasicOpenAiGithubSlackAndAuthorizationSecrets() {
         String raw = "Basic dXNlcjpwYXNzMTIzNDU= sk-liveSecretKey1234567890 ghp_1234567890abcdefghij1234 xoxb-123456-abcdef Authorization: CustomTokenValue99";
         String redacted = ReportExporter.redactSecrets(raw);
-        assertThat(redacted).doesNotContain("dXNlcjpwYXNzMTIzNDU");
-        assertThat(redacted).doesNotContain("sk-liveSecretKey");
-        assertThat(redacted).doesNotContain("ghp_1234567890");
-        assertThat(redacted).doesNotContain("xoxb-123456");
-        assertThat(redacted).doesNotContain("CustomTokenValue99");
-        assertThat(redacted).contains("[REDACTED]");
+        assertThat(redacted).doesNotContain("dXNlcjpwYXNzMTIzNDU", "sk-liveSecretKey", "ghp_1234567890", "xoxb-123456", "CustomTokenValue99")
+                .contains("[REDACTED]");
     }
 }

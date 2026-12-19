@@ -77,19 +77,33 @@ class AssistantRunAnalysis {
                        @JsonInclude(JsonInclude.Include.NON_NULL) Double p99LatencyMs,
                        @JsonInclude(JsonInclude.Include.NON_NULL) Double podSpanSeconds,
                        @JsonInclude(JsonInclude.Include.NON_NULL) Double k6DurationSeconds,
-                       @JsonInclude(JsonInclude.Include.NON_NULL) String rateDenominator) {
+                       @JsonInclude(JsonInclude.Include.NON_NULL) String rateDenominator,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Double achievedIterationsPerSecond,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean achievedLoadVerified) {
         Observation(EvidenceId id, Instant from, Instant until, long httpRequests, double p95LatencyMs,
                     double httpFailureRatio, Double httpRequestsPerSecond) {
-            this(id, from, until, httpRequests, p95LatencyMs, httpFailureRatio, httpRequestsPerSecond, null, null, null, null, null);
+            this(id, from, until, httpRequests, p95LatencyMs, httpFailureRatio, httpRequestsPerSecond, null, null, null, null, null, null, null);
         }
         Observation(EvidenceId id, Instant from, Instant until, long httpRequests, double p95LatencyMs,
                     double httpFailureRatio, Double httpRequestsPerSecond, Double p90LatencyMs, Double p99LatencyMs) {
-            this(id, from, until, httpRequests, p95LatencyMs, httpFailureRatio, httpRequestsPerSecond, p90LatencyMs, p99LatencyMs, null, null, null);
+            this(id, from, until, httpRequests, p95LatencyMs, httpFailureRatio, httpRequestsPerSecond, p90LatencyMs, p99LatencyMs, null, null, null, null, null);
+        }
+        Observation(EvidenceId id, Instant from, Instant until, long httpRequests, double p95LatencyMs,
+                    double httpFailureRatio, Double httpRequestsPerSecond, Double p90LatencyMs, Double p99LatencyMs,
+                    Double podSpanSeconds, Double k6DurationSeconds, String rateDenominator) {
+            this(id, from, until, httpRequests, p95LatencyMs, httpFailureRatio, httpRequestsPerSecond, p90LatencyMs, p99LatencyMs, podSpanSeconds, k6DurationSeconds, rateDenominator, null, null);
         }
     }
     record Finding(String hypothesis, String suggestedCheck, List<EvidenceId> evidenceIds,
                    @JsonInclude(JsonInclude.Include.NON_NULL) SuggestedChange suggestedChange) {}
-    record Comparison(UUID runId, String runStatus, String verdict, int requestedIterationsPerSecond, SloContext sloContext) {}
+    record Comparison(UUID runId, String runStatus, String verdict, int requestedIterationsPerSecond, SloContext sloContext,
+                      @JsonInclude(JsonInclude.Include.NON_NULL) Double baselineAchievedIterationsPerSecond,
+                      @JsonInclude(JsonInclude.Include.NON_NULL) Double candidateAchievedIterationsPerSecond,
+                      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean achievedLoadVerified) {
+        Comparison(UUID runId, String runStatus, String verdict, int requestedIterationsPerSecond, SloContext sloContext) {
+            this(runId, runStatus, verdict, requestedIterationsPerSecond, sloContext, null, null, null);
+        }
+    }
     record Report(Status status, String runStatus, String verdict, List<Observation> observations, List<Finding> findings,
                   @JsonInclude(JsonInclude.Include.NON_NULL) Comparison comparison,
                   @JsonInclude(JsonInclude.Include.NON_NULL) Issue providerIssue,
@@ -131,10 +145,15 @@ class AssistantRunAnalysis {
         requireCollected(candidate);
         if (!comparable(first, second)) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                 "Choose runs with the same registered system revision, script content, requested load, and measurement and execution settings.");
-        var comparison = new Comparison(candidate.runId(), candidate.status(), candidate.verdict(), first.measurementRate(), buildSloContext(second, candidateVerdict));
-        var paired = new ArrayList<Observation>();
         var firstMeasure = measurementObservation(baselineVerdict, EvidenceId.MEASUREMENT_WINDOW);
         var secondMeasure = measurementObservation(candidateVerdict, EvidenceId.COMPARISON_MEASUREMENT_WINDOW);
+        Double baseAchieved = firstMeasure.map(Observation::achievedIterationsPerSecond).orElse(null);
+        Double candAchieved = secondMeasure.map(Observation::achievedIterationsPerSecond).orElse(null);
+        boolean achievedVerified = firstMeasure.map(o -> Boolean.TRUE.equals(o.achievedLoadVerified())).orElse(false)
+                && secondMeasure.map(o -> Boolean.TRUE.equals(o.achievedLoadVerified())).orElse(false);
+        var comparison = new Comparison(candidate.runId(), candidate.status(), candidate.verdict(), first.measurementRate(),
+                buildSloContext(second, candidateVerdict), baseAchieved, candAchieved, achievedVerified);
+        var paired = new ArrayList<Observation>();
         boolean matchedMeasurement = firstMeasure.isPresent() && secondMeasure.isPresent();
         if (matchedMeasurement) {
             paired.add(firstMeasure.get());
@@ -230,6 +249,8 @@ class AssistantRunAnalysis {
             if (item.podSpanSeconds() != null) observation.put("podSpanSeconds", item.podSpanSeconds());
             if (item.k6DurationSeconds() != null) observation.put("k6DurationSeconds", item.k6DurationSeconds());
             if (item.rateDenominator() != null) observation.put("rateDenominator", item.rateDenominator());
+            if (item.achievedIterationsPerSecond() != null) observation.put("achievedIterationsPerSecond", item.achievedIterationsPerSecond());
+            if (item.achievedLoadVerified() != null) observation.put("achievedLoadVerified", item.achievedLoadVerified());
         }
         return evidence;
     }
@@ -289,9 +310,17 @@ class AssistantRunAnalysis {
                 && nonnegative(ev.p95LatencyMs()) && ratio(ev.errorRatio())
                 && validWindow(ev.windowStartAt(), ev.windowEndAt())) {
             double winSecs = Duration.between(ev.windowStartAt(), ev.windowEndAt()).toMillis() / 1000.0;
+            // Authoritative iteration rate comes strictly from saved achievedLoadRate when unit is iterations/s; never derive from httpRequestsPerSecond.
+            Double achievedIter = ("iterations/s".equals(ev.requestedLoadUnit()) && nonnegative(ev.achievedLoadRate()))
+                    ? ev.achievedLoadRate() : null;
+            boolean validVerdict = savedVerdict.evaluation() != null
+                    && savedVerdict.evaluation().validity() != null
+                    && savedVerdict.evaluation().validity().valid();
+            boolean verified = achievedIter != null && validVerdict && !ev.generatorSaturated();
             return Optional.of(new Observation(id, ev.windowStartAt(), ev.windowEndAt(),
                     ev.totalRequests(), ev.p95LatencyMs(), ev.errorRatio(), ev.totalThroughputRps(),
-                    ev.p90LatencyMs(), ev.p99LatencyMs(), null, winSecs, "measurement_window_seconds"));
+                    ev.p90LatencyMs(), ev.p99LatencyMs(), null, winSecs, "measurement_window_seconds",
+                    achievedIter, verified));
         }
         return Optional.empty();
     }

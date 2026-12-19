@@ -77,17 +77,14 @@ class AssistantChatGuardTest {
                 .contains("single-check endpoint-diagnostic scripts");
     }
 
-    @Test void doesNotAppendMetricNoteWhenReplyAlreadyClarifiesAggregateOnlyTelemetry() {
-        String reply = """
+    @Test void doesNotDuplicateAggregateMetricGranularityNoteWhenAlreadyExplained() {
+        String direct = """
                 Loadpilot only records aggregate HTTP percentiles (not per-check or tag-grouped percentiles). To isolate p99 per check under the same SLO, run separately approved matched runs rather than relying on k6 request tags.
                 """;
-        assertThat(AssistantChatGuard.sanitize(reply)).isEqualTo(reply);
-    }
-
-    @Test void doesNotDuplicateMetricNoteWhenReplyExplainsAggregatePercentilesAndWhyTagsCannotIsolatePerCheckP99() {
-        String reply = """
+        String explanatory = """
                 There is no saved per-check p99 panel; LoadPilot stores aggregate percentiles across all requests in the window, so adding k6 tags will not separate per-endpoint latency in run reports. Run separate single-check endpoint-diagnostic scripts instead, noting that 3 iterations/s with 1 check sends ~3 req/s rather than ~6 req/s.
                 """;
-        assertThat(AssistantChatGuard.sanitize(reply)).isEqualTo(reply);
+        assertThat(AssistantChatGuard.sanitize(direct)).isEqualTo(direct);
+        assertThat(AssistantChatGuard.sanitize(explanatory)).isEqualTo(explanatory);
     }
 }

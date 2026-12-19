@@ -385,7 +385,7 @@ class AssistantIntegrationTest {
                 && schema.at("/properties/profile/properties/stages/items/properties/targetRate/type").asText().equals("integer")));
     }
 
-    @Test void proposesOnlyMentionedFieldsWithoutACompletedSettingsForm() throws Exception {
+    @Test void proposesOnlyMentionedFieldsAndChecksBoundsWithoutACompletedSettingsForm() throws Exception {
         long turnsBefore = db.queryForObject("SELECT count(*) FROM assistant_turn", Long.class);
         String goal = "Use at most 20 iterations/s and a 2% error ratio.";
         when(provider.proposeSettings(eq(goal), any())).thenReturn("""
@@ -398,15 +398,12 @@ class AssistantIntegrationTest {
                 .andExpect(jsonPath("$.errors.length()").value(0))
                 .andExpect(jsonPath("$.preview").doesNotExist());
         assertThat(db.queryForObject("SELECT count(*) FROM assistant_turn", Long.class)).isEqualTo(turnsBefore);
-    }
 
-    @Test void checksFieldBoundsWithoutACompletedSettingsForm() throws Exception {
-        String goal = "Preview a generator with too much memory.";
-        when(provider.proposeSettings(eq(goal), any())).thenReturn("""
+        String overMemGoal = "Preview a generator with too much memory.";
+        when(provider.proposeSettings(eq(overMemGoal), any())).thenReturn("""
                 {"changes":[{"field":"generatorMemoryMiB","value":4097}]}
                 """);
-        var request = json.createObjectNode().put("goal", goal).putNull("current");
-        mvc.perform(settingsDraft(request)).andExpect(status().isOk())
+        mvc.perform(settingsDraft(json.createObjectNode().put("goal", overMemGoal).putNull("current"))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.preview").doesNotExist())
                 .andExpect(jsonPath("$.errors[0]", containsString("executionBounds.generatorMemoryMiB")));
     }
@@ -501,6 +498,31 @@ class AssistantIntegrationTest {
                 .andExpect(jsonPath("$.source").doesNotExist()).andExpect(jsonPath("$.errors[0]", containsString("each path in order")));
         mvc.perform(scriptDraft(goal, target, 750, paths)).andExpect(status().isBadGateway());
         mvc.perform(scriptDraft(goal, target, 750, paths)).andExpect(status().isBadGateway());
+    }
+
+    @Test void lp06RejectsSilentBaseUrlSubstitutionWhenGoalMentionsExplicitPathOrMismatches() throws Exception {
+        UUID target = scriptTarget(false);
+        // Goal mentions /actuator/health/readiness while Request paths is empty -> reject 400 with zero Gemini calls
+        mvc.perform(scriptDraft("GET /actuator/health/readiness and check for HTTP 200.", target, 2000))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message", containsString("/actuator/health/readiness")));
+        // Goal mentions /actuator/health/readiness while Request paths has /products -> mismatch 400
+        mvc.perform(scriptDraft("GET /actuator/health/readiness and check for HTTP 200.", target, 2000, List.of("/products")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message", containsString("do not match")));
+        // Goal mentions traversal path -> 400
+        mvc.perform(scriptDraft("GET /health/../secret expecting 200", target, 2000))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(provider);
+
+        // Matching explicit path succeeds and constructs exact local URL
+        String goal = "GET /actuator/health/readiness and check for HTTP 200.";
+        when(provider.proposeScript(eq(goal), any())).thenReturn("{\"steps\":[{\"method\":\"GET\",\"expectedStatus\":200}]}");
+        mvc.perform(scriptDraft(goal, target, 2000, List.of("/actuator/health/readiness")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.requestTimeoutMs").value(2000))
+                .andExpect(jsonPath("$.steps[0].path").value("/actuator/health/readiness"))
+                .andExpect(jsonPath("$.source", containsString("https://draft-fixture.invalid/actuator/health/readiness")));
     }
 
     private MockHttpServletRequestBuilder scriptDraft(String goal, UUID target, Number timeout) throws Exception {
