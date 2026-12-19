@@ -3,12 +3,15 @@ package dev.loadpilot.integrations.k6;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.*;
 import java.security.spec.X509EncodedKeySpec;
 import java.time.*;
 import java.util.*;
+import static java.nio.file.StandardOpenOption.*;
 
 /** Verifies an operator-trusted probe issuer, not an operator's policy declaration or a browser assertion. */
 public final class SignedRuntimeEvidence {
@@ -123,6 +126,18 @@ public final class SignedRuntimeEvidence {
         return new ParsedKeys(new KeyValidation(true, "VALID", "Trusted Ed25519 public keys are valid.", ids.size(), List.copyOf(ids)), Map.copyOf(parsed));
     }
     public boolean configured(){return directory!=null && !keys.isEmpty();}
+    public Path directory(){return directory;}
+    public static PublicKey parseEd25519PublicKey(String base64Spki) {
+        if (base64Spki == null || base64Spki.isBlank() || base64Spki.length() > 512) {
+            throw new IllegalArgumentException("Public key must be a Base64-encoded X.509 SPKI Ed25519 public key.");
+        }
+        try {
+            byte[] decoded = Base64.getDecoder().decode(base64Spki.trim());
+            return KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(decoded));
+        } catch (Exception invalid) {
+            throw new IllegalArgumentException("Public key is not a valid Base64-encoded X.509 SPKI Ed25519 public key.");
+        }
+    }
     boolean acceptsIssuer(String id,PublicKey key,Path output){return configured() && directory.equals(output.toAbsolutePath().normalize()) && keys.containsKey(id) && Arrays.equals(keys.get(id).getEncoded(),key.getEncoded());}
     public Verified load(K6PlanEnvelope.Prepared plan,Instant now) {
         try {
@@ -224,14 +239,116 @@ public final class SignedRuntimeEvidence {
             Envelope envelope;
             try{envelope=json.readValue(bytes,Envelope.class);}catch(Exception badJson){throw new RuntimeAdmission.Rejection("SIGNATURE_INVALID","Signed runtime probe receipt is malformed.");}
             var key=keys.get(envelope.keyId());if(key==null)throw new RuntimeAdmission.Rejection("SIGNATURE_INVALID","Signed runtime probe receipt uses an untrusted signing key.");
-            byte[] payload=Base64.getDecoder().decode(envelope.payload()),signature=Base64.getDecoder().decode(envelope.signature());
-            if(payload.length>65536 || signature.length!=64)throw new RuntimeAdmission.Rejection("SIGNATURE_INVALID","Signed runtime probe receipt signature envelope is invalid.");
-            var verifier=Signature.getInstance("Ed25519");verifier.initVerify(key);verifier.update(payload);
-            if(!verifier.verify(signature))throw new RuntimeAdmission.Rejection("SIGNATURE_INVALID","Signed runtime probe receipt failed Ed25519 signature verification.");
-            var report=json.readValue(payload,Report.class);validate(plan,profile,report,now);
-            return new Verified(report,HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload)));
+            return verifyEnvelopePayload(plan, profile, envelope, key, now);
         }catch(RuntimeAdmission.Rejection rejected){throw rejected;}
         catch(Exception invalid){throw denied();}
+    }
+    /** Validates a receipt strictly against one enrolled worker's keyId and public key. */
+    public Verified verifyEnvelopeWithKey(K6PlanEnvelope.Prepared plan, byte[] bytes, String expectedKeyId, PublicKey expectedKey, Instant now) {
+        try {
+            if (bytes == null || bytes.length == 0 || bytes.length > 131072 || expectedKeyId == null || expectedKey == null) throw denied();
+            String profile = profile(plan, json);
+            Envelope envelope;
+            try {
+                envelope = json.readValue(bytes, Envelope.class);
+            } catch (Exception badJson) {
+                throw new RuntimeAdmission.Rejection("SIGNATURE_INVALID", "Signed runtime probe receipt is malformed.");
+            }
+            if (!expectedKeyId.equals(envelope.keyId())) {
+                throw new RuntimeAdmission.Rejection("SIGNATURE_INVALID", "Signed runtime probe receipt keyId does not match the enrolled worker.");
+            }
+            return verifyEnvelopePayload(plan, profile, envelope, expectedKey, now);
+        } catch (RuntimeAdmission.Rejection rejected) {
+            throw rejected;
+        } catch (Exception invalid) {
+            throw denied();
+        }
+    }
+    private Verified verifyEnvelopePayload(K6PlanEnvelope.Prepared plan, String profile, Envelope envelope, PublicKey key, Instant now) throws Exception {
+        byte[] payload = Base64.getDecoder().decode(envelope.payload());
+        byte[] signature = Base64.getDecoder().decode(envelope.signature());
+        if (payload.length > 65536 || signature.length != 64) {
+            throw new RuntimeAdmission.Rejection("SIGNATURE_INVALID", "Signed runtime probe receipt signature envelope is invalid.");
+        }
+        var verifier = Signature.getInstance("Ed25519");
+        verifier.initVerify(key);
+        verifier.update(payload);
+        if (!verifier.verify(signature)) {
+            throw new RuntimeAdmission.Rejection("SIGNATURE_INVALID", "Signed runtime probe receipt failed Ed25519 signature verification.");
+        }
+        var report = json.readValue(payload, Report.class);
+        validate(plan, profile, report, now);
+        return new Verified(report, HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload)));
+    }
+    /**
+     * Atomically installs a verified receipt envelope under the same lock used by RuntimeProbeIssuer.
+     * Compare-and-sets so an older or stale receipt never overwrites a newer valid receipt.
+     * Returns true when installed or idempotently identical; false if a newer valid receipt already exists.
+     */
+    public boolean publishVerifiedEnvelope(String profileSha256, byte[] bytes, Instant newValidUntil) {
+        if (directory == null || !sha(profileSha256) || bytes == null || bytes.length == 0 || bytes.length > 131072 || newValidUntil == null) {
+            throw denied();
+        }
+        try {
+            Files.createDirectories(directory);
+            if (Files.isSymbolicLink(directory)) throw denied();
+            Path root = directory.toRealPath();
+            synchronized (RuntimeProbeIssuer.class) {
+                Path lock = root.resolve(".publish.lock");
+                if (Files.isSymbolicLink(lock)) throw denied();
+                try (var channel = FileChannel.open(lock, CREATE, WRITE, LinkOption.NOFOLLOW_LINKS);
+                     var ignoredLock = channel.lock()) {
+                    Path path = root.resolve(profileSha256 + ".json");
+                    if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+                        if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) throw denied();
+                        byte[] current;
+                        try (var input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+                            current = input.readNBytes(131073);
+                        }
+                        if (Arrays.equals(current, bytes)) return true;
+                        Instant existingValidUntil = readValidUntilIfTrusted(current);
+                        if (existingValidUntil != null && !newValidUntil.isAfter(existingValidUntil)) {
+                            return false;
+                        }
+                    }
+                    Path temporary = Files.createTempFile(root, ".pending-report-", ".tmp");
+                    try {
+                        try (var out = FileChannel.open(temporary, WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                            var buffer = ByteBuffer.wrap(bytes);
+                            while (buffer.hasRemaining()) out.write(buffer);
+                            out.force(true);
+                        }
+                        Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                    } finally {
+                        Files.deleteIfExists(temporary);
+                    }
+                    return true;
+                }
+            }
+        } catch (RuntimeException ex) {
+            throw ex;
+        } catch (Exception io) {
+            throw new IllegalStateException("Failed to publish verified runtime probe receipt.", io);
+        }
+    }
+    private Instant readValidUntilIfTrusted(byte[] bytes) {
+        if (bytes == null || bytes.length == 0 || bytes.length > 131072) return null;
+        try {
+            Envelope env = json.readValue(bytes, Envelope.class);
+            PublicKey key = keys.get(env.keyId());
+            if (key == null) return null;
+            byte[] payload = Base64.getDecoder().decode(env.payload());
+            byte[] sig = Base64.getDecoder().decode(env.signature());
+            if (payload.length > 65536 || sig.length != 64) return null;
+            var verifier = Signature.getInstance("Ed25519");
+            verifier.initVerify(key);
+            verifier.update(payload);
+            if (!verifier.verify(sig)) return null;
+            Report report = json.readValue(payload, Report.class);
+            return report.validUntil();
+        } catch (Exception ignored) {
+            return null;
+        }
     }
     private void validate(K6PlanEnvelope.Prepared plan,String profile,Report r,Instant now) throws Exception {
         var body=json.readTree(plan.canonicalJson());Instant deadline=Instant.parse(body.path("deadlineAt").asText());

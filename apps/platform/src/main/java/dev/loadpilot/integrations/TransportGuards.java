@@ -4,13 +4,13 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.Set;
 
 /** Shared transport guard for endpoints accepting credentials or private connection configuration. */
-final class TransportGuards {
+public final class TransportGuards {
     private static final Set<String> LOOPBACK_HOSTS = Set.of("localhost", "127.0.0.1", "[::1]", "::1");
     private static final Set<String> LOOPBACK_PEERS = Set.of("127.0.0.1", "0:0:0:0:0:0:0:1", "::1");
 
     private TransportGuards() {}
 
-    static boolean secureTransport(HttpServletRequest request) {
+    public static boolean secureTransport(HttpServletRequest request) {
         boolean loopbackHost = LOOPBACK_HOSTS.contains(request.getServerName());
         boolean loopbackPeer = LOOPBACK_PEERS.contains(request.getRemoteAddr());
         // Tomcat can mark any request from a configured proxy address, including a direct local client.
@@ -19,7 +19,7 @@ final class TransportGuards {
         return request.isSecure() || (loopbackHost && loopbackPeer && !forwarded);
     }
 
-    static void requireSecureTransport(HttpServletRequest request) {
+    public static void requireSecureTransport(HttpServletRequest request) {
         if (!secureTransport(request)) {
             throw new ConnectionProblem(400, "SECURE_TRANSPORT_REQUIRED",
                     "Use HTTPS or the direct loopback API before submitting connection credentials.");

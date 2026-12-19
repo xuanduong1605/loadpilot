@@ -1,5 +1,6 @@
 package dev.loadpilot.integrations.k6;
 
+import java.security.PublicKey;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -15,6 +16,7 @@ public interface RuntimeAdmission {
         public String code() { return code; }
     }
     record Grant(UUID verificationId,String planSha256,Instant validUntil,String evidenceSha256) {}
+    record PublishedReceipt(UUID verificationId,String profileSha256,String envelopeSha256,Instant validUntil,int verifiedNodes,boolean installed) {}
     record Preflight(boolean ready,String reason,String profileSha256,Instant validUntil,Integer verifiedNodes,String failureKind,Instant runBudgetDeadline) {
         public Preflight(boolean ready,String reason,String profileSha256,Instant validUntil,Integer verifiedNodes) {
             this(ready,reason,profileSha256,validUntil,verifiedNodes,ready?null:"POLICY_MISMATCH",null);
@@ -30,5 +32,9 @@ public interface RuntimeAdmission {
     default boolean checksProfileOnReadiness() { return false; }
     default Preflight preflight(K6PlanEnvelope.Prepared plan) {
         return new Preflight(available(), available() ? "Runtime admission is configured." : "Runtime admission is not configured.", null, null, null);
+    }
+    /** Validates and atomically publishes an enrolled worker's signed receipt envelope. */
+    default PublishedReceipt verifyAndPublish(K6PlanEnvelope.Prepared plan, byte[] envelopeBytes, String expectedKeyId, PublicKey expectedKey) {
+        throw new Rejection("UNCONFIGURED", "Signed runtime receipt publication is not configured.");
     }
 }

@@ -1,6 +1,9 @@
 package dev.loadpilot.integrations.k6;
 
+import java.security.MessageDigest;
+import java.security.PublicKey;
 import java.time.*;
+import java.util.HexFormat;
 import java.util.Objects;
 import java.util.function.Supplier;
 
@@ -22,7 +25,7 @@ public final class SignedRuntimeAdmission implements RuntimeAdmission {
             return ev == null ? TrustLoad.failed("UNCONFIGURED", "Runtime admission is not configured.") : TrustLoad.ok(ev);
         }, state, clock, true);
     }
-    SignedRuntimeAdmission(Supplier<TrustLoad> source, KubernetesRuntimeState state, Clock clock, boolean typed) {
+    public SignedRuntimeAdmission(Supplier<TrustLoad> source, KubernetesRuntimeState state, Clock clock, boolean typed) {
         this.source = source;
         this.state = state;
         this.clock = clock;
@@ -101,5 +104,40 @@ public final class SignedRuntimeAdmission implements RuntimeAdmission {
     public void recheck(K6PlanEnvelope.Prepared plan,Grant grant){
         if(grant==null || !Objects.equals(grant.planSha256(),plan.sha256()) || !grant.equals(verify(plan)))
             throw new RuntimeAdmission.Rejection("RUNTIME_STATE_CHANGED","Runtime admission evidence changed during worker startup.");
+    }
+    @Override
+    public PublishedReceipt verifyAndPublish(K6PlanEnvelope.Prepared plan, byte[] envelopeBytes, String expectedKeyId, PublicKey expectedKey) {
+        var trust = currentTrust();
+        var evidence = trust.evidence();
+        if (evidence == null || !evidence.configured() || evidence.directory() == null || state == null) {
+            String code = trust.errorCode() != null ? trust.errorCode() : "UNCONFIGURED";
+            String msg = trust.errorMessage() != null ? trust.errorMessage() : "Runtime admission is not configured.";
+            throw new RuntimeAdmission.Rejection(code, msg);
+        }
+        Instant now = clock.instant();
+        var verified = evidence.verifyEnvelopeWithKey(plan, envelopeBytes, expectedKeyId, expectedKey, now);
+        var report = verified.report();
+        String first = state.read(plan, report.nodes());
+        String last = state.read(plan, report.nodes());
+        if (first == null || last == null) {
+            throw new RuntimeAdmission.Rejection("RUNTIME_UNAVAILABLE", "Kubernetes runtime state could not be read for receipt publication.");
+        }
+        if (!first.equals(last)) {
+            throw new RuntimeAdmission.Rejection("RUNTIME_STATE_CHANGED", "Cluster runtime state changed during receipt publication.");
+        }
+        if (!first.equals(report.stateSha256())) {
+            throw new RuntimeAdmission.Rejection("RUNTIME_STATE_CHANGED", "Cluster runtime state drifted from the uploaded probe receipt.");
+        }
+        if (!report.validUntil().isAfter(now)) {
+            throw new RuntimeAdmission.Rejection("EXPIRED", "Uploaded runtime probe receipt is already expired.");
+        }
+        boolean installed = evidence.publishVerifiedEnvelope(report.profileSha256(), envelopeBytes, report.validUntil());
+        String envelopeSha;
+        try {
+            envelopeSha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(envelopeBytes));
+        } catch (Exception impossible) {
+            throw new IllegalStateException(impossible);
+        }
+        return new PublishedReceipt(report.verificationId(), report.profileSha256(), envelopeSha, report.validUntil(), report.nodes().size(), installed);
     }
 }
