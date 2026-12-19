@@ -20,7 +20,10 @@ import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 import static org.assertj.core.api.Assertions.*;
+import static org.springframework.security.test.context.support.WithMockUser.*;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest(properties = {
@@ -103,6 +106,59 @@ class OptimizationIntegrationTest {
         assertThat(result.summary().conclusion()).isEqualTo(Conclusion.CANCELLED);
         assertThat(result.candidates()).hasSize(1);
         assertThat(result.summary().restorationState()).isEqualTo(RestorationState.RESTORED);
+        assertThat(port.fields).isEqualTo(new ControlledFields(2, 500, 500));
+    }
+
+    @Test
+    void lp02ReadinessRequiresTargetMutationGrantStartFailsClosedAndReconcileRestoresOrphanedSession() throws Exception {
+        var snap = createSnapshot();
+        // Without a target mutation grant, readiness reports MUTATION_GRANT_REQUIRED and POST fails closed (403)
+        mvc.perform(get("/api/experiments/optimizations/readiness?snapshotId=" + snap.id()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ready").value(false))
+                .andExpect(jsonPath("$.mutationGrantConfigured").value(false));
+
+        String body = """
+                {
+                  "snapshotId": "%s",
+                  "authorizedDeploymentUid": "uid-1",
+                  "authorizedContainer": "app",
+                  "mutationAuthorized": true,
+                  "policy": {
+                    "minCpuMillicores": 250, "maxCpuMillicores": 1000, "cpuStepMillicores": 250,
+                    "minReplicas": 1, "maxReplicas": 4, "replicaStep": 1, "requiredLoadRate": 50,
+                    "cpuPolicy": "COUPLED_REQUEST_AND_LIMIT",
+                    "sidecarAccounting": "TARGET_CONTAINER_ONLY", "fixedSidecarCpuMillicores": 0,
+                    "objective": "MIN_TOTAL_ALLOCATED_CPU_MILLICORES",
+                    "tieBreakOrder": "FEWER_REPLICAS_THEN_LOWER_P95_THEN_STABLE_ID",
+                    "maximumCandidates": 4, "stagnationLimit": 2
+                  }
+                }
+                """.formatted(snap.id());
+        mvc.perform(post("/api/experiments/optimizations").with(csrf()).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+
+        // Orphaned ACTIVE session reconciliation restores original controlled fields and releases lock
+        var port = new WorkloadControlIntegrationTest.FakeWorkloadPort();
+        port.fields = new ControlledFields(2, 500, 500);
+        port.readyReplicas = 2;
+        var wk = workloads.acquireAndSnapshot(snap.inputs().target().id(), "crashed-controller", 600, port, "admin");
+        workloads.applyCandidate(wk.id(), wk.fencingGeneration(), ControlledFields.coupled(1, 250), port, "admin");
+        assertThat(port.fields).isEqualTo(new ControlledFields(1, 250, 250));
+
+        UUID orphanedId = UUID.randomUUID();
+        var policyJson = """
+                {"minCpuMillicores":250,"maxCpuMillicores":1000,"cpuStepMillicores":250,"minReplicas":1,"maxReplicas":4,"replicaStep":1,"requiredLoadRate":50,"cpuPolicy":"COUPLED_REQUEST_AND_LIMIT","sidecarAccounting":"TARGET_CONTAINER_ONLY","fixedSidecarCpuMillicores":0,"objective":"MIN_TOTAL_ALLOCATED_CPU_MILLICORES","tieBreakOrder":"FEWER_REPLICAS_THEN_LOWER_P95_THEN_STABLE_ID","maximumCandidates":4,"stagnationLimit":2}
+                """;
+        db.update("""
+                INSERT INTO optimization_session
+                    (id, snapshot_id, target_id, workload_session_id, status, algorithm_version, policy_json, conclusion, restoration_state, created_by)
+                VALUES (?, ?, ?, ?, 'ACTIVE', 'optimizer-coordinate-v1', ?, 'CONTINUE', 'PENDING', 'admin')
+                """, orphanedId, snap.id(), snap.inputs().target().id(), wk.id(), policyJson);
+
+        var reconciled = optimizations.reconcileAfterRestart(orphanedId, port, "admin");
+        assertThat(reconciled.summary().status()).isEqualTo("FAILED");
+        assertThat(reconciled.summary().restorationState()).isEqualTo(RestorationState.RESTORED);
         assertThat(port.fields).isEqualTo(new ControlledFields(2, 500, 500));
     }
 

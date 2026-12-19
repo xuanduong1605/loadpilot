@@ -1,6 +1,8 @@
 package dev.loadpilot.optimization;
 
 import dev.loadpilot.experiments.ExperimentDrafts;
+import jakarta.validation.Valid;
+import java.net.URI;
 import java.security.Principal;
 import java.util.*;
 import org.springframework.http.ResponseEntity;
@@ -14,6 +16,21 @@ public class OptimizationApi {
 
     public OptimizationApi(OptimizationService optimizations) {
         this.optimizations = optimizations;
+    }
+
+    @GetMapping("/readiness")
+    public OptimizationService.Readiness readiness(@RequestParam UUID snapshotId) {
+        return optimizations.readiness(snapshotId);
+    }
+
+    @PostMapping
+    public ResponseEntity<OptimizationService.SessionView> start(
+            @Valid @RequestBody OptimizationService.StartRequest request, Principal actor) {
+        // Fails closed with 403/409 unless an explicit target-cluster mutation grant is configured and authorized.
+        var view = optimizations.startAuthorized(request, (candidate, load) -> {
+            throw new ExperimentDrafts.Problem(503, "Live candidate measurement runner is not bound for synchronous HTTP execution.");
+        }, actor.getName());
+        return ResponseEntity.created(URI.create("/api/experiments/optimizations/" + view.summary().id())).body(view);
     }
 
     @GetMapping

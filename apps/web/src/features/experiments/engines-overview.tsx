@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { api } from '../../lib/api';
 import { humanize } from '../../lib/format';
@@ -99,7 +100,9 @@ export function EnginesOverview() {
                 <tbody>
                   {adaptive.map(s => (
                     <tr key={s.id}>
-                      <td className={runStyles.contextMono}>{s.id.slice(0, 8)}</td>
+                      <td className={runStyles.contextMono}>
+                        <Link href={`/experiments/monitor/?adaptive=${encodeURIComponent(s.id)}`}>{s.id.slice(0, 8)}</Link>
+                      </td>
                       <td className={runStyles.contextMono}>
                         {s.highestValidPassRate != null && s.lowestValidFailRate != null
                           ? `[${s.highestValidPassRate}, ${s.lowestValidFailRate}) iter/s`
@@ -145,7 +148,9 @@ export function EnginesOverview() {
                 <tbody>
                   {optimizations.map(o => (
                     <tr key={o.id}>
-                      <td className={runStyles.contextMono}>{o.id.slice(0, 8)}</td>
+                      <td className={runStyles.contextMono}>
+                        <Link href={`/experiments/monitor/?optimization=${encodeURIComponent(o.id)}`}>{o.id.slice(0, 8)}</Link>
+                      </td>
                       <td className={runStyles.contextMono}>
                         {o.recommendedReplicas != null && o.recommendedCpuMillicores != null
                           ? `${o.recommendedReplicas}× ${o.recommendedCpuMillicores} mCPU`

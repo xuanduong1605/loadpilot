@@ -31,8 +31,9 @@ type Inputs = {
 };
 type Preview = { inputs: Inputs; sha256: string };
 type Snapshot = Preview & { id: string; displayName?: string | null; createdBy: string; createdAt: string; runtimeCheckRequired: boolean; executionAvailable: boolean };
+type ScriptFinding = { code: string; message: string; line: number; column: number };
 type StartReadiness = {
-  gate: 'READY' | 'MONITOR_DISABLED' | 'RUNTIME_ADMISSION_UNCONFIGURED' | 'WORKER_CONNECTION_NOT_READY' | 'RUNTIME_EVIDENCE_MISSING';
+  gate: 'READY' | 'MONITOR_DISABLED' | 'RUNTIME_ADMISSION_UNCONFIGURED' | 'WORKER_CONNECTION_NOT_READY' | 'RUNTIME_EVIDENCE_MISSING' | 'INVALID_SCRIPT_POLICY' | 'INVALID_WORKER_BINDING';
   message: string;
   existingRunId: string | null;
   workerTokenExpiresAt?: string | null;
@@ -40,8 +41,9 @@ type StartReadiness = {
   runtimeProfileSha256?: string | null;
   runtimeEvidenceValidUntil?: string | null;
   runtimeRunBudgetDeadline?: string | null;
-  runtimeEvidenceFailureKind?: 'MISSING' | 'EXPIRED' | 'VALIDITY_TOO_SHORT' | 'SIGNATURE_INVALID' | 'POLICY_MISMATCH' | 'ACTIVE_EGRESS_POLICY' | 'RUNTIME_STATE_CHANGED' | 'RUNTIME_UNAVAILABLE' | 'UNCONFIGURED' | null;
+  runtimeEvidenceFailureKind?: 'MISSING' | 'EXPIRED' | 'VALIDITY_TOO_SHORT' | 'SIGNATURE_INVALID' | 'POLICY_MISMATCH' | 'ACTIVE_EGRESS_POLICY' | 'RUNTIME_STATE_CHANGED' | 'RUNTIME_UNAVAILABLE' | 'UNCONFIGURED' | 'TRUST_CONFIG_INVALID' | string | null;
   runtimeEvidenceVerifiedNodes?: number | null;
+  scriptFindings?: ScriptFinding[] | null;
 };
 type StartResponse = { id: string; snapshotId: string; requestKey: string };
 
@@ -246,7 +248,7 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
     } finally { pending.current = false; setStarting(false); setStartPhase(null); }
   }
 
-  const needsReview = checkError instanceof ApiError && [400, 409].includes(checkError.status);
+  const needsReview = checkError instanceof ApiError && [400, 409].includes(checkError.status) && checkError.code !== 'MODE_MISMATCH';
   const startReady = readiness?.gate === 'READY' && (repeatMode || !readiness.existingRunId);
 
   const badgeTone = !readiness && !checkError
@@ -287,11 +289,16 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
         {!readiness && !checkError && <p role="status">Checking whether this snapshot can start…</p>}
 
         {needsResources && (
-          <Notice title="Windowed resource SLO unsupported on this HTTP-only worker">
+          <Notice
+            title={resourceCheck?.state === 'FRESH'
+              ? 'Windowed target resource SLO collection ready'
+              : 'Target resource metrics need attention for resource SLO'}
+            tone={resourceCheck && resourceCheck.state !== 'FRESH' ? 'error' : 'info'}
+          >
             {resourceCheck ? (
               <>
                 <p>
-                  Status: <strong>{humanize(resourceCheck.state)}</strong>
+                  Live preflight point check: <strong>{humanize(resourceCheck.state)}</strong>
                   {' · '}Scope:{' '}
                   <code>
                     {resourceCheck.namespace ?? snapshot.inputs.target.namespace} / {resourceCheck.deployment ?? snapshot.inputs.target.deployment} ({resourceCheck.container ?? snapshot.inputs.target.container})
@@ -304,8 +311,9 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
                   {resourceCheck.reason && <> {resourceCheck.reason}</>}
                 </p>
                 <p>
-                  This worker captures HTTP evidence only; windowed CPU/memory maximum collection is not supported on this worker.
-                  Even a fresh point-in-time sample cannot establish the measurement-window maximum, so required resource SLO conditions will yield <strong>Insufficient data</strong>.
+                  {resourceCheck.state === 'FRESH'
+                    ? 'During the active run, LoadPilot samples owned target Pods via target-cluster PodMetrics and saves the authoritative MAXIMUM_OF_POD_SUM_OVER_MEASUREMENT_WINDOW after warm-up. A single point sample never substitutes for a window maximum; insufficient window samples, staleness, or Deployment UID drift will still yield Insufficient data.'
+                    : 'Windowed CPU/memory SLO evaluation requires fresh target-cluster PodMetrics samples across the post-warm-up measurement window. Without valid window samples, required resource SLO conditions will yield Insufficient data.'}
                 </p>
                 <div className={summary.actions}>
                   <Button variant="secondary" disabled={starting} onClick={recheck}>Recheck resources</Button>
@@ -353,6 +361,9 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
           <>
             <Notice title={readiness.gate === 'MONITOR_DISABLED' ? 'Execution monitoring is disabled'
               : readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Worker connection needs attention'
+              : readiness.gate === 'INVALID_SCRIPT_POLICY' ? 'Approved script violates experiment execution bounds'
+              : readiness.gate === 'INVALID_WORKER_BINDING' ? 'Execution cluster grant or destination binding needs attention'
+              : readiness.runtimeEvidenceFailureKind === 'TRUST_CONFIG_INVALID' ? 'Runtime evidence trust configuration is invalid'
               : readiness.gate === 'RUNTIME_EVIDENCE_MISSING'
                 ? (readiness.runtimeEvidenceFailureKind === 'EXPIRED' ? 'Signed runtime evidence expired'
                   : readiness.runtimeEvidenceFailureKind === 'VALIDITY_TOO_SHORT' ? 'Signed runtime evidence has too little validity remaining'
@@ -362,8 +373,18 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
                   : readiness.runtimeEvidenceFailureKind === 'SIGNATURE_INVALID' ? 'Signed runtime evidence signature invalid'
                   : readiness.runtimeEvidenceFailureKind === 'POLICY_MISMATCH' ? 'Signed runtime evidence policy mismatch'
                   : 'Signed runtime evidence missing')
-              : 'Runtime admission is unavailable'}>
+              : 'Runtime admission is unavailable'}
+              tone={readiness.gate === 'INVALID_SCRIPT_POLICY' || readiness.gate === 'INVALID_WORKER_BINDING' || readiness.runtimeEvidenceFailureKind === 'TRUST_CONFIG_INVALID' ? 'error' : 'info'}>
               {readiness.message}
+              {readiness.scriptFindings && readiness.scriptFindings.length > 0 && (
+                <ul>
+                  {readiness.scriptFindings.map((finding, index) => (
+                    <li key={`${finding.code}-${finding.line}-${index}`}>
+                      <code>{finding.code}</code> (line {finding.line}, col {finding.column}): {finding.message}
+                    </li>
+                  ))}
+                </ul>
+              )}
               {readiness.runtimeProfileSha256 && (
                 <> Profile hash: <code>{readiness.runtimeProfileSha256.slice(0, 16)}</code>.</>
               )}
@@ -377,6 +398,16 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
                 <> Worker token expires: {formatUtcDateTime(readiness.workerTokenExpiresAt)}.</>
               )}
             </Notice>
+            {readiness.gate === 'INVALID_SCRIPT_POLICY' && (
+              <div className={summary.actions}>
+                <Link className={controls.button} href={`/scenarios/editor/?id=${encodeURIComponent(snapshot.inputs.scenario.script.scenarioId)}`}>
+                  Edit and approve new script version <Icon name="arrow" width={14} height={14} />
+                </Link>
+                <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
+                  Clone draft to adjust experiment bounds
+                </Link>
+              </div>
+            )}
             {readiness.gate === 'RUNTIME_EVIDENCE_MISSING' && (
               <>
                 <p className={summary.inlineNote}>
@@ -692,6 +723,283 @@ export function ExperimentReview({
   );
 }
 
+type AdaptiveReadiness = {
+  gate: StartReadiness['gate'];
+  message: string;
+  existingSessionId: string | null;
+  initialProposedRate: number | null;
+  minimumRate: number;
+  maximumRate: number;
+  precision: number;
+  maximumRuns: number;
+  totalBudgetSeconds: number;
+  workerState?: string | null;
+  workerTokenExpiresAt?: string | null;
+  workerTokenExpiringSoon?: boolean;
+  failureKind?: string | null;
+  scriptFindings?: ScriptFinding[] | null;
+};
+
+function StartAdaptiveExperiment({ snapshot }: { snapshot: Snapshot }) {
+  const router = useRouter();
+  const [readiness, setReadiness] = useState<AdaptiveReadiness>();
+  const [checkError, setCheckError] = useState<ApiError | Error>();
+  const [retry, setRetry] = useState(0);
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<AdaptiveReadiness>(`/api/experiments/adaptive/readiness?snapshotId=${encodeURIComponent(snapshot.id)}`, { signal: controller.signal })
+      .then(value => { if (!controller.signal.aborted) setReadiness(value); })
+      .catch(reason => { if (!controller.signal.aborted) setCheckError(reason); });
+    return () => controller.abort();
+  }, [snapshot.id, retry]);
+
+  function recheck() {
+    setReadiness(undefined); setCheckError(undefined); setError(''); setRetry(v => v + 1);
+  }
+
+  async function startAdaptive() {
+    if (starting || !acknowledged || readiness?.gate !== 'READY') return;
+    setStarting(true);
+    setError('');
+    try {
+      const created = await mutate<{ summary: { id: string } }>('/api/experiments/adaptive', 'POST', {
+        snapshotId: snapshot.id,
+        startExecution: true,
+      });
+      router.push(`/experiments/monitor/?adaptive=${encodeURIComponent(created.summary.id)}`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not start adaptive capacity session.');
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  const startReady = readiness?.gate === 'READY';
+  const staleInput = checkError instanceof ApiError && checkError.status === 409;
+
+  return (
+    <section className={summary.section} aria-labelledby="start-adaptive-title">
+      <div className={summary.sectionHead}>
+        <div className={summary.sectionTitleRow}>
+          <Icon name="activity" width={16} height={16} />
+          <h2 id="start-adaptive-title">Adaptive capacity readiness</h2>
+          <StatusBadge tone={!readiness && !checkError ? 'neutral' : startReady ? 'success' : checkError ? 'danger' : 'warning'}>
+            {!readiness && !checkError ? 'Checking readiness' : startReady ? 'Ready to start adaptive search' : staleInput ? 'Fresh review required' : 'Action needed'}
+          </StatusBadge>
+        </div>
+        {!startReady && (
+          <Button variant="secondary" onClick={recheck}>
+            <Icon name="refresh" width={14} height={14} />Check again
+          </Button>
+        )}
+      </div>
+
+      <div className={summary.sectionBody}>
+        {!readiness && !checkError && <p role="status">Checking adaptive capacity bounds, script policy, and worker readiness…</p>}
+        {checkError && (
+          <Notice title={staleInput ? 'Fresh input review required' : 'Cannot check adaptive readiness'} tone="error">
+            {checkError.message}
+          </Notice>
+        )}
+        {readiness && (
+          <SummaryRows rows={[
+            ['Load range', `${readiness.minimumRate}–${readiness.maximumRate} iter/s (step ${readiness.precision} iter/s)`],
+            ['Initial proposed trial', readiness.initialProposedRate != null ? `${readiness.initialProposedRate} iter/s` : '—'],
+            ['Trial & time budget', `Up to ${readiness.maximumRuns} trials · ${readiness.totalBudgetSeconds} s total budget`],
+          ]} />
+        )}
+        {readiness && !startReady && (
+          <>
+            <Notice title={readiness.gate === 'INVALID_SCRIPT_POLICY' ? 'Approved script violates experiment execution bounds'
+              : readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Worker connection needs attention'
+              : readiness.gate === 'MONITOR_DISABLED' ? 'Execution monitoring is disabled'
+              : 'Adaptive execution blocked'} tone="error">
+              {readiness.message}
+              {readiness.scriptFindings && readiness.scriptFindings.length > 0 && (
+                <ul>
+                  {readiness.scriptFindings.map((f, i) => (
+                    <li key={`${f.code}-${f.line}-${i}`}>
+                      <code>{f.code}</code> (line {f.line}): {f.message}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Notice>
+            {readiness.gate === 'INVALID_SCRIPT_POLICY' && (
+              <div className={summary.actions}>
+                <Link className={controls.button} href={`/scenarios/editor/?id=${encodeURIComponent(snapshot.inputs.scenario.script.scenarioId)}`}>
+                  Edit and approve new script version <Icon name="arrow" width={14} height={14} />
+                </Link>
+              </div>
+            )}
+          </>
+        )}
+        {readiness?.existingSessionId && (
+          <div className={summary.actions}>
+            <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/monitor/?adaptive=${encodeURIComponent(readiness.existingSessionId)}`}>
+              Open latest adaptive session <Icon name="arrow" width={14} height={14} />
+            </Link>
+          </div>
+        )}
+        {startReady && (
+          <>
+            <p className={summary.inlineNote}>{readiness.message}</p>
+            <label className={summary.acknowledge}>
+              <input type="checkbox" disabled={starting} checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} />
+              <span>Authorize bounded adaptive steady-load trials on this service within the finalized rate, attempt, and time budgets.</span>
+            </label>
+            {error && <Notice title="Could not start adaptive session" tone="error">{error}</Notice>}
+            <div className={summary.actions}>
+              <Button busy={starting} disabled={!acknowledged} onClick={() => void startAdaptive()}>
+                Start adaptive session
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+type OptimizationReadiness = {
+  ready: boolean;
+  gate: string;
+  message: string;
+  targetId: string;
+  namespace: string;
+  deployment: string;
+  container: string;
+  workloadUid: string | null;
+  currentReplicas: number | null;
+  currentCpuMillicores: number | null;
+  currentMemoryRequest: string | null;
+  currentMemoryLimit: string | null;
+  requiredLoadRate: number | null;
+  mutationGrantConfigured: boolean;
+};
+
+function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [readiness, setReadiness] = useState<OptimizationReadiness>();
+  const [error, setError] = useState('');
+  const [minCpu, setMinCpu] = useState('250');
+  const [maxCpu, setMaxCpu] = useState('1000');
+  const [cpuStep, setCpuStep] = useState('250');
+  const [minReplicas, setMinReplicas] = useState('1');
+  const [maxReplicas, setMaxReplicas] = useState('3');
+  const [maxCandidates, setMaxCandidates] = useState('5');
+  const [authorized, setAuthorized] = useState(false);
+  const [starting, setStarting] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    void api<OptimizationReadiness>(`/api/experiments/optimizations/readiness?snapshotId=${encodeURIComponent(snapshot.id)}`, { signal: controller.signal })
+      .then(res => { if (!controller.signal.aborted) { setReadiness(res); setError(''); } })
+      .catch(reason => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Cannot check optimization readiness.'); });
+    return () => controller.abort();
+  }, [open, snapshot.id]);
+
+  async function startOptimization() {
+    if (starting || !readiness?.ready || !readiness.workloadUid || !authorized) return;
+    setStarting(true);
+    setError('');
+    try {
+      const created = await mutate<{ summary: { id: string } }>('/api/experiments/optimizations', 'POST', {
+        snapshotId: snapshot.id,
+        authorizedDeploymentUid: readiness.workloadUid,
+        authorizedContainer: readiness.container,
+        mutationAuthorized: true,
+        policy: {
+          minCpuMillicores: Number(minCpu),
+          maxCpuMillicores: Number(maxCpu),
+          cpuStepMillicores: Number(cpuStep),
+          minReplicas: Number(minReplicas),
+          maxReplicas: Number(maxReplicas),
+          replicaStep: 1,
+          requiredLoadRate: readiness.requiredLoadRate ?? snapshot.inputs.measurementRate ?? 5,
+          cpuPolicy: 'COUPLED_REQUEST_AND_LIMIT',
+          sidecarAccounting: 'TARGET_CONTAINER_ONLY',
+          fixedSidecarCpuMillicores: 0,
+          objective: 'MIN_TOTAL_ALLOCATED_CPU_MILLICORES',
+          tieBreakOrder: 'FEWER_REPLICAS_THEN_LOWER_P95_THEN_STABLE_ID',
+          maximumCandidates: Number(maxCandidates),
+          stagnationLimit: 3,
+        },
+      });
+      router.push(`/experiments/monitor/?optimization=${encodeURIComponent(created.summary.id)}`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not start optimization session.');
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  return (
+    <section className={summary.section} aria-labelledby="optimization-preflight-title">
+      <div className={summary.sectionHead}>
+        <div className={summary.sectionTitleRow}>
+          <Icon name="sliders" width={16} height={16} />
+          <h2 id="optimization-preflight-title">CPU &amp; replica optimization</h2>
+        </div>
+        <Button variant="secondary" aria-expanded={open} onClick={() => setOpen(v => !v)}>
+          {open ? 'Hide optimization' : 'Plan CPU/replica optimization'}
+        </Button>
+      </div>
+      {open && (
+        <div className={summary.sectionBody}>
+          {!readiness && !error && <p role="status">Checking target workload identity and mutation authorization…</p>}
+          {error && <Notice title="Optimization unavailable" tone="error">{error}</Notice>}
+          {readiness && (
+            <>
+              <SummaryRows rows={[
+                ['Target workload', `${readiness.namespace} / ${readiness.deployment} (${readiness.container})`],
+                ['Deployment UID', readiness.workloadUid ?? 'Unavailable'],
+                ['Current allocation', readiness.currentReplicas != null && readiness.currentCpuMillicores != null ? `${readiness.currentReplicas}× ${readiness.currentCpuMillicores} mCPU (memory fixed)` : 'Unavailable'],
+                ['Common required load', readiness.requiredLoadRate != null ? `${readiness.requiredLoadRate} iter/s` : '—'],
+                ['Target mutation grant', readiness.mutationGrantConfigured ? 'Configured (scoped)' : 'Not configured (read-only inspection only)'],
+              ]} />
+              {!readiness.ready && (
+                <Notice title={readiness.gate === 'MUTATION_GRANT_REQUIRED' ? 'Target-cluster mutation grant required' : 'Optimization preflight blocked'}>
+                  {readiness.message}
+                </Notice>
+              )}
+              {readiness.ready && (
+                <>
+                  <div className={styles.grid}>
+                    <label>Min CPU (mCPU)<input type="number" min={50} max={16000} value={minCpu} onChange={e => setMinCpu(e.target.value)} /></label>
+                    <label>Max CPU (mCPU)<input type="number" min={50} max={16000} value={maxCpu} onChange={e => setMaxCpu(e.target.value)} /></label>
+                    <label>CPU step (mCPU)<input type="number" min={50} max={4000} value={cpuStep} onChange={e => setCpuStep(e.target.value)} /></label>
+                    <label>Min replicas<input type="number" min={1} max={50} value={minReplicas} onChange={e => setMinReplicas(e.target.value)} /></label>
+                    <label>Max replicas<input type="number" min={1} max={50} value={maxReplicas} onChange={e => setMaxReplicas(e.target.value)} /></label>
+                    <label>Max candidates<input type="number" min={1} max={30} value={maxCandidates} onChange={e => setMaxCandidates(e.target.value)} /></label>
+                  </div>
+                  <label className={summary.acknowledge}>
+                    <input type="checkbox" disabled={starting} checked={authorized} onChange={e => setAuthorized(e.target.checked)} />
+                    <span>
+                      Authorize bounded CPU and replica mutations on Deployment UID <code>{readiness.workloadUid}</code> container <code>{readiness.container}</code> (memory fixed; automatic restoration on every exit).
+                    </span>
+                  </label>
+                  <div className={summary.actions}>
+                    <Button busy={starting} disabled={!authorized} onClick={() => void startOptimization()}>
+                      Start CPU &amp; replica optimization
+                    </Button>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function SavedExperimentInputs({ id }: { id: string }) {
   const searchParams = useSearchParams();
   const repeatRequested = searchParams.get('repeat') === '1';
@@ -754,7 +1062,14 @@ export function SavedExperimentInputs({ id }: { id: string }) {
       )}
       {snapshot?.id === id && (
         <>
-          <StartExperiment key={`${snapshot.id}:${snapshot.sha256}:${repeatRequested ? 'repeat' : 'single'}`} snapshot={snapshot} initialRepeat={repeatRequested} />
+          {snapshot.inputs.mode === 'ADAPTIVE_LOAD' ? (
+            <StartAdaptiveExperiment key={`${snapshot.id}:${snapshot.sha256}:adaptive`} snapshot={snapshot} />
+          ) : (
+            <>
+              <StartExperiment key={`${snapshot.id}:${snapshot.sha256}:${repeatRequested ? 'repeat' : 'single'}`} snapshot={snapshot} initialRepeat={repeatRequested} />
+              {snapshot.inputs.sloPolicy && <OptimizationPreflightSection snapshot={snapshot} />}
+            </>
+          )}
           <InputDetails {...snapshot} />
         </>
       )}

@@ -182,8 +182,9 @@ async function main() {
     assert.match(await page.locator('body').innerText(), /Run budget deadline:/);
     reviewMode = 'RENEWAL';
     await page.reload({ waitUntil: 'networkidle' });
-    await page.getByText('Windowed resource SLO unsupported on this HTTP-only worker').first().waitFor();
+    await page.getByText('Target resource metrics need attention for resource SLO').first().waitFor();
     const renewalText = await page.locator('body').innerText();
+    assert.match(renewalText, /Windowed CPU\/memory SLO evaluation requires fresh target-cluster PodMetrics samples/);
     assert.doesNotMatch(renewalText, /Insufficient data\.Recheck resources/);
     assert.doesNotMatch(renewalText, /Worker token expires:/);
     await page.getByText('Use a secure connection').first().waitFor();
