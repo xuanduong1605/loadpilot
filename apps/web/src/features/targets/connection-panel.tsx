@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice } from '../../components/form-controls';
 import { StatusBadge } from '../../components/console-ui';
 import { api } from '../../lib/api';
-import { humanize } from '../../lib/format';
+import { formatUtcDateTime, humanize } from '../../lib/format';
 import { ConnectionForm } from './connection-form';
 import { ExecutionCredentialForm } from './execution-credential-form';
 import { useConnectionChecks } from './connection-checks';
@@ -18,7 +18,7 @@ import styles from './system-detail.module.css';
 
 const number = (value: number | null | undefined, divisor = 1) => value == null ? 'Unavailable' : new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value / divisor);
 const label = (value: string) => ({ READY: 'Ready', NOT_CONFIGURED: 'Not configured', NOT_CHECKED: 'Not checked',
-  UNAUTHORIZED: 'Authentication failed', FORBIDDEN: 'Permission denied', TLS_ERROR: 'TLS error',
+  TOKEN_EXPIRED: 'Token expired', UNAUTHORIZED: 'Authentication failed', FORBIDDEN: 'Permission denied', TLS_ERROR: 'TLS error',
   DESTINATION_DENIED: 'Destination denied', CONNECTION_UNAVAILABLE: 'Unavailable', CONTAINER_NOT_FOUND: 'Container missing',
   INVALID_RESPONSE: 'Invalid response', REDIRECT_BLOCKED: 'Redirect blocked', RESPONSE_TOO_LARGE: 'Response too large' }[value] ?? humanize(value));
 const tone = (value: string) => value === 'READY' ? 'success' : ['NOT_CONFIGURED', 'NOT_CHECKED'].includes(value) ? 'warning' : 'danger';
@@ -115,21 +115,36 @@ export function ConnectionPanel(props: PanelProps) {
         ) : !connection || !policy ? (
           <p role="status" className={styles.checked}>Loading connection settings…</p>
         ) : configured ? (
+          <>
           <dl className={styles.kvGrid}>
             <div className={styles.kvItem}>
-              <dt>Kubernetes API URL</dt>
+              <dt>Pinned execution destination</dt>
+              <dd className={styles.kvValueMono}>{target.baseUrl}</dd>
+            </div>
+            <div className={styles.kvItem}>
+              <dt>Target inspection API (Kubernetes)</dt>
               <dd className={styles.kvValueMono}>{connection.kubernetesUrl || 'Not set'}</dd>
             </div>
             <div className={styles.kvItem}>
-              <dt>Read-only token</dt>
-              <dd>{connection.hasKubernetesToken ? 'Stored (encrypted)' : 'Not set'}</dd>
+              <dt>Read-only inspection token</dt>
+              <dd>
+                {connection.hasKubernetesToken ? 'Stored (encrypted)' : 'Not set'}
+                {connection.kubernetesTokenExpiresAt && (
+                  <>
+                    {' · '}
+                    {Date.parse(connection.kubernetesTokenExpiresAt) <= Date.now()
+                      ? `Expired ${formatUtcDateTime(connection.kubernetesTokenExpiresAt)}`
+                      : `Expires ${formatUtcDateTime(connection.kubernetesTokenExpiresAt)}`}
+                  </>
+                )}
+              </dd>
             </div>
             <div className={styles.kvItem}>
               <dt>Kubernetes CA</dt>
               <dd>{connection.kubernetesCa ? 'Custom PEM certificate' : 'System trust store'}</dd>
             </div>
             <div className={styles.kvItem}>
-              <dt>Prometheus URL</dt>
+              <dt>Prometheus URL (optional)</dt>
               <dd className={connection.prometheusUrl ? styles.kvValueMono : styles.kvValueMuted}>
                 {connection.prometheusUrl || 'Not configured (optional)'}
               </dd>
@@ -137,10 +152,31 @@ export function ConnectionPanel(props: PanelProps) {
             {connection.hasPrometheusToken && (
               <div className={styles.kvItem}>
                 <dt>Prometheus token</dt>
-                <dd>Stored (encrypted)</dd>
+                <dd>
+                  Stored (encrypted)
+                  {connection.prometheusTokenExpiresAt && (
+                    <>
+                      {' · '}
+                      {Date.parse(connection.prometheusTokenExpiresAt) <= Date.now()
+                        ? `Expired ${formatUtcDateTime(connection.prometheusTokenExpiresAt)}`
+                        : `Expires ${formatUtcDateTime(connection.prometheusTokenExpiresAt)}`}
+                    </>
+                  )}
+                </dd>
               </div>
             )}
           </dl>
+          {connection.kubernetesTokenExpiresAt && (Date.parse(connection.kubernetesTokenExpiresAt) <= Date.now() || connection.kubernetesTokenExpiringSoon) && (
+            <Notice
+              title={Date.parse(connection.kubernetesTokenExpiresAt) <= Date.now()
+                ? 'Read-only inspection token expired'
+                : 'Read-only inspection token expires soon'}
+              tone={Date.parse(connection.kubernetesTokenExpiresAt) <= Date.now() ? 'error' : 'info'}
+            >
+              Inspection tokens expire independently of k6 worker token auto-renewal. Refresh the read-only ServiceAccount token via Edit connection (over HTTPS or the direct loopback API tunnel) to restore live workload and PodMetrics reads.
+            </Notice>
+          )}
+          </>
         ) : (
           <p className={styles.setupCallout}>
             Connect this project or set a service-specific cluster connection.
@@ -206,7 +242,8 @@ export function ConnectionPanel(props: PanelProps) {
       <summary>Connection diagnostics</summary>
       {!snapshot && <p className={styles.checked}>No inspection run yet.</p>}
       {!!connection?.revision && <p className={styles.chartScope}>Kubernetes endpoint: {connection.kubernetesUrl}</p>}
-      <div className={styles.diagnostics}>{checks.map(([name, check]) => check && <article key={name} data-tone={tone(check.state)}><h3>{name}: {label(check.state)}</h3><p>{check.message}</p><small>Source: {check.source} · <time dateTime={check.checkedAt}>{new Date(check.checkedAt).toLocaleString('en-GB', { timeZone: 'UTC' })}</time></small></article>)}</div>
+      <div className={styles.diagnostics}>{checks.map(([name, check]) => check && <article key={name} data-tone={tone(check.state)}><h3>{name === 'API' ? 'Platform API probe' : name}: {label(check.state)}</h3><p>{check.message}{name === 'API' && ['DESTINATION_DENIED', 'OFFLINE', 'TIMEOUT'].includes(check.state) ? ' (Note: this probes the target URL from the LoadPilot host; worker-only private targets are reached from the k6 worker cluster separately.)' : ''}</p><small>Source: {check.source} · <time dateTime={check.checkedAt}>{new Date(check.checkedAt).toLocaleString('en-GB', { timeZone: 'UTC' })}</time></small></article>)}</div>
+      {snapshot?.telemetry?.detail && <p className={styles.chartScope}>{snapshot.telemetry.detail}</p>}
       {snapshot?.workload && <div className={styles.rollout}><span>Replicas: {number(snapshot.workload.readyReplicas)} ready / {number(snapshot.workload.desiredReplicas)} desired / {number(snapshot.workload.availableReplicas)} available</span><span>Updated replicas: {number(snapshot.workload.updatedReplicas)}</span><span>Generation: {number(snapshot.workload.observedGeneration)} observed / {number(snapshot.workload.generation)} desired</span></div>}
     </details>
   </div>;

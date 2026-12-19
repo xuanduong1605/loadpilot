@@ -176,4 +176,31 @@ test('aggregates Prometheus disk and network telemetry independently of CPU and 
   assert.equal(noProm.telemetryState, 'NOT_CONFIGURED');
   assert.equal(noProm.diskBytes, null);
   assert.equal(noProm.networkBytesPerSec, null);
+
+  // LP-13: Prometheus Ready with NO_DATA cAdvisor series keeps null (never fake zero)
+  const noCAdvisor = aggregateClusterMetrics([{ id: 'a', revision: 1 }], {
+    a: { revision: 1, pending: false, snapshot: inspection({ promState: 'READY', telemetry: { state: 'NO_DATA', collectedAt: '2026-12-08T10:00:00Z', source: 'Prometheus cAdvisor', diskBytes: null, networkRxBytesPerSec: null, networkTxBytesPerSec: null } }) },
+  });
+  assert.ok(noCAdvisor);
+  assert.equal(noCAdvisor.cpuMillicores, 120);
+  assert.equal(noCAdvisor.telemetryState, 'NO_DATA');
+  assert.equal(noCAdvisor.diskBytes, null);
+  assert.equal(noCAdvisor.networkBytesPerSec, null);
+});
+
+test('LP-07: transient platform busy (429) retains last valid sample without flagging unavailable error', () => {
+  const targets = [
+    { id: 'a', revision: 1 },
+    { id: 'b', revision: 1 },
+  ];
+  const checks = {
+    a: { revision: 1, pending: false, snapshot: inspection({ cpu: 100, memory: 128 * 1048576 }) },
+    b: { revision: 1, pending: false, busy: true, busyMessage: 'Checking other systems', snapshot: inspection({ cpu: 50, memory: 64 * 1048576 }) },
+  };
+  const agg = aggregateClusterMetrics(targets, checks);
+  assert.ok(agg);
+  assert.equal(agg.busyServices, 1);
+  assert.equal(agg.unavailableServices, 0);
+  assert.equal(agg.cpuMillicores, 150);
+  assert.equal(agg.memoryBytes, 192 * 1048576);
 });

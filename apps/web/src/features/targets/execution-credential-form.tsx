@@ -7,6 +7,7 @@ import { Icon } from '../../components/icon';
 import { ApiError, api, mutate } from '../../lib/api';
 import { formatUtcDateTime } from '../../lib/format';
 import type { ConnectionView, WorkerRenewalResult } from './connection-types';
+import { credentialTransportEligibility, SECURE_TRANSPORT_REJECTION_MESSAGE } from './transport-eligibility';
 import type { Target } from './types';
 import detail from './system-detail.module.css';
 import styles from './targets.module.css';
@@ -30,7 +31,7 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
   const [renewing, setRenewing] = useState(false);
   const [renewalResult, setRenewalResult] = useState<WorkerRenewalResult>();
 
-  useEffect(() => setSecure(window.isSecureContext && secureTransport !== false), [secureTransport]);
+  useEffect(() => setSecure(credentialTransportEligibility(window.isSecureContext, secureTransport).canWriteCredentials), [secureTransport]);
   useEffect(() => {
     if (editing) document.getElementById(renewalOnly ? 'worker-execution-token' : 'worker-api-url')?.focus();
     else if (saved) document.getElementById('edit-worker-token')?.focus();
@@ -69,7 +70,7 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
       if (reason instanceof ApiError && reason.code === 'SECURE_TRANSPORT_REQUIRED') {
         setToken('');
         setAcknowledged(false);
-        setError('The proxy did not provide a secure connection. Open this review on the configured HTTPS site or use a direct loopback connection through the operator tunnel. Re-enter the token there.');
+        setError(SECURE_TRANSPORT_REJECTION_MESSAGE);
       } else {
         setError(reason instanceof Error ? reason.message : 'Cannot save the execution credential.');
       }

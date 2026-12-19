@@ -1,6 +1,10 @@
 export type ConnectionView = { revision: number; kubernetesUrl: string; kubernetesCa: string; hasKubernetesToken: boolean;
   prometheusUrl: string; prometheusCa: string; hasPrometheusToken: boolean; updatedAt: string | null;
   inherited?: boolean;
+  kubernetesTokenExpiresAt?: string | null;
+  kubernetesTokenExpiringSoon?: boolean | null;
+  prometheusTokenExpiresAt?: string | null;
+  prometheusTokenExpiringSoon?: boolean | null;
   worker?: { revision: number; version: number; url: string; ca: string; namespace: string | null; legacy: boolean; inherited?: boolean } | null };
 export type ConnectionPolicy = {
   secureTransport?: boolean;
@@ -29,6 +33,9 @@ export type Telemetry = {
   diskBytes: number | null;
   networkRxBytesPerSec: number | null;
   networkTxBytesPerSec: number | null;
+  diskState?: string | null;
+  networkState?: string | null;
+  detail?: string | null;
 };
 export type Inspection = { targetId: string; targetRevision: number; connectionRevision: number; collectedAt: string;
   api: Check; kubernetes: Check; metrics: Check; prometheus: Check;

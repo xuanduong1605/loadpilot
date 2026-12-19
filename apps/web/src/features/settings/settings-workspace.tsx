@@ -8,6 +8,7 @@ import { useSystemScope } from '../../components/system-scope';
 import controls from '../../components/form-controls.module.css';
 import { api } from '../../lib/api';
 import type { ConnectionPolicy } from '../targets/connection-types';
+import { credentialTransportEligibility } from '../targets/transport-eligibility';
 import {
   applyCompactLayout,
   applyTheme,
@@ -107,47 +108,66 @@ export function SettingsWorkspace() {
           </section>
 
           <section className={styles.card} aria-labelledby="platform-readiness-title">
-            <div className={styles.cardHead}>
-              <div className={styles.cardTitleRow}>
-                <Icon name="shield" width={16} height={16} />
-                <h2 id="platform-readiness-title">Platform readiness</h2>
-              </div>
-              {policy && (
-                <StatusBadge tone={secure && policy.encryptionAvailable && policy.allowedOrigins.length > 0 ? 'success' : 'warning'}>
-                  {secure && policy.encryptionAvailable && policy.allowedOrigins.length > 0 ? 'Ready' : 'Attention'}
-                </StatusBadge>
-              )}
-            </div>
+            {(() => {
+              const transport = credentialTransportEligibility(secure, policy?.secureTransport);
+              const platformReady = Boolean(policy && transport.canWriteCredentials && policy.encryptionAvailable && policy.allowedOrigins.length > 0);
+              return (
+                <>
+                  <div className={styles.cardHead}>
+                    <div className={styles.cardTitleRow}>
+                      <Icon name="shield" width={16} height={16} />
+                      <h2 id="platform-readiness-title">Platform readiness</h2>
+                    </div>
+                    {policy && (
+                      <StatusBadge tone={platformReady ? 'success' : 'warning'}>
+                        {platformReady ? 'Ready' : 'Attention'}
+                      </StatusBadge>
+                    )}
+                  </div>
 
-            <div className={styles.rowList}>
-              <div className={styles.statusRow}>
-                <div className={styles.statusCopy}>
-                  <strong>Browser transport</strong>
-                  {!secure && <small>HTTPS or loopback is required to save cluster tokens.</small>}
-                </div>
-                <StatusBadge tone={secure ? 'success' : 'danger'}>
-                  {secure ? 'Secure (HTTPS / loopback)' : 'Insecure HTTP'}
-                </StatusBadge>
-              </div>
-              <div className={styles.statusRow}>
-                <div className={styles.statusCopy}>
-                  <strong>Credential encryption</strong>
-                  {policy && !policy.encryptionAvailable && <small>Configure server encryption key before saving tokens.</small>}
-                </div>
-                <StatusBadge tone={!policy ? 'neutral' : policy.encryptionAvailable ? 'success' : 'danger'}>
-                  {!policy ? 'Checking…' : policy.encryptionAvailable ? 'AES-256-GCM active' : 'Not configured'}
-                </StatusBadge>
-              </div>
-              <div className={styles.statusRow}>
-                <div className={styles.statusCopy}>
-                  <strong>Outbound origin allowlist</strong>
-                  {policy && policy.allowedOrigins.length === 0 && <small>No API or cluster origins are currently permitted.</small>}
-                </div>
-                <StatusBadge tone={!policy ? 'neutral' : policy.allowedOrigins.length > 0 ? 'success' : 'warning'}>
-                  {!policy ? 'Checking…' : policy.allowedOrigins.length > 0 ? `${policy.allowedOrigins.length} allowed` : 'None configured'}
-                </StatusBadge>
-              </div>
-            </div>
+                  <div className={styles.rowList}>
+                    <div className={styles.statusRow}>
+                      <div className={styles.statusCopy}>
+                        <strong>Browser context</strong>
+                        {!secure && <small>Open Loadpilot over HTTPS or loopback to use secure browser APIs.</small>}
+                      </div>
+                      <StatusBadge tone={secure ? 'success' : 'danger'}>
+                        {secure ? 'Secure (HTTPS / loopback)' : 'Insecure HTTP'}
+                      </StatusBadge>
+                    </div>
+                    <div className={styles.statusRow}>
+                      <div className={styles.statusCopy}>
+                        <strong>Credential write transport</strong>
+                        {policy && !transport.canWriteCredentials && (
+                          <small>{transport.warningMessage}</small>
+                        )}
+                      </div>
+                      <StatusBadge tone={!policy ? 'neutral' : transport.canWriteCredentials ? 'success' : 'warning'}>
+                        {!policy ? 'Checking…' : transport.canWriteCredentials ? 'Eligible (HTTPS / direct loopback)' : 'Blocked (proxied HTTP)'}
+                      </StatusBadge>
+                    </div>
+                    <div className={styles.statusRow}>
+                      <div className={styles.statusCopy}>
+                        <strong>Credential encryption</strong>
+                        {policy && !policy.encryptionAvailable && <small>Configure server encryption key before saving tokens.</small>}
+                      </div>
+                      <StatusBadge tone={!policy ? 'neutral' : policy.encryptionAvailable ? 'success' : 'danger'}>
+                        {!policy ? 'Checking…' : policy.encryptionAvailable ? 'AES-256-GCM active' : 'Not configured'}
+                      </StatusBadge>
+                    </div>
+                    <div className={styles.statusRow}>
+                      <div className={styles.statusCopy}>
+                        <strong>Outbound origin allowlist</strong>
+                        {policy && policy.allowedOrigins.length === 0 && <small>No API or cluster origins are currently permitted.</small>}
+                      </div>
+                      <StatusBadge tone={!policy ? 'neutral' : policy.allowedOrigins.length > 0 ? 'success' : 'warning'}>
+                        {!policy ? 'Checking…' : policy.allowedOrigins.length > 0 ? `${policy.allowedOrigins.length} allowed` : 'None configured'}
+                      </StatusBadge>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
 
             {policy && policy.allowedOrigins.length > 0 && (
               <details className={styles.originDisclosure}>

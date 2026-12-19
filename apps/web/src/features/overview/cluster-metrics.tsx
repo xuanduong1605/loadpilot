@@ -14,8 +14,8 @@ import {
 import styles from './cluster-metrics.module.css';
 
 const MAX_AUTO_INSPECT = 6;
-const POLL_INTERVAL_MS = 5_000;
-const STALE_MS = 20_000;
+const POLL_INTERVAL_MS = 10_000;
+const STALE_MS = 30_000;
 
 function formatUtcTime(iso: string, subSecond = false) {
   const ms = Date.parse(iso);
@@ -507,11 +507,18 @@ export function ClusterMetrics() {
   const capped = selectedServiceId === 'all' && activeTargets.length > MAX_AUTO_INSPECT;
 
   const hasUnavailable = Boolean(aggregate && aggregate.unavailableServices > 0);
+  const hasBusy = Boolean(aggregate && aggregate.busyServices > 0);
 
   const coverageBadge = (() => {
     if (activeTargets.length === 0) return null;
     if (anyPending && !aggregate?.collectedAt) return { tone: 'info' as const, label: 'Sampling…' };
     if (onlyUnconfigured) return { tone: 'warning' as const, label: 'Not connected' };
+    if (hasBusy && !hasUnavailable) {
+      return {
+        tone: 'warning' as const,
+        label: aggregate?.collectedAt ? 'Platform busy · last sample' : 'Platform busy',
+      };
+    }
     if (hasUnavailable && aggregate?.cpuMillicores === null) return { tone: 'danger' as const, label: 'Unavailable' };
     if (stale) return { tone: 'warning' as const, label: 'Stale' };
     if (aggregate && aggregate.sampledServices > 0) {
@@ -544,7 +551,7 @@ export function ClusterMetrics() {
     : onlyUnconfigured || aggregate?.telemetryState === 'NOT_CONFIGURED'
       ? 'Requires Prometheus'
       : aggregate?.telemetryState === 'NO_DATA'
-        ? 'No cAdvisor series'
+        ? 'Prometheus Ready · No cAdvisor series'
         : 'Prometheus unavailable';
 
   const telemetryEmptyDetail = anyPending
@@ -552,7 +559,7 @@ export function ClusterMetrics() {
     : onlyUnconfigured || aggregate?.telemetryState === 'NOT_CONFIGURED'
       ? 'Configure a Prometheus URL in connection settings to plot disk and network.'
       : aggregate?.telemetryState === 'NO_DATA'
-        ? 'Prometheus is ready, but no container disk or network series matched.'
+        ? 'Prometheus API is Ready, but kubelet/cAdvisor series (container_fs_usage_bytes, container_network_receive/transmit_bytes_total) are absent for the scoped pods.'
         : 'Check Prometheus connection diagnostics for this service.';
 
   const maxDiskBytes = Math.max(

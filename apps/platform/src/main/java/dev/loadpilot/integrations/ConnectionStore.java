@@ -1,5 +1,6 @@
 package dev.loadpilot.integrations;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import dev.loadpilot.audit.TargetAudit;
 import dev.loadpilot.experiments.RunIntents;
 import dev.loadpilot.targets.Target;
@@ -40,17 +41,27 @@ public class ConnectionStore {
     }
     public record View(long revision, String kubernetesUrl, String kubernetesCa, boolean hasKubernetesToken,
                        String prometheusUrl, String prometheusCa, boolean hasPrometheusToken, Instant updatedAt,
-                       WorkerView worker, boolean inherited) {
+                       WorkerView worker, boolean inherited,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Instant kubernetesTokenExpiresAt,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean kubernetesTokenExpiringSoon,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Instant prometheusTokenExpiresAt,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean prometheusTokenExpiringSoon) {
+        public View(long revision, String kubernetesUrl, String kubernetesCa, boolean hasKubernetesToken,
+                    String prometheusUrl, String prometheusCa, boolean hasPrometheusToken, Instant updatedAt,
+                    WorkerView worker, boolean inherited) {
+            this(revision, kubernetesUrl, kubernetesCa, hasKubernetesToken, prometheusUrl, prometheusCa, hasPrometheusToken,
+                    updatedAt, worker, inherited, null, null, null, null);
+        }
         public View(long revision, String kubernetesUrl, String kubernetesCa, boolean hasKubernetesToken,
                     String prometheusUrl, String prometheusCa, boolean hasPrometheusToken, Instant updatedAt,
                     WorkerView worker) {
             this(revision, kubernetesUrl, kubernetesCa, hasKubernetesToken, prometheusUrl, prometheusCa, hasPrometheusToken,
-                    updatedAt, worker, false);
+                    updatedAt, worker, false, null, null, null, null);
         }
         public View(long revision, String kubernetesUrl, String kubernetesCa, boolean hasKubernetesToken,
                     String prometheusUrl, String prometheusCa, boolean hasPrometheusToken, Instant updatedAt) {
             this(revision, kubernetesUrl, kubernetesCa, hasKubernetesToken, prometheusUrl, prometheusCa, hasPrometheusToken,
-                    updatedAt, hasKubernetesToken ? new WorkerView(revision, 1, kubernetesUrl, kubernetesCa, null, null, null, true, false) : null, false);
+                    updatedAt, hasKubernetesToken ? new WorkerView(revision, 1, kubernetesUrl, kubernetesCa, null, null, null, true, false) : null, false, null, null, null, null);
         }
     }
     public record WorkerView(long revision, long version, String url, String ca, String namespace,
@@ -94,13 +105,31 @@ public class ConnectionStore {
         }
         if (stored == null) {
             if (projectView != null && projectView.hasKubernetesToken()) {
+                Instant kubeExp = null;
+                Instant promExp = null;
+                if (cipher.available() && projects != null) {
+                    var mat = projects.readMaterialForNamespace(target.namespace());
+                    if (mat != null) {
+                        kubeExp = JwtExpiry.extractExpiry(mat.kubernetesToken());
+                        promExp = JwtExpiry.extractExpiry(mat.prometheusToken());
+                    }
+                }
+                Instant soon = Instant.now().plusSeconds(900);
                 return new View(projectView.revision(), projectView.kubernetesUrl(), projectView.kubernetesCa(),
                         projectView.hasKubernetesToken(), projectView.prometheusUrl(), projectView.prometheusCa(),
-                        projectView.hasPrometheusToken(), projectView.updatedAt(), worker, true);
+                        projectView.hasPrometheusToken(), projectView.updatedAt(), worker, true,
+                        kubeExp, kubeExp != null ? !kubeExp.isAfter(soon) : null,
+                        promExp, promExp != null ? !promExp.isAfter(soon) : null);
             }
             return new View(0, "", "", false, "", "", false, null, worker, false);
         }
-        return stored.view(worker);
+        Instant kubeExp = cipher.available() ? JwtExpiry.extractExpiry(openInspectionToken(stored.kubeToken, id + ":kube")) : null;
+        Instant promExp = cipher.available() ? JwtExpiry.extractExpiry(openInspectionToken(stored.promToken, id + ":prom")) : null;
+        Instant soon = Instant.now().plusSeconds(900);
+        return new View(stored.revision, stored.kubeUrl, stored.kubeCa, !stored.kubeToken.isEmpty(),
+                stored.promUrl, stored.promCa, !stored.promToken.isEmpty(), stored.updated, worker, false,
+                kubeExp, kubeExp != null ? !kubeExp.isAfter(soon) : null,
+                promExp, promExp != null ? !promExp.isAfter(soon) : null);
     }
     private WorkerStored readWorker(UUID id) {
         return database.query("SELECT * FROM worker_connection WHERE target_id=?", (row, index) -> new WorkerStored(

@@ -14,7 +14,13 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 
 @RestControllerAdvice(basePackages="dev.loadpilot.integrations")
 public class ConnectionErrors {
-    @ExceptionHandler(ConnectionProblem.class) ResponseEntity<?> problem(ConnectionProblem error) { return error(error.status, error.code, error.getMessage()); }
+    @ExceptionHandler(ConnectionProblem.class) ResponseEntity<?> problem(ConnectionProblem error) {
+        var builder = ResponseEntity.status(error.status);
+        if (error.retryAfterSeconds() != null && error.retryAfterSeconds() > 0) {
+            builder = builder.header("Retry-After", String.valueOf(error.retryAfterSeconds()));
+        }
+        return builder.body(Map.of("code", error.code, "message", error.getMessage(), "timestamp", Instant.now().toString()));
+    }
     @ExceptionHandler(TargetProblem.class) ResponseEntity<?> target(TargetProblem error) { return error(error.status(), error.code(), error.getMessage()); }
     @ExceptionHandler(DuplicateKeyException.class) ResponseEntity<?> duplicate() {
         return error(409, "TARGET_CONFLICT", "A system with this name already exists. Choose another name or open the existing system.");

@@ -104,10 +104,14 @@ class InspectionAdapterTest {
     @Test void prometheusTelemetryCollectsDiskAndNetworkAndRejectsEmptyStaleOrNaN() throws Exception {
         try (var fixture = new InspectionFixture(0,0)) {
             var inspector = inspector(fixture,"fixture-readonly-token",fixture.ca);
-            // Default empty vectors -> NO_DATA with nulls (never zero-filled)
+            // Default empty vectors -> NO_DATA with nulls (never zero-filled) + LP-13 cAdvisor series diagnostic
             var empty = inspect(inspector);
+            assertThat(empty.prometheus().state()).isEqualTo("READY");
             assertThat(empty.telemetry()).isNotNull();
             assertThat(empty.telemetry().state()).isEqualTo("NO_DATA");
+            assertThat(empty.telemetry().diskState()).isEqualTo("NO_DATA");
+            assertThat(empty.telemetry().networkState()).isEqualTo("NO_DATA");
+            assertThat(empty.telemetry().detail()).contains("container_fs_usage_bytes", "container_network_receive_bytes_total");
             assertThat(empty.telemetry().diskBytes()).isNull();
             assertThat(empty.telemetry().networkRxBytesPerSec()).isNull();
             assertThat(empty.telemetry().networkTxBytesPerSec()).isNull();
@@ -116,6 +120,9 @@ class InspectionAdapterTest {
             fixture.mode = "prom-telemetry";
             var live = inspect(inspector);
             assertThat(live.telemetry().state()).isEqualTo("READY");
+            assertThat(live.telemetry().diskState()).isEqualTo("READY");
+            assertThat(live.telemetry().networkState()).isEqualTo("READY");
+            assertThat(live.telemetry().detail()).isNull();
             assertThat(live.telemetry().diskBytes()).isEqualByComparingTo("157286400");
             assertThat(live.telemetry().networkRxBytesPerSec()).isEqualByComparingTo("49152.5");
             assertThat(live.telemetry().networkTxBytesPerSec()).isEqualByComparingTo("0");
@@ -127,6 +134,20 @@ class InspectionAdapterTest {
                 assertThat(invalid.telemetry().state()).isEqualTo("NO_DATA");
                 assertThat(invalid.telemetry().diskBytes()).isNull();
             }
+        }
+    }
+
+    @Test void lp10DistinguishesExpiredJwtInspectionTokenFromOpaqueUnauthorized() throws Exception {
+        String header = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("{\"alg\":\"RS256\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String expiredPayload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("{\"sub\":\"system:serviceaccount:shop:reader\",\"exp\":1700000000}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String expiredJwt = header + "." + expiredPayload + ".sig";
+        try (var fixture = new InspectionFixture(0, 0)) {
+            var expiredResult = inspect(inspector(fixture, expiredJwt, fixture.ca));
+            assertThat(expiredResult.kubernetes().state()).isEqualTo("TOKEN_EXPIRED");
+            assertThat(expiredResult.kubernetes().message()).contains("expired at", "separately from the worker credential");
+
+            var wrongOpaque = inspect(inspector(fixture, "wrong-opaque-token", fixture.ca));
+            assertThat(wrongOpaque.kubernetes().state()).isEqualTo("UNAUTHORIZED");
         }
     }
 }

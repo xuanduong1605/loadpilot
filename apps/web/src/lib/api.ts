@@ -1,5 +1,10 @@
 export class ApiError extends Error {
-  constructor(public status: number, public code: string, message: string) { super(message); }
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+    public retryAfterSeconds?: number,
+  ) { super(message); }
 }
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -12,8 +17,17 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
+    const retryHeader = response.headers?.get('Retry-After');
+    const parsedRetry = retryHeader && /^\d+$/.test(retryHeader.trim())
+      ? Math.max(1, Math.min(60, Number.parseInt(retryHeader.trim(), 10)))
+      : undefined;
     if (response.status === 401 && !path.endsWith('/login')) window.dispatchEvent(new Event('loadpilot:unauthenticated'));
-    throw new ApiError(response.status, error.code ?? 'REQUEST_FAILED', error.message ?? (response.status === 413 ? 'The request is too large. Reduce the submitted data.' : 'The platform is unavailable. Try again later.'));
+    throw new ApiError(
+      response.status,
+      error.code ?? 'REQUEST_FAILED',
+      error.message ?? (response.status === 413 ? 'The request is too large. Reduce the submitted data.' : 'The platform is unavailable. Try again later.'),
+      parsedRetry,
+    );
   }
   return response.status === 204 ? undefined as T : response.json();
 }

@@ -1,5 +1,6 @@
 package dev.loadpilot.integrations;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
@@ -21,5 +22,13 @@ public record Inspection(UUID targetId, long targetRevision, long connectionRevi
                       BigDecimal memoryLimitBytes, Usage usage) {}
     public record Usage(String state, Instant timestamp, String window, BigDecimal cpuMillicores, BigDecimal memoryBytes) {}
     public record Telemetry(String state, Instant collectedAt, String source,
-                            BigDecimal diskBytes, BigDecimal networkRxBytesPerSec, BigDecimal networkTxBytesPerSec) {}
+                            BigDecimal diskBytes, BigDecimal networkRxBytesPerSec, BigDecimal networkTxBytesPerSec,
+                            @JsonInclude(JsonInclude.Include.NON_NULL) String diskState,
+                            @JsonInclude(JsonInclude.Include.NON_NULL) String networkState,
+                            @JsonInclude(JsonInclude.Include.NON_NULL) String detail) {
+        public Telemetry(String state, Instant collectedAt, String source,
+                         BigDecimal diskBytes, BigDecimal networkRxBytesPerSec, BigDecimal networkTxBytesPerSec) {
+            this(state, collectedAt, source, diskBytes, networkRxBytesPerSec, networkTxBytesPerSec, null, null, null);
+        }
+    }
 }

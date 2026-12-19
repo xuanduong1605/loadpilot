@@ -7,9 +7,11 @@ import { Button, Notice, TextField } from '../../components/form-controls';
 import { PageHeading } from '../../components/console-ui';
 import { Icon } from '../../components/icon';
 import { useSystemScope } from '../../components/system-scope';
-import { mutate } from '../../lib/api';
+import { ApiError, api, mutate } from '../../lib/api';
 import { CONNECTION_FILE_LIMIT, readConnectionFile } from '../targets/connection-file';
+import type { ConnectionPolicy } from '../targets/connection-types';
 import { isDnsLabel, isValidBearerToken, validateEndpointUrl, validatePemCertificate } from '../targets/registration-validation';
+import { credentialTransportEligibility, SECURE_TRANSPORT_REJECTION_MESSAGE } from '../targets/transport-eligibility';
 import { removeStoredProject, saveProjectMeta, type Project } from './project-store';
 import styles from './projects.module.css';
 
@@ -63,6 +65,21 @@ export function ProjectsWorkspace() {
   const [workerUrl, setWorkerUrl] = useState('');
   const [workerNs, setWorkerNs] = useState('loadpilot-workers');
   const [workerToken, setWorkerToken] = useState('');
+  const [policy, setPolicy] = useState<ConnectionPolicy | null>(null);
+  const [browserSecure, setBrowserSecure] = useState(true);
+
+  useEffect(() => {
+    setBrowserSecure(window.isSecureContext);
+    let active = true;
+    const controller = new AbortController();
+    void api<ConnectionPolicy>('/api/integrations/config', { signal: controller.signal })
+      .then(cfg => { if (active) setPolicy(cfg); })
+      .catch(() => {});
+    return () => { active = false; controller.abort(); };
+  }, []);
+
+  const transport = credentialTransportEligibility(browserSecure, policy?.secureTransport);
+  const canWriteCredentials = transport.canWriteCredentials && (policy?.encryptionAvailable ?? true);
   const [workerCa, setWorkerCa] = useState('');
   const [workerAck, setWorkerAck] = useState(false);
 
@@ -288,7 +305,16 @@ export function ProjectsWorkspace() {
       window.dispatchEvent(new Event('loadpilot:projects-changed'));
       setConnectNs(null);
     } catch (reason) {
-      setConnError(reason instanceof Error ? reason.message : 'Could not save project cluster connection.');
+      if (reason instanceof ApiError && reason.code === 'SECURE_TRANSPORT_REQUIRED') {
+        setKubeToken('');
+        setPromToken('');
+        setWorkerToken('');
+        setReadOnlyAck(false);
+        setWorkerAck(false);
+        setConnError(SECURE_TRANSPORT_REJECTION_MESSAGE);
+      } else {
+        setConnError(reason instanceof Error ? reason.message : 'Could not save project cluster connection.');
+      }
     } finally {
       setSavingConn(false);
     }
@@ -568,6 +594,12 @@ export function ProjectsWorkspace() {
                                       </div>
                                     </div>
 
+                                    {!transport.canWriteCredentials && (
+                                      <Notice title={transport.warningTitle} tone="error">{transport.warningMessage}</Notice>
+                                    )}
+                                    {policy && !policy.encryptionAvailable && (
+                                      <Notice title="Connection setup is unavailable" tone="error">Ask the platform operator to configure the connection encryption key.</Notice>
+                                    )}
                                     {connNotice && <Notice title="Bundle imported">{connNotice}</Notice>}
 
                                     <div className={styles.formGrid}>
@@ -689,7 +721,7 @@ export function ProjectsWorkspace() {
                                     {connError && <p className={styles.errorText} role="alert">{connError}</p>}
 
                                     <div className={styles.formActions}>
-                                      <Button type="submit" busy={savingConn}>Save cluster connection</Button>
+                                      <Button type="submit" busy={savingConn} disabled={!canWriteCredentials}>Save cluster connection</Button>
                                       <Button variant="secondary" disabled={savingConn} onClick={() => setConnectNs(null)}>Cancel</Button>
                                     </div>
                                   </form>

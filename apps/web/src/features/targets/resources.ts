@@ -48,6 +48,8 @@ export function appendObservation(history: ResourcePoint[], snapshot: Inspection
 export type ClusterMetricCheck = {
   revision: number;
   pending: boolean;
+  busy?: boolean;
+  busyMessage?: string;
   unconfigured?: boolean;
   error?: string;
   snapshot?: Inspection;
@@ -76,6 +78,7 @@ export type ClusterMetricsAggregate = ResourcePoint & {
   unavailableServices: number;
   unconfiguredServices: number;
   pendingServices: number;
+  busyServices: number;
   scopeCount: number;
 };
 
@@ -98,6 +101,7 @@ export function aggregateClusterMetrics(
   let unavailableServices = 0;
   let unconfiguredServices = 0;
   let pendingServices = 0;
+  let busyServices = 0;
 
   let latestCollectedMs = -Infinity;
   let latestCollectedAt = '';
@@ -136,7 +140,8 @@ export function aggregateClusterMetrics(
     }
 
     connectedServices++;
-    if (check.pending && !check.snapshot) {
+    if (check.busy) busyServices++;
+    if ((check.pending || check.busy) && !check.snapshot) {
       pendingServices++;
       allUsageValid = false;
       allCpuReqValid = false;
@@ -250,6 +255,7 @@ export function aggregateClusterMetrics(
     unavailableServices,
     unconfiguredServices,
     pendingServices,
+    busyServices,
     scopeCount: activeTargets.length,
   };
 }

@@ -5,11 +5,12 @@ import { Button, Notice, TextField } from '../../components/form-controls';
 import { StatusBadge } from '../../components/console-ui';
 import { Icon } from '../../components/icon';
 import { useSystemScope } from '../../components/system-scope';
-import { api, mutate } from '../../lib/api';
+import { ApiError, api, mutate } from '../../lib/api';
 import { saveProjectMeta } from '../projects/project-store';
 import { CONNECTION_FILE_LIMIT, emptyConnection, readConnectionFile, type ConnectionValues } from './connection-file';
 import type { ConnectionPolicy, PreviewInspection } from './connection-types';
 import { isDnsLabel, isDnsSubdomain, isValidBearerToken, validateEndpointUrl, validatePemCertificate } from './registration-validation';
+import { credentialTransportEligibility, SECURE_TRANSPORT_REJECTION_MESSAGE } from './transport-eligibility';
 import type { Target, TargetInput } from './types';
 import styles from './service-quick-add.module.css';
 
@@ -120,6 +121,7 @@ export function ServiceQuickAdd({
   const [bundleNotice, setBundleNotice] = useState('');
 
   const [policy, setPolicy] = useState<ConnectionPolicy>();
+  const [browserSecure, setBrowserSecure] = useState(true);
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<PreviewInspection>();
   const [probeError, setProbeError] = useState('');
@@ -136,6 +138,7 @@ export function ServiceQuickAdd({
   }, [defaultNs, projectChoice, userPickedProject]);
 
   useEffect(() => {
+    setBrowserSecure(window.isSecureContext);
     let active = true;
     const controller = new AbortController();
     void api<ConnectionPolicy>('/api/integrations/config', { signal: controller.signal })
@@ -143,6 +146,8 @@ export function ServiceQuickAdd({
       .catch(() => {});
     return () => { active = false; controller.abort(); };
   }, []);
+
+  const transport = credentialTransportEligibility(browserSecure, policy?.secureTransport);
 
   const namespace = (projectChoice === '__new__' ? customNamespace : projectChoice).trim().toLowerCase();
   const matchedProject = projects.find(p => p.namespace === namespace);
@@ -429,7 +434,15 @@ export function ServiceQuickAdd({
       window.dispatchEvent(new Event('loadpilot:projects-changed'));
       onSaved(saved, hasClusterCreds || hasWorkerCreds || projectHasCluster);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not save this service.');
+      if (reason instanceof ApiError && reason.code === 'SECURE_TRANSPORT_REQUIRED') {
+        setConnection(previous => ({ ...previous, kubernetesToken: '', prometheusToken: '' }));
+        setWorker(previous => ({ ...previous, token: '' }));
+        setReadOnlyAck(false);
+        setWorkerAck(false);
+        setError(SECURE_TRANSPORT_REJECTION_MESSAGE);
+      } else {
+        setError(reason instanceof Error ? reason.message : 'Could not save this service.');
+      }
     } finally {
       setPending(false);
     }
@@ -650,6 +663,9 @@ export function ServiceQuickAdd({
 
         {connectOpen && (
           <div className={styles.drawerBody}>
+            {!transport.canWriteCredentials && (
+              <Notice title={transport.warningTitle} tone="error">{transport.warningMessage}</Notice>
+            )}
             <div className={styles.tabStrip} role="tablist" aria-label="Cluster connection method">
               <button
                 type="button"

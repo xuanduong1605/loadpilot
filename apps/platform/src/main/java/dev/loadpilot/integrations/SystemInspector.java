@@ -9,6 +9,7 @@ import io.kubernetes.client.openapi.ApiException;
 import io.kubernetes.client.openapi.apis.AppsV1Api;
 import io.kubernetes.client.openapi.apis.CoreV1Api;
 import io.kubernetes.client.openapi.models.*;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.io.*;
@@ -18,6 +19,9 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import javax.net.ssl.SSLException;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,20 +30,41 @@ import static dev.loadpilot.integrations.Inspection.*;
 
 @Service
 public class SystemInspector {
+    private record ProbeKey(UUID targetId, boolean includeProbes) {}
     private final TargetStore targets;
     private final ConnectionStore connections;
     private final EndpointPolicy policy;
     private final ObjectMapper json;
     private final ProjectStore projects;
+    private final MeterRegistry meters;
     private final Semaphore capacity = new Semaphore(4);
+    private final ConcurrentHashMap<ProbeKey, CompletableFuture<Inspection>> inFlight = new ConcurrentHashMap<>();
 
     public SystemInspector(TargetStore targets, ConnectionStore connections, EndpointPolicy policy, ObjectMapper json) {
-        this(targets, connections, policy, json, null);
+        this(targets, connections, policy, json, null, null);
+    }
+
+    public SystemInspector(TargetStore targets, ConnectionStore connections, EndpointPolicy policy, ObjectMapper json, ProjectStore projects) {
+        this(targets, connections, policy, json, projects, null);
     }
 
     @Autowired
-    public SystemInspector(TargetStore targets, ConnectionStore connections, EndpointPolicy policy, ObjectMapper json, ProjectStore projects) {
-        this.targets = targets; this.connections = connections; this.policy = policy; this.json = json; this.projects = projects;
+    public SystemInspector(TargetStore targets, ConnectionStore connections, EndpointPolicy policy, ObjectMapper json,
+                           ProjectStore projects, @Autowired(required = false) MeterRegistry meters) {
+        this.targets = targets; this.connections = connections; this.policy = policy; this.json = json;
+        this.projects = projects; this.meters = meters;
+        if (meters != null) {
+            meters.gauge("loadpilot.inspection.permits.available", capacity, Semaphore::availablePermits);
+        }
+    }
+
+    private void acquireCapacity(String operation) {
+        if (!capacity.tryAcquire()) {
+            if (meters != null) {
+                meters.counter("loadpilot.inspection.busy", "operation", operation).increment();
+            }
+            throw ConnectionProblem.busy();
+        }
     }
     public Inspection inspect(UUID id) {
         return inspect(id,true);
@@ -108,7 +133,7 @@ public class SystemInspector {
             ConnectionStore.validateCertificate(workerInput.ca());
             requireRootPath(workerInput.url());
         }
-        if (!capacity.tryAcquire()) throw new ConnectionProblem(429, "INSPECTION_BUSY", "The platform is checking other systems. Try again shortly.");
+        acquireCapacity("preview");
         try {
             Check api = baseUrl.isEmpty()
                     ? check("NOT_CONFIGURED", "Enter an API base URL to probe.", "Registered API", null)
@@ -149,7 +174,7 @@ public class SystemInspector {
     /** Discovers core/v1 Services and apps/v1 Deployments in a project's namespace using its shared cluster connection. */
     public DiscoveryResult discoverServicesForProject(String rawNamespace) {
         String ns = ProjectStore.normalizeNamespace(rawNamespace);
-        if (!capacity.tryAcquire()) throw new ConnectionProblem(429, "INSPECTION_BUSY", "The platform is checking other systems. Try again shortly.");
+        acquireCapacity("preview");
         try {
             ConnectionStore.KubernetesMaterial kube;
             try { kube = projects == null ? null : projects.readInspectionKubeForNamespace(ns); }
@@ -166,7 +191,7 @@ public class SystemInspector {
     }
     /** Discovers core/v1 Services and apps/v1 Deployments in a saved target's namespace using its read-only connection. */
     public DiscoveryResult discoverServices(UUID targetId) {
-        if (!capacity.tryAcquire()) throw new ConnectionProblem(429, "INSPECTION_BUSY", "The platform is checking other systems. Try again shortly.");
+        acquireCapacity("preview");
         try {
             Target target = targets.get(targetId);
             if (target.archivedAt() != null) throw ConnectionProblem.conflict();
@@ -187,7 +212,7 @@ public class SystemInspector {
     public DiscoveryResult discoverServices(DiscoveryInput input) {
         ConnectionStore.validateCertificate(input.kubernetesCa());
         requireRootPath(input.kubernetesUrl());
-        if (!capacity.tryAcquire()) throw new ConnectionProblem(429, "INSPECTION_BUSY", "The platform is checking other systems. Try again shortly.");
+        acquireCapacity("preview");
         try {
             return discoverInNamespace(input.namespace().trim(), input.kubernetesUrl().trim(), input.kubernetesCa().trim(), input.kubernetesToken().trim());
         } finally { capacity.release(); }
@@ -258,8 +283,34 @@ public class SystemInspector {
             if (uri.getPath() != null && !uri.getPath().isEmpty() && !"/".equals(uri.getPath())) throw ConnectionProblem.invalid();
         } catch (IllegalArgumentException invalid) { throw ConnectionProblem.invalid(); }
     }
-    private Inspection inspect(UUID id,boolean includeProbes) {
-        if (!capacity.tryAcquire()) throw new ConnectionProblem(429, "INSPECTION_BUSY", "The platform is checking other systems. Try again shortly.");
+    private Inspection inspect(UUID id, boolean includeProbes) {
+        ProbeKey key = new ProbeKey(id, includeProbes);
+        CompletableFuture<Inspection> existing = inFlight.get(key);
+        if (existing != null) {
+            try {
+                return existing.join();
+            } catch (CompletionException failed) {
+                if (failed.getCause() instanceof RuntimeException runtime) throw runtime;
+                throw new IllegalStateException("Inspection failed.", failed.getCause());
+            }
+        }
+        CompletableFuture<Inspection> mine = new CompletableFuture<>();
+        CompletableFuture<Inspection> prior = inFlight.putIfAbsent(key, mine);
+        if (prior != null) {
+            try {
+                return prior.join();
+            } catch (CompletionException failed) {
+                if (failed.getCause() instanceof RuntimeException runtime) throw runtime;
+                throw new IllegalStateException("Inspection failed.", failed.getCause());
+            }
+        }
+        try {
+            acquireCapacity(includeProbes ? "status" : "resources");
+        } catch (RuntimeException busy) {
+            inFlight.remove(key, mine);
+            mine.completeExceptionally(busy);
+            throw busy;
+        }
         try {
             Target target = targets.get(id);
             if (target.archivedAt() != null) throw ConnectionProblem.conflict();
@@ -274,11 +325,15 @@ public class SystemInspector {
             }
             catch (ConnectionProblem unavailable) {
                 Check failed = failure(unavailable, "Connection credentials");
-                return new Inspection(id, target.revision(), connections.view(id).revision(), Instant.now(), api, failed, failed, failed, null, List.of());
+                Inspection result = new Inspection(id, target.revision(), connections.view(id).revision(), Instant.now(), api, failed, failed, failed, null, List.of());
+                mine.complete(result);
+                return result;
             }
             if (config == null) {
                 Check missing = check("NOT_CONFIGURED", "Configure a connection to inspect this system.", "Configuration", null);
-                return new Inspection(id, target.revision(), 0, Instant.now(), api, missing, missing, missing, null, List.of());
+                Inspection result = new Inspection(id, target.revision(), 0, Instant.now(), api, missing, missing, missing, null, List.of());
+                mine.complete(result);
+                return result;
             }
             Check kubeUnavailable = check("CONNECTION_UNAVAILABLE", "Kubernetes inspection credential is unavailable.", "Kubernetes", null);
             var kube = config.kubernetesUnavailable() ? new Kubernetes(kubeUnavailable, kubeUnavailable, null, List.of()) : kubernetes(target, config);
@@ -298,8 +353,18 @@ public class SystemInspector {
             } else {
                 promResult = prometheus(config, target.namespace(), target.container(), kube.pods);
             }
-            return new Inspection(id, target.revision(), config.revision(), Instant.now(), api, kube.state, kube.metrics, promResult.state, kube.workload, kube.pods, promResult.telemetry);
-        } finally { capacity.release(); }
+            Inspection result = new Inspection(id, target.revision(), config.revision(), Instant.now(), api, kube.state, kube.metrics, promResult.state, kube.workload, kube.pods, promResult.telemetry);
+            mine.complete(result);
+            return result;
+        } catch (Throwable failed) {
+            mine.completeExceptionally(failed);
+            if (failed instanceof RuntimeException runtime) throw runtime;
+            if (failed instanceof Error err) throw err;
+            throw new IllegalStateException("Inspection failed.", failed);
+        } finally {
+            inFlight.remove(key, mine);
+            capacity.release();
+        }
     }
     private Check probe(String url, String ca, String token, boolean tls, String source) {
         try (var transport = new ReadOnlyHttp(policy, url, ca, token, tls)) {
@@ -315,14 +380,14 @@ public class SystemInspector {
         try (var transport = new ReadOnlyHttp(policy, base, config.prometheusCa(), config.prometheusToken(), true)) {
             var ready = transport.get(base + "/-/ready");
             if (ready.status() != 200) {
-                return new PrometheusResult(http(ready.status(), "Prometheus readiness"),
+                return new PrometheusResult(httpWithTokenHint(ready.status(), "Prometheus readiness", config.prometheusToken()),
                         new Telemetry("UNAVAILABLE", now, "Prometheus", null, null, null));
             }
             // Probe query availability without inventing application SLO mappings.
             String query = URLEncoder.encode("up{namespace=\"" + namespace + "\"}", StandardCharsets.UTF_8);
             var result = transport.get(base + "/api/v1/query?query=" + query);
             if (result.status() != 200) {
-                return new PrometheusResult(http(result.status(), "Prometheus query API"),
+                return new PrometheusResult(httpWithTokenHint(result.status(), "Prometheus query API", config.prometheusToken()),
                         new Telemetry("UNAVAILABLE", now, "Prometheus", null, null, null));
             }
             JsonNode data = json.readTree(result.body());
@@ -331,14 +396,16 @@ public class SystemInspector {
                         check("INVALID_RESPONSE", "Monitoring returned an invalid query response.", "Prometheus query API", 200),
                         new Telemetry("UNAVAILABLE", now, "Prometheus", null, null, null));
             }
-            Check readyCheck = check("READY", "Prometheus is ready; application metric mappings are not configured.", "Prometheus readiness/query API", 200);
+            Check readyCheck = check("READY", "Prometheus API is ready; disk/network charts additionally require kubelet/cAdvisor scrape series.", "Prometheus readiness/query API", 200);
             List<String> podNames = pods.stream()
                     .map(Pod::name)
                     .filter(name -> name != null && DNS_LABEL.matcher(name).matches())
                     .distinct()
                     .toList();
             if (podNames.isEmpty() || !DNS_LABEL.matcher(namespace).matches() || !DNS_LABEL.matcher(container).matches()) {
-                return new PrometheusResult(readyCheck, new Telemetry("UNAVAILABLE", now, "Prometheus cAdvisor", null, null, null));
+                return new PrometheusResult(readyCheck, new Telemetry("UNAVAILABLE", now, "Prometheus cAdvisor",
+                        null, null, null, "UNAVAILABLE", "UNAVAILABLE",
+                        "No inspected Pods matched namespace=\"" + namespace + "\", container=\"" + container + "\" to query cAdvisor series."));
             }
             String podRegex = String.join("|", podNames);
             BigDecimal diskBytes = queryScalar(transport, base,
@@ -348,15 +415,25 @@ public class SystemInspector {
             BigDecimal netTx = queryScalar(transport, base,
                     "sum(rate(container_network_transmit_bytes_total{namespace=\"" + namespace + "\",pod=~\"" + podRegex + "\",interface!=\"lo\"}[2m]))", now);
             boolean anySample = diskBytes != null || netRx != null || netTx != null;
+            String diskState = diskBytes != null ? "READY" : "NO_DATA";
+            String netState = (netRx != null && netTx != null) ? "READY" : (netRx != null || netTx != null) ? "PARTIAL" : "NO_DATA";
+            String detail = (!"READY".equals(diskState) || !"READY".equals(netState))
+                    ? "Prometheus query API is Ready, but cAdvisor series are missing for namespace=\"" + namespace
+                            + "\", container=\"" + container
+                            + "\" (expected container_fs_usage_bytes, container_network_receive_bytes_total, container_network_transmit_bytes_total). Configure kubelet/cAdvisor scraping to populate disk/network charts."
+                    : null;
             return new PrometheusResult(readyCheck, new Telemetry(
                     anySample ? "READY" : "NO_DATA",
                     Instant.now(),
                     "Prometheus cAdvisor",
                     diskBytes,
                     netRx,
-                    netTx));
+                    netTx,
+                    diskState,
+                    netState,
+                    detail));
         } catch (Exception error) {
-            return new PrometheusResult(failure(error, "Prometheus"),
+            return new PrometheusResult(failureWithTokenHint(error, "Prometheus", config.prometheusToken()),
                     new Telemetry("UNAVAILABLE", now, "Prometheus", null, null, null));
         }
     }
@@ -449,7 +526,7 @@ public class SystemInspector {
             return new Kubernetes(check(exists ? "READY" : "CONTAINER_NOT_FOUND", exists ? "Workload inspected; readiness is shown separately." : "The registered container is absent from this Deployment.", source, 200),
                     metricState, workload, selected);
         } catch (Exception error) {
-            Check failed = failure(error, source);
+            Check failed = failureWithTokenHint(error, source, config.kubernetesToken());
             return new Kubernetes(failed, check("UNAVAILABLE", "Resource metrics need a successful Kubernetes inspection.", "Kubernetes PodMetrics", null), null, List.of());
         }
     }
@@ -466,6 +543,23 @@ public class SystemInspector {
     private Check http(int status, String source) {
         return check(status >= 200 && status < 300 ? "READY" : status == 401 ? "UNAUTHORIZED" : status == 403 ? "FORBIDDEN" : status == 404 ? "NOT_FOUND"
                 : status >= 300 && status < 400 ? "REDIRECT_BLOCKED" : "HTTP_ERROR", "HTTP " + status + " from " + source + ".", source, status);
+    }
+    private Check httpWithTokenHint(int status, String source, String token) {
+        if (status == 401) {
+            Instant exp = JwtExpiry.extractExpiry(token);
+            if (exp != null && !exp.isAfter(Instant.now())) {
+                return check("TOKEN_EXPIRED",
+                        "Inspection bearer token for " + source + " expired at " + exp + " UTC. Refresh the read-only inspection credential separately from the worker credential.",
+                        source, 401);
+            }
+        }
+        return http(status, source);
+    }
+    private Check failureWithTokenHint(Exception error, String source, String token) {
+        if (error instanceof ApiException api && api.getCode() == 401) {
+            return httpWithTokenHint(401, source, token);
+        }
+        return failure(error, source);
     }
     private Check failure(Exception error, String source) {
         if (error instanceof ConnectionProblem policy) return check(policy.code(), policy.getMessage(), source, null);
