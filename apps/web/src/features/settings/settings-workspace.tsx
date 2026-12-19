@@ -8,7 +8,10 @@ import { useSystemScope } from '../../components/system-scope';
 import controls from '../../components/form-controls.module.css';
 import { api } from '../../lib/api';
 import type { ConnectionPolicy } from '../targets/connection-types';
-import { credentialTransportEligibility } from '../targets/transport-eligibility';
+import {
+  credentialTransportEligibility,
+} from '../targets/transport-eligibility';
+import { RuntimeVerifiersPanel } from './runtime-verifiers-panel';
 import {
   applyCompactLayout,
   applyTheme,
@@ -178,6 +181,12 @@ export function SettingsWorkspace() {
               </details>
             )}
           </section>
+
+          <RuntimeVerifiersPanel
+            secure={secure}
+            policy={policy}
+            defaultProjectNamespace={selectedProject?.namespace ?? ''}
+          />
         </div>
 
         <section className={styles.card} aria-labelledby="connection-settings-title">

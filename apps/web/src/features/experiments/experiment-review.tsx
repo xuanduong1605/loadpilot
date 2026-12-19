@@ -18,6 +18,14 @@ import type { LoadProfile } from './load-profile';
 import type { SloPolicy } from './slo-policy';
 import { LoadSummary, SloSummary, SummaryRows } from './experiment-summary';
 import { resolveExperimentName, useExperimentNames } from './experiment-names';
+import {
+  formatElapsedSince,
+  isVerificationActive,
+  isVerifiedForSnapshotProfile,
+  shouldAutoTriggerVerification,
+  verificationStatusPresentation,
+  type SnapshotRuntimeVerificationStatus,
+} from './runtime-verification';
 import summary from './experiment-summary.module.css';
 
 export type Draft = { id: string; targetId: string; displayName?: string | null; settings: Record<string, number>; revision: number; updatedAt?: string; scenarioId: string | null; scenarioVersion: number | null; executionBounds: Record<string, number | null> | null; loadProfile: LoadProfile | null; sloPolicy: SloPolicy | null };
@@ -125,6 +133,12 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
   const [scopeBusy, setScopeBusy] = useState(false);
   const [scopeFeedback, setScopeFeedback] = useState('');
   const [copiedScope, setCopiedScope] = useState(false);
+  const [verification, setVerification] = useState<SnapshotRuntimeVerificationStatus | null>(null);
+  const [verificationBusy, setVerificationBusy] = useState(false);
+  const [verificationError, setVerificationError] = useState('');
+  const [elapsedNow, setElapsedNow] = useState(() => Date.now());
+  const autoTriggeredKey = useRef<string | null>(null);
+  const refreshedForRequestId = useRef<string | null>(null);
   const requestKey = useRef<string>(undefined);
   const pending = useRef(false);
   const mounted = useRef(false);
@@ -143,6 +157,89 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
       .catch(reason => { if (!controller.signal.aborted) setCheckError(reason); });
     return () => controller.abort();
   }, [snapshot.id, repeatMode, retry]);
+
+  const verificationPath = `/api/experiments/snapshots/${encodeURIComponent(snapshot.id)}/runtime-verification`;
+  const needsRuntimeVerification = readiness?.gate === 'RUNTIME_EVIDENCE_MISSING'
+    && (repeatMode || !readiness.existingRunId);
+
+  useEffect(() => {
+    if (!needsRuntimeVerification) return;
+    const controller = new AbortController();
+    void api<SnapshotRuntimeVerificationStatus>(verificationPath, { signal: controller.signal })
+      .then(status => {
+        if (!controller.signal.aborted && status && typeof status.enrolled === 'boolean') {
+          setVerification(status);
+        }
+      })
+      .catch(() => { /* Unenrolled or unavailable; manual procedure remains available. */ });
+    return () => controller.abort();
+  }, [needsRuntimeVerification, verificationPath, retry]);
+
+  async function triggerAutoVerification(auto = false, force = false) {
+    if (verificationBusy) return;
+    setVerificationBusy(true);
+    setVerificationError('');
+    try {
+      const updated = await mutate<SnapshotRuntimeVerificationStatus>(verificationPath, 'POST', { auto, force });
+      if (mounted.current && updated && typeof updated.enrolled === 'boolean') {
+        setVerification(updated);
+      }
+    } catch (reason) {
+      if (mounted.current) {
+        setVerificationError(reason instanceof Error ? reason.message : 'Could not request automatic runtime verification.');
+      }
+    } finally {
+      if (mounted.current) setVerificationBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!needsRuntimeVerification) return;
+    if (shouldAutoTriggerVerification(
+      readiness?.gate,
+      readiness?.runtimeEvidenceFailureKind,
+      verification,
+      autoTriggeredKey.current,
+    )) {
+      autoTriggeredKey.current = `${verification!.snapshotId}:${verification!.profileSha256}`;
+      void triggerAutoVerification(true, false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needsRuntimeVerification, readiness?.gate, readiness?.runtimeEvidenceFailureKind, verification]);
+
+  const verificationActive = isVerificationActive(verification?.request);
+
+  useEffect(() => {
+    if (!needsRuntimeVerification || !verificationActive) return;
+    const pollTimer = window.setInterval(() => {
+      void api<SnapshotRuntimeVerificationStatus>(verificationPath)
+        .then(status => {
+          if (mounted.current && status && typeof status.enrolled === 'boolean') {
+            setVerification(status);
+          }
+        })
+        .catch(() => {});
+    }, 3000);
+    const clockTimer = window.setInterval(() => {
+      if (mounted.current) setElapsedNow(Date.now());
+    }, 1000);
+    return () => {
+      window.clearInterval(pollTimer);
+      window.clearInterval(clockTimer);
+    };
+  }, [needsRuntimeVerification, verificationActive, verificationPath]);
+
+  useEffect(() => {
+    const req = verification?.request;
+    if (!needsRuntimeVerification || !req) return;
+    if (
+      isVerifiedForSnapshotProfile(req, snapshot.id, readiness?.runtimeProfileSha256)
+      && refreshedForRequestId.current !== req.id
+    ) {
+      refreshedForRequestId.current = req.id;
+      recheck();
+    }
+  }, [needsRuntimeVerification, verification?.request, snapshot.id, readiness?.runtimeProfileSha256]);
 
   function recheck() {
     setReadiness(undefined); setCheckError(undefined); setScopeFeedback(''); setRetry(value => value + 1);
@@ -365,7 +462,8 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
               : readiness.gate === 'INVALID_WORKER_BINDING' ? 'Execution cluster grant or destination binding needs attention'
               : readiness.runtimeEvidenceFailureKind === 'TRUST_CONFIG_INVALID' ? 'Runtime evidence trust configuration is invalid'
               : readiness.gate === 'RUNTIME_EVIDENCE_MISSING'
-                ? (readiness.runtimeEvidenceFailureKind === 'EXPIRED' ? 'Signed runtime evidence expired'
+                ? (readiness.runtimeEvidenceFailureKind === 'VERIFICATION_IN_PROGRESS' ? 'Automatic runtime verification in progress'
+                  : readiness.runtimeEvidenceFailureKind === 'EXPIRED' ? 'Signed runtime evidence expired'
                   : readiness.runtimeEvidenceFailureKind === 'VALIDITY_TOO_SHORT' ? 'Signed runtime evidence has too little validity remaining'
                   : readiness.runtimeEvidenceFailureKind === 'ACTIVE_EGRESS_POLICY' ? 'Active probe or unexpected egress policy in worker namespace'
                   : readiness.runtimeEvidenceFailureKind === 'RUNTIME_STATE_CHANGED' ? 'Cluster runtime state changed since signing'
@@ -410,9 +508,64 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
             )}
             {readiness.gate === 'RUNTIME_EVIDENCE_MISSING' && (
               <>
+                {verification?.enrolled && (() => {
+                  const req = verification.request ?? null;
+                  const presentation = verificationStatusPresentation(req, false);
+                  const startRef = req?.claimedAt ?? req?.createdAt ?? null;
+                  return (
+                    <Notice
+                      title={`Automatic signed runtime verification · ${presentation.label}`}
+                      tone={presentation.tone === 'danger' ? 'error' : 'info'}
+                    >
+                      <p>
+                        Worker <strong>{verification.workerDisplayName ?? verification.workerId}</strong>{' '}
+                        (<code>{verification.workerId}</code> · {verification.workerOnline ? 'polling' : 'awaiting next poll'})
+                        {verification.profileSha256 && (
+                          <> · Profile <code>{verification.profileSha256.slice(0, 16)}</code></>
+                        )}
+                        {req && isVerificationActive(req) && (
+                          <> · Elapsed <strong>{formatElapsedSince(startRef, elapsedNow)}</strong></>
+                        )}
+                        {req?.leaseExpiresAt && req.status === 'VERIFYING' && (
+                          <> · Lease until {formatUtcDateTime(req.leaseExpiresAt)}</>
+                        )}
+                      </p>
+                      {req?.status === 'QUEUED' && (
+                        <p>Waiting for the enrolled worker to claim the verification lease (polls every ~30 s when the worker namespace is idle).</p>
+                      )}
+                      {req?.status === 'VERIFYING' && (
+                        <p>The enrolled worker is running all 10 signed runtime probes locally on K3s. Readiness will refresh automatically once the signed receipt is validated; load tests will not start automatically.</p>
+                      )}
+                      {req && (req.status === 'FAILED' || req.status === 'INTERRUPTED' || req.status === 'EXPIRED') && (
+                        <p>
+                          {req.resultDetail ?? 'Automatic verification did not produce a valid signed receipt.'}
+                          {req.resultCode && <> (<code>{req.resultCode}</code>)</>}
+                        </p>
+                      )}
+                      {verificationError && <p role="alert">{verificationError}</p>}
+                      <div className={summary.actions}>
+                        <Button
+                          variant="secondary"
+                          busy={verificationBusy}
+                          disabled={verificationActive}
+                          onClick={() => void triggerAutoVerification(false, true)}
+                        >
+                          <Icon name="refresh" width={14} height={14} />
+                          {verificationActive
+                            ? (req?.status === 'VERIFYING' ? 'Verifying worker…' : 'Verification queued…')
+                            : req && (req.status === 'FAILED' || req.status === 'INTERRUPTED' || req.status === 'EXPIRED')
+                              ? 'Retry automatic verification'
+                              : 'Verify worker automatically'}
+                        </Button>
+                      </div>
+                    </Notice>
+                  );
+                })()}
                 <p className={summary.inlineNote}>
                   <strong>Recovery summary:</strong>{' '}
-                  {readiness.runtimeEvidenceFailureKind === 'ACTIVE_EGRESS_POLICY'
+                  {readiness.runtimeEvidenceFailureKind === 'VERIFICATION_IN_PROGRESS'
+                    ? 'An enrolled worker is currently probing the worker namespace. Wait for the active verification lease to finish, then readiness will update automatically.'
+                    : readiness.runtimeEvidenceFailureKind === 'ACTIVE_EGRESS_POLICY'
                     ? 'Wait for any concurrent runtime-probe-tool probes in the worker namespace to finish and delete their temporary NetworkPolicy, then click Check again. No re-signing is needed if cluster state has not otherwise changed.'
                     : readiness.runtimeEvidenceFailureKind === 'RUNTIME_STATE_CHANGED'
                       ? 'Confirm no probes are active in the worker namespace. If nodes, CNI, or namespace policies changed, export the current scope and publish fresh signed probes.'
@@ -440,8 +593,8 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
                   </Button>
                 </div>
                 {scopeFeedback && <p className={summary.inlineNote} role="status">{scopeFeedback}</p>}
-                <details className={summary.disclosure} open>
-                  <summary>Operator procedure: sign, apply, publish, and clean up probes</summary>
+                <details className={summary.disclosure} open={!verification?.enrolled}>
+                  <summary>Manual operator procedure: sign, apply, publish, and clean up probes</summary>
                   <ol>
                     <li>
                       Download the operator template for{' '}

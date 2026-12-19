@@ -31,6 +31,8 @@ async function main() {
     let startDetail = null;
     let staleReadyChecks = 0;
     let startPostCount = 0;
+    let autoVerifyPosts = 0;
+    let autoVerifyPolls = 0;
     const chatId = '00000008-0000-4000-8000-000000000008';
     await page.route('**/*', route => {
       const request = route.request();
@@ -80,6 +82,54 @@ async function main() {
       if (p === '/api/targets/' + target.id) return send({ ...target, revision: 8, baseUrl: 'https://new.example.test' });
       if (p === '/api/integrations/config') return send({ secureTransport: false, encryptionAvailable: true, allowedOrigins: [] });
       if (p.endsWith('/connection')) return send({ worker: { url: 'https://worker.example.test', namespace: 'runners', version: 1, revision: 1 } });
+      if (reviewMode === 'AUTO_VERIFY' && p.endsWith('/runtime-verification') && request.method() === 'GET') {
+        autoVerifyPolls++;
+        if (autoVerifyPosts === 0) {
+          return send({
+            snapshotId, enrolled: true, workerId: 'worker-one', workerDisplayName: 'K3s Verifier',
+            workerOnline: true, workerLastSeenAt: now, profileSha256: 'c'.repeat(64), request: null,
+          });
+        }
+        const st = autoVerifyPolls >= 3 ? 'SUCCEEDED' : 'VERIFYING';
+        return send({
+          snapshotId, enrolled: true, workerId: 'worker-one', workerDisplayName: 'K3s Verifier',
+          workerOnline: true, workerLastSeenAt: now, profileSha256: 'c'.repeat(64),
+          request: {
+            id: '00000009-0000-4000-8000-000000000009', workerId: 'worker-one', runnerNamespace: 'loadpilot-worker',
+            snapshotId, targetId: target.id, profileSha256: 'c'.repeat(64), status: st,
+            attemptNumber: 1, triggerSource: 'AUTO_REVIEW', createdAt: now, claimedAt: now,
+            leaseExpiresAt: budgetDeadline, completedAt: st === 'SUCCEEDED' ? now : null,
+            receiptValidUntil: st === 'SUCCEEDED' ? budgetDeadline : null, receiptVerifiedNodes: st === 'SUCCEEDED' ? 1 : null,
+          },
+        });
+      }
+      if (reviewMode === 'AUTO_VERIFY' && p.endsWith('/runtime-verification') && request.method() === 'POST') {
+        autoVerifyPosts++;
+        return send({
+          snapshotId, enrolled: true, workerId: 'worker-one', workerDisplayName: 'K3s Verifier',
+          workerOnline: true, workerLastSeenAt: now, profileSha256: 'c'.repeat(64),
+          request: {
+            id: '00000009-0000-4000-8000-000000000009', workerId: 'worker-one', runnerNamespace: 'loadpilot-worker',
+            snapshotId, targetId: target.id, profileSha256: 'c'.repeat(64), status: 'VERIFYING',
+            attemptNumber: 1, triggerSource: 'AUTO_REVIEW', createdAt: now, claimedAt: now,
+            leaseExpiresAt: budgetDeadline, completedAt: null,
+          },
+        });
+      }
+      if (reviewMode === 'AUTO_VERIFY' && p.endsWith('/start-readiness')) {
+        if (autoVerifyPolls >= 3) {
+          return send({
+            gate: 'READY', message: 'The request can be queued for runtime checks.', existingRunId: null,
+            runtimeProfileSha256: 'c'.repeat(64), runtimeEvidenceValidUntil: budgetDeadline,
+            runtimeRunBudgetDeadline: validUntil, runtimeEvidenceVerifiedNodes: 1,
+          });
+        }
+        return send({
+          gate: 'RUNTIME_EVIDENCE_MISSING', message: 'Signed runtime probe receipt expired.',
+          existingRunId: null, runtimeProfileSha256: 'c'.repeat(64),
+          runtimeEvidenceFailureKind: 'EXPIRED', runtimeRunBudgetDeadline: budgetDeadline,
+        });
+      }
       if (reviewMode === 'STALE_READY_DRIFT' && p.endsWith('/start-readiness')) {
         staleReadyChecks++;
         if (staleReadyChecks === 1) {
@@ -202,6 +252,17 @@ async function main() {
     await page.getByRole('button', { name: /Start experiment/i }).click();
     await page.getByText('Cluster runtime state changed since signing').first().waitFor();
     assert.equal(staleReadyChecks, 2);
+    assert.equal(startPostCount, 0);
+
+    // Automatic runtime verification: expired receipt -> enrolled worker auto-requested -> Verifying -> Ready to start (0 auto-starts).
+    reviewMode = 'AUTO_VERIFY';
+    autoVerifyPosts = 0;
+    autoVerifyPolls = 0;
+    startPostCount = 0;
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByText(/Automatic signed runtime verification · Verifying/).first().waitFor();
+    await page.getByText('Ready to start').first().waitFor({ timeout: 8000 });
+    assert.equal(autoVerifyPosts, 1);
     assert.equal(startPostCount, 0);
 
     // Assistant outcomes UI: distinguish Built-in guidance, Gemini, Gemini timed out, and Response token limit with Retry.
