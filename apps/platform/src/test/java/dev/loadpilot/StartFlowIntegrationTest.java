@@ -344,7 +344,10 @@ class StartFlowIntegrationTest {
   try(var pool=Executors.newVirtualThreadPerTaskExecutor()){
    Callable<RunIntents.Run> task=()->{ready.countDown();go.await();return starts.request(request,"admin");};var a=pool.submit(task);var b=pool.submit(task);assertThat(ready.await(2,TimeUnit.SECONDS)).isTrue();go.countDown();
    UUID id=a.get(5,TimeUnit.SECONDS).id();owned.add(id);assertThat(b.get(5,TimeUnit.SECONDS).id()).isEqualTo(id);
-   assertThat(db.queryForObject("SELECT count(*) FROM experiment_start_workflow WHERE run_id=?",Integer.class,id)).isEqualTo(1);assertThat(server.requests).isEmpty();
+   assertThat(db.queryForObject("SELECT count(*) FROM experiment_start_workflow WHERE run_id=?",Integer.class,id)).isEqualTo(1);
+   assertThat(db.queryForObject("SELECT count(*) FROM experiment_attempt WHERE run_id=?",Integer.class,id)).isEqualTo(1);
+   assertThat(db.queryForObject("SELECT count(*) FROM experiment_operation WHERE attempt_id=?",Integer.class,a.get(5,TimeUnit.SECONDS).attemptId())).isEqualTo(1);
+   assertThat(server.requests).isEmpty();
    mvc.perform(get("/api/experiments/runs/"+id+"/start-workflow").with(user("viewer").roles("VIEWER"))).andExpect(status().isForbidden());
   }
  }
@@ -481,5 +484,52 @@ class StartFlowIntegrationTest {
    assertThat(server.requests.stream().filter(s->s.startsWith("POST ") && s.contains("/jobs")).count()).isEqualTo(1);
    assertThat(server.requests.stream().filter(s->s.startsWith("PATCH ")).count()).isEqualTo(1);
   } finally { helper.closeObservationFixture(launchedId); }
+ }
+
+ @Test void lp05ScriptTimeoutExceedingExperimentBoundReturnsInvalidScriptPolicyNotMissingEvidence() throws Exception {
+  var base = input();
+  var baseSnap = snapshots.get(base.snapshotId());
+  UUID targetId = baseSnap.inputs().target().id();
+  String targetUrl = baseSnap.inputs().target().baseUrl();
+  // Create and approve a v1 script with timeout: 5000 ms (reproducing the LP-05 defect)
+  String badSource = "import http from 'k6/http';\nexport default function () {\n  http.get(\"" + targetUrl + "\", { timeout: 5000, redirects: 0 });\n}\n";
+  String scriptBody = mvc.perform(post("/api/scenarios").with(csrf()).contentType("application/json")
+      .content(json.writeValueAsString(Map.of("name", "LP05 timeout " + UUID.randomUUID().toString().substring(0, 6), "source", badSource))))
+      .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+  var scriptNode = json.readTree(scriptBody);
+  UUID scenarioId = UUID.fromString(scriptNode.path("scenarioId").asText());
+  int version = scriptNode.path("version").asInt();
+  String sha = scriptNode.path("sha256").asText();
+  String valId = json.readTree(mvc.perform(post("/api/scenarios/" + scenarioId + "/versions/" + version + "/validation").with(csrf())
+      .contentType("application/json").content(json.writeValueAsString(Map.of("sha256", sha))))
+      .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("id").asText();
+  mvc.perform(post("/api/scenarios/" + scenarioId + "/versions/" + version + "/approval").with(csrf())
+      .contentType("application/json").content(json.writeValueAsString(Map.of("sha256", sha, "validationId", valId, "acknowledged", true))))
+      .andExpect(status().isOk());
+
+  var origBounds = baseSnap.inputs().executionBounds();
+  var tightBounds = new ExecutionBounds(origBounds.precisionIterationsPerSecond(), origBounds.preAllocatedVUs(),
+      origBounds.maximumVUs(), origBounds.workerCount(), origBounds.generatorCpuMillicores(), origBounds.generatorMemoryMiB(),
+      2000, origBounds.startupTimeoutSeconds(), origBounds.gracefulStopSeconds(), origBounds.maximumAttemptsPerRun());
+  var draftInput = new ExperimentDrafts.Input(targetId, baseSnap.inputs().settings(), null, scenarioId, version,
+      tightBounds, baseSnap.inputs().loadProfile(), baseSnap.inputs().sloPolicy(), "LP05 5000 vs 2000");
+  UUID draftId = UUID.fromString(json.readTree(mvc.perform(post("/api/experiments/drafts").with(csrf())
+      .contentType("application/json").content(json.writeValueAsString(draftInput)))
+      .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).path("id").asText());
+  String reviewSha = json.readTree(mvc.perform(get("/api/experiments/drafts/" + draftId + "/review"))
+      .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("sha256").asText();
+  UUID badSnapshotId = UUID.fromString(json.readTree(mvc.perform(post("/api/experiments/drafts/" + draftId + "/finalize").with(csrf())
+      .contentType("application/json").content(json.writeValueAsString(Map.of("revision", 1, "reviewHash", reviewSha, "acknowledged", true))))
+      .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("id").asText());
+
+  // Readiness MUST classify this as INVALID_SCRIPT_POLICY (HTTP_TIMEOUT), NEVER RUNTIME_EVIDENCE_MISSING!
+  mvc.perform(get("/api/experiments/runs/start-readiness?snapshotId=" + badSnapshotId))
+      .andExpect(status().isOk())
+      .andExpect(jsonPath("$.gate").value("INVALID_SCRIPT_POLICY"))
+      .andExpect(jsonPath("$.runtimeEvidenceFailureKind").value("HTTP_TIMEOUT"))
+      .andExpect(jsonPath("$.scriptFindings[0].code").value("HTTP_TIMEOUT"))
+      .andExpect(jsonPath("$.scriptFindings[0].line").value(3))
+      .andExpect(jsonPath("$.message", containsString("5000 ms")))
+      .andExpect(jsonPath("$.message", containsString("2000 ms")));
  }
 }

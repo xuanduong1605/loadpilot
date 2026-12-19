@@ -2,6 +2,7 @@ package dev.loadpilot.integrations.k6;
 
 import dev.loadpilot.experiments.*;
 import dev.loadpilot.scenarios.*;
+import java.util.List;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
 
@@ -9,6 +10,17 @@ import org.springframework.transaction.annotation.*;
 @Service
 public class ExecutionSourcePolicy {
     public static final String VERSION="literal-http-v1";
+
+    public static final class Violation extends ExperimentDrafts.Problem {
+        private final List<ScriptParser.Finding> findings;
+        public Violation(String message, List<ScriptParser.Finding> findings) {
+            super(422, message);
+            this.findings = findings == null ? List.of() : List.copyOf(findings);
+        }
+        public List<ScriptParser.Finding> findings() { return findings; }
+        public String primaryCode() { return findings.isEmpty() ? "SCRIPT_POLICY" : findings.getFirst().code(); }
+    }
+
     private final ScriptParser parser;
     public ExecutionSourcePolicy(ScriptParser parser) {this.parser=parser;}
     @Transactional(propagation=Propagation.NOT_SUPPORTED)
@@ -18,6 +30,16 @@ public class ExecutionSourcePolicy {
         ScriptParser.Result result;
         try {result=parser.parseExecution(script.source(),input.target().baseUrl(),input.executionBounds().requestTimeoutMs());}
         catch(ScenarioStore.Problem unavailable) {throw new ExperimentDrafts.Problem(unavailable.status(),"Execution source validation is unavailable. No worker was authorized.");}
-        if(!result.syntaxValid() || !result.policyAccepted()) throw new ExperimentDrafts.Problem(422,"Script does not meet execution requirements: use direct HTTP calls on the reviewed origin, literal bounded timeouts and redirects: 0. Dynamic capabilities are unsupported.");
+        if(!result.syntaxValid() || !result.policyAccepted()) {
+            var findings = result.findings() == null ? List.<ScriptParser.Finding>of() : result.findings();
+            String message;
+            if (!findings.isEmpty()) {
+                var first = findings.getFirst();
+                message = "Script does not meet execution requirements (" + first.code() + " at line " + first.line() + "): " + first.message();
+            } else {
+                message = "Script does not meet execution requirements: use direct HTTP calls on the reviewed origin, literal bounded timeouts and redirects: 0. Dynamic capabilities are unsupported.";
+            }
+            throw new Violation(message, findings);
+        }
     }
 }

@@ -21,7 +21,41 @@ public final class RuntimeProbeCommand {
     public static int run(String[] args,PrintStream out,PrintStream error){return run(args,out,error,Clock.systemUTC());}
     public static int run(String[] args,PrintStream out,PrintStream error,Clock clock){
         try{
-            if(args.length==1 && args[0].equals("help")){out.println("runtime-probe-tool begin|prepare|capture|publish <scope.json> <private-connection.json> <private-ed25519.pk8> [node-name PHASE]");out.println("Read-only cluster calls and local archival/publication only. prepare emits owned manifests for review; nothing is applied or deleted. Real probes require separate authorized operator apply/cleanup.");return 0;}
+            if(args.length==1 && args[0].equals("help")){out.println("runtime-probe-tool begin|prepare|capture|publish <scope.json> <private-connection.json> <private-ed25519.pk8> [node-name PHASE]");out.println("runtime-probe-tool validate-keys <trusted-keys.json> [receipt-directory]");out.println("Read-only cluster calls and local archival/publication only. prepare emits owned manifests for review; nothing is applied or deleted. Real probes require separate authorized operator apply/cleanup.");return 0;}
+            if(args.length>=2 && args.length<=3 && args[0].equals("validate-keys")){
+                var json=new ObjectMapper().findAndRegisterModules().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+                Path keysPath = Path.of(args[1]);
+                if (Files.isSymbolicLink(keysPath) || !Files.isRegularFile(keysPath, LinkOption.NOFOLLOW_LINKS)) {
+                    error.println("Trusted keys file must be a regular file and not a symbolic link.");
+                    return 2;
+                }
+                if (args.length == 3) {
+                    Path receiptDir = Path.of(args[2]).toAbsolutePath().normalize();
+                    if (!Files.isDirectory(receiptDir, LinkOption.NOFOLLOW_LINKS)) {
+                        error.println("Receipt directory does not exist or is not a directory.");
+                        return 2;
+                    }
+                    if (keysPath.toAbsolutePath().normalize().startsWith(receiptDir)) {
+                        error.println("Trusted keys file must be stored outside the receipt directory.");
+                        return 2;
+                    }
+                }
+                byte[] raw;
+                try (var in = Files.newInputStream(keysPath, LinkOption.NOFOLLOW_LINKS)) {
+                    raw = in.readNBytes(SignedRuntimeEvidence.MAX_KEYS_BYTES + 1);
+                }
+                if (raw.length > SignedRuntimeEvidence.MAX_KEYS_BYTES) {
+                    error.println("Trusted Ed25519 public keys file exceeds the " + SignedRuntimeEvidence.MAX_KEYS_BYTES + "-byte limit.");
+                    return 2;
+                }
+                var result = SignedRuntimeEvidence.validateKeysJson(new String(raw, StandardCharsets.UTF_8), json);
+                out.println(json.writeValueAsString(result));
+                if (!result.valid()) {
+                    error.println(result.code() + ": " + result.message());
+                    return 2;
+                }
+                return 0;
+            }
             if(args.length<4 || !Set.of("begin","prepare","capture","publish").contains(args[0]) || ((args[0].equals("prepare") || args[0].equals("capture"))?args.length!=6:args.length!=4))throw denied();
             var json=new ObjectMapper().findAndRegisterModules().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES).disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT).disable(MapperFeature.ALLOW_COERCION_OF_SCALARS);
             var scope=json.readValue(read(Path.of(args[1]),2097152),Scope.class);String url=review(scope.review(),json);var original=scope.review().sourcePlan();var body=json.readTree(original.canonicalJson());var frozen=json.treeToValue(body.path("clusterBinding"),ExecutionClusterClients.Binding.class);

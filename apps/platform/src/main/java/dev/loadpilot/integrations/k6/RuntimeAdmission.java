@@ -24,6 +24,7 @@ public interface RuntimeAdmission {
         }
     }
     boolean available();
+    default String unavailabilityReason() { return null; }
     Grant verify(K6PlanEnvelope.Prepared plan);
     void recheck(K6PlanEnvelope.Prepared plan,Grant grant);
     default boolean checksProfileOnReadiness() { return false; }

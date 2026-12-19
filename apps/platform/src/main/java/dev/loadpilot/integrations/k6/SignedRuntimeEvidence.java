@@ -13,6 +13,9 @@ import java.util.*;
 /** Verifies an operator-trusted probe issuer, not an operator's policy declaration or a browser assertion. */
 public final class SignedRuntimeEvidence {
     public static final String VERSION="runtime-probe-evidence-v2";
+    public static final int MAX_TRUSTED_KEYS = 8;
+    public static final int MAX_KEYS_BYTES = 16384;
+    public record KeyValidation(boolean valid, String code, String message, int keyCount, List<String> keyIds) {}
     public record Envelope(String keyId,String payload,String signature) {}
     public record NodeProbe(String name,String uid,String imageId,String artifactSha256,
                             Instant controllerBefore,Instant controllerAfter,long workerEpochMillis,
@@ -39,18 +42,85 @@ public final class SignedRuntimeEvidence {
                 .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES).disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
                 .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS);
         if((directory==null || directory.isBlank()) && (keysJson==null || keysJson.isBlank())){this.directory=null;keys=Map.of();return;}
+        if(directory==null || directory.isBlank())
+            throw new IllegalArgumentException("Runtime evidence requires a non-blank receipt directory when trusted Ed25519 public keys are configured.");
+        var parsed = parseTrustedKeys(keysJson, this.json);
+        if (!parsed.validation().valid()) {
+            throw new IllegalArgumentException(parsed.validation().message());
+        }
         try {
-            if(directory==null || directory.isBlank() || keysJson==null || keysJson.getBytes(StandardCharsets.UTF_8).length>16384)throw new IllegalArgumentException();
             this.directory=Path.of(directory).toAbsolutePath().normalize();
-            var values=this.json.readTree(keysJson);if(!values.isObject() || values.isEmpty() || values.size()>8)throw new IllegalArgumentException();
-            Map<String,PublicKey> parsed=new HashMap<>();
-            for(var entry:values.properties()){
-                if(!entry.getKey().matches("[A-Za-z0-9_-]{1,64}") || !entry.getValue().isTextual())throw new IllegalArgumentException();
-                var key=KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(entry.getValue().asText())));
-                parsed.put(entry.getKey(),key);
+        } catch (Exception invalid) {
+            throw new IllegalArgumentException("Runtime evidence receipt directory path is invalid.");
+        }
+        this.keys = parsed.keys();
+    }
+
+    private record ParsedKeys(KeyValidation validation, Map<String, PublicKey> keys) {}
+
+    public static KeyValidation validateKeysJson(String keysJson, ObjectMapper mapper) {
+        ObjectMapper strict = mapper.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES).disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+                .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS);
+        return parseTrustedKeys(keysJson, strict).validation();
+    }
+
+    private static ParsedKeys parseTrustedKeys(String keysJson, ObjectMapper strictJson) {
+        if (keysJson == null || keysJson.isBlank()) {
+            return new ParsedKeys(new KeyValidation(false, "KEYS_EMPTY",
+                    "Runtime evidence requires trusted Ed25519 public keys JSON.", 0, List.of()), Map.of());
+        }
+        if (keysJson.getBytes(StandardCharsets.UTF_8).length > MAX_KEYS_BYTES) {
+            return new ParsedKeys(new KeyValidation(false, "KEYS_TOO_LARGE",
+                    "Trusted Ed25519 public keys JSON exceeds the " + MAX_KEYS_BYTES + "-byte limit.", 0, List.of()), Map.of());
+        }
+        JsonNode values;
+        try {
+            values = strictJson.readTree(keysJson);
+        } catch (Exception invalid) {
+            return new ParsedKeys(new KeyValidation(false, "KEYS_INVALID_JSON",
+                    "Trusted Ed25519 public keys JSON is malformed or contains duplicate keys.", 0, List.of()), Map.of());
+        }
+        if (!values.isObject()) {
+            return new ParsedKeys(new KeyValidation(false, "KEYS_INVALID_JSON",
+                    "Trusted Ed25519 public keys must be a JSON object mapping key IDs to Base64 public keys.", 0, List.of()), Map.of());
+        }
+        int count = values.size();
+        if (count == 0) {
+            return new ParsedKeys(new KeyValidation(false, "KEYS_EMPTY_MAP",
+                    "Trusted Ed25519 public keys map cannot be empty.", 0, List.of()), Map.of());
+        }
+        if (count > MAX_TRUSTED_KEYS) {
+            return new ParsedKeys(new KeyValidation(false, "KEY_COUNT_EXCEEDED",
+                    "Trusted Ed25519 public keys map has " + count + " entries; maximum allowed is " + MAX_TRUSTED_KEYS
+                            + ". Retire unused or expired temporary signers before adding another key.",
+                    count, List.of()), Map.of());
+        }
+        Map<String, PublicKey> parsed = new HashMap<>();
+        List<String> ids = new ArrayList<>();
+        for (var entry : values.properties()) {
+            String keyId = entry.getKey();
+            if (!keyId.matches("[A-Za-z0-9_-]{1,64}")) {
+                return new ParsedKeys(new KeyValidation(false, "KEY_ID_INVALID",
+                        "Trusted signer key ID is invalid; use 1-64 characters matching [A-Za-z0-9_-].", count, List.of()), Map.of());
             }
-            keys=Map.copyOf(parsed);
-        }catch(Exception invalid){throw new IllegalArgumentException("Runtime evidence requires a directory and trusted Ed25519 public keys.");}
+            if (!entry.getValue().isTextual() || entry.getValue().asText().isBlank()) {
+                return new ParsedKeys(new KeyValidation(false, "KEY_ENCODING_INVALID",
+                        "Trusted signer key '" + keyId + "' must be a Base64-encoded X.509 Ed25519 public key string.", count, List.of()), Map.of());
+            }
+            try {
+                byte[] decoded = Base64.getDecoder().decode(entry.getValue().asText());
+                var key = KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(decoded));
+                parsed.put(keyId, key);
+                ids.add(keyId);
+            } catch (Exception invalidKey) {
+                return new ParsedKeys(new KeyValidation(false, "KEY_ENCODING_INVALID",
+                        "Trusted signer key '" + keyId + "' is not a valid Base64-encoded X.509 Ed25519 public key.", count, List.of()), Map.of());
+            }
+        }
+        ids.sort(String::compareTo);
+        return new ParsedKeys(new KeyValidation(true, "VALID", "Trusted Ed25519 public keys are valid.", ids.size(), List.copyOf(ids)), Map.copyOf(parsed));
     }
     public boolean configured(){return directory!=null && !keys.isEmpty();}
     boolean acceptsIssuer(String id,PublicKey key,Path output){return configured() && directory.equals(output.toAbsolutePath().normalize()) && keys.containsKey(id) && Arrays.equals(keys.get(id).getEncoded(),key.getEncoded());}

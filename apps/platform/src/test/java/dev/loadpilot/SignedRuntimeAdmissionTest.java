@@ -293,4 +293,78 @@ class SignedRuntimeAdmissionTest {
                             r -> assertThat(r.code()).isEqualTo("RUNTIME_STATE_CHANGED"));
         }
     }
+
+    @Test void lp04RejectsNinthTrustedKeyWithSpecificDiagnosticAndFailsClosedWithoutCrashingStartup() throws Exception {
+        var map8 = new LinkedHashMap<String, String>();
+        var gen = KeyPairGenerator.getInstance("Ed25519");
+        for (int i = 1; i <= 8; i++) {
+            map8.put("signer-" + i, Base64.getEncoder().encodeToString(gen.generateKeyPair().getPublic().getEncoded()));
+        }
+        String eightKeysJson = json.writeValueAsString(map8);
+        var valid8 = SignedRuntimeEvidence.validateKeysJson(eightKeysJson, json);
+        assertThat(valid8.valid()).isTrue();
+        assertThat(valid8.keyCount()).isEqualTo(8);
+
+        var map9 = new LinkedHashMap<>(map8);
+        map9.put("signer-9", Base64.getEncoder().encodeToString(gen.generateKeyPair().getPublic().getEncoded()));
+        String nineKeysJson = json.writeValueAsString(map9);
+        var invalid9 = SignedRuntimeEvidence.validateKeysJson(nineKeysJson, json);
+        assertThat(invalid9.valid()).isFalse();
+        assertThat(invalid9.code()).isEqualTo("KEY_COUNT_EXCEEDED");
+        assertThat(invalid9.message()).contains("maximum allowed is 8");
+
+        var badEncoding = SignedRuntimeEvidence.validateKeysJson("{\"signer-1\":\"not-valid-base64!!!\"}", json);
+        assertThat(badEncoding.valid()).isFalse();
+        assertThat(badEncoding.code()).isEqualTo("KEY_ENCODING_INVALID");
+
+        // Startup with 9 inline keys must NOT throw an exception that crashes Spring Boot; it must fail closed!
+        var config = new RuntimeAdmissionConfiguration();
+        var method = RuntimeAdmissionConfiguration.class.getDeclaredMethod(
+                "runtimeAdmission", String.class, String.class, String.class, String.class, String.class,
+                int.class, ObjectMapper.class, ExecutionClusterClients.class);
+        method.setAccessible(true);
+        RuntimeAdmission admission = (RuntimeAdmission) method.invoke(
+                config, directory.toString(), nineKeysJson, "", "kube-system", "cilium", 900, json,
+                new ExecutionClusterClients("", json, (ExecutionClusterClients.MaterialSource) null));
+        assertThat(admission.available()).isFalse();
+        assertThat(admission.unavailabilityReason()).contains("maximum allowed is 8");
+        var preflight = admission.preflight(null);
+        assertThat(preflight.ready()).isFalse();
+        assertThat(preflight.failureKind()).isEqualTo("TRUST_CONFIG_INVALID");
+        assertThatThrownBy(() -> admission.verify(null))
+                .isInstanceOfSatisfying(RuntimeAdmission.Rejection.class,
+                        r -> assertThat(r.code()).isEqualTo("TRUST_CONFIG_INVALID"));
+
+        // validate-keys CLI accepts 8 keys and rejects 9 keys or key file inside receipt directory
+        Path validFile = directory.getParent().resolve("valid-8-keys-" + UUID.randomUUID() + ".json");
+        Path nineFile = directory.getParent().resolve("invalid-9-keys-" + UUID.randomUUID() + ".json");
+        Path insideReceiptDir = directory.resolve("inside-keys.json");
+        try {
+            Files.writeString(validFile, eightKeysJson);
+            Files.writeString(nineFile, nineKeysJson);
+            Files.writeString(insideReceiptDir, eightKeysJson);
+            var out = new java.io.ByteArrayOutputStream();
+            var err = new java.io.ByteArrayOutputStream();
+            assertThat(RuntimeProbeCommand.run(
+                    new String[]{"validate-keys", validFile.toString(), directory.toString()},
+                    new java.io.PrintStream(out), new java.io.PrintStream(err))).isZero();
+            assertThat(out.toString()).contains("\"valid\":true", "\"keyCount\":8");
+
+            out.reset(); err.reset();
+            assertThat(RuntimeProbeCommand.run(
+                    new String[]{"validate-keys", nineFile.toString(), directory.toString()},
+                    new java.io.PrintStream(out), new java.io.PrintStream(err))).isEqualTo(2);
+            assertThat(err.toString()).contains("KEY_COUNT_EXCEEDED");
+
+            out.reset(); err.reset();
+            assertThat(RuntimeProbeCommand.run(
+                    new String[]{"validate-keys", insideReceiptDir.toString(), directory.toString()},
+                    new java.io.PrintStream(out), new java.io.PrintStream(err))).isEqualTo(2);
+            assertThat(err.toString()).contains("outside the receipt directory");
+        } finally {
+            Files.deleteIfExists(validFile);
+            Files.deleteIfExists(nineFile);
+            Files.deleteIfExists(insideReceiptDir);
+        }
+    }
 }

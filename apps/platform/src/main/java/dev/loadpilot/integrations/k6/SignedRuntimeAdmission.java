@@ -6,26 +6,48 @@ import java.util.function.Supplier;
 
 /** Signature authenticates probe results; current readback prevents replay after node/CNI/policy drift. */
 public final class SignedRuntimeAdmission implements RuntimeAdmission {
-    private final Supplier<SignedRuntimeEvidence> source;
+    public record TrustLoad(SignedRuntimeEvidence evidence, String errorCode, String errorMessage) {
+        public static TrustLoad ok(SignedRuntimeEvidence evidence) { return new TrustLoad(evidence, null, null); }
+        public static TrustLoad failed(String code, String message) { return new TrustLoad(null, code, message); }
+    }
+    private final Supplier<TrustLoad> source;
     private final KubernetesRuntimeState state;
     private final Clock clock;
     public SignedRuntimeAdmission(SignedRuntimeEvidence evidence,KubernetesRuntimeState state,Clock clock){
-        this(() -> evidence, state, clock);
+        this(() -> TrustLoad.ok(evidence), state, clock, true);
     }
     SignedRuntimeAdmission(Supplier<SignedRuntimeEvidence> source, KubernetesRuntimeState state, Clock clock) {
+        this(() -> {
+            var ev = source.get();
+            return ev == null ? TrustLoad.failed("UNCONFIGURED", "Runtime admission is not configured.") : TrustLoad.ok(ev);
+        }, state, clock, true);
+    }
+    SignedRuntimeAdmission(Supplier<TrustLoad> source, KubernetesRuntimeState state, Clock clock, boolean typed) {
         this.source = source;
         this.state = state;
         this.clock = clock;
     }
+    private TrustLoad currentTrust() {
+        var loaded = source.get();
+        return loaded == null ? TrustLoad.failed("UNCONFIGURED", "Runtime admission is not configured.") : loaded;
+    }
     public boolean available() {
-        var evidence = source.get();
-        return evidence != null && evidence.configured() && state != null;
+        var trust = currentTrust();
+        return trust.evidence() != null && trust.evidence().configured() && state != null;
+    }
+    @Override public String unavailabilityReason() {
+        var trust = currentTrust();
+        return trust.errorMessage();
     }
     @Override public boolean checksProfileOnReadiness(){return true;}
     @Override public Preflight preflight(K6PlanEnvelope.Prepared plan){
-        var evidence = source.get();
-        if(evidence == null || !evidence.configured() || state == null)
-            return new Preflight(false,"Runtime admission is not configured.",null,null,null,"UNCONFIGURED",null);
+        var trust = currentTrust();
+        var evidence = trust.evidence();
+        if(evidence == null || !evidence.configured() || state == null) {
+            String code = trust.errorCode() != null ? trust.errorCode() : "UNCONFIGURED";
+            String msg = trust.errorMessage() != null ? trust.errorMessage() : "Runtime admission is not configured.";
+            return new Preflight(false, msg, null, null, null, code, null);
+        }
         var pre = evidence.preflight(plan,clock.instant());
         if (!pre.ready()) return pre;
         try {
@@ -61,9 +83,13 @@ public final class SignedRuntimeAdmission implements RuntimeAdmission {
         };
     }
     public Grant verify(K6PlanEnvelope.Prepared plan){
-        var evidence = source.get();
-        if(evidence == null || !evidence.configured() || state == null)
-            throw new RuntimeAdmission.Rejection("UNCONFIGURED","Runtime admission is not configured.");
+        var trust = currentTrust();
+        var evidence = trust.evidence();
+        if(evidence == null || !evidence.configured() || state == null) {
+            String code = trust.errorCode() != null ? trust.errorCode() : "UNCONFIGURED";
+            String msg = trust.errorMessage() != null ? trust.errorMessage() : "Runtime admission is not configured.";
+            throw new RuntimeAdmission.Rejection(code, msg);
+        }
         var verified=evidence.load(plan,clock.instant());var report=verified.report();
         String first=state.read(plan,report.nodes()),last=state.read(plan,report.nodes());
         if(first==null || last==null)throw new RuntimeAdmission.Rejection("RUNTIME_UNAVAILABLE","Kubernetes runtime state could not be read for admission verification.");

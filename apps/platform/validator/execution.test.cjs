@@ -24,6 +24,14 @@ test('every request site must state finite positive timeout and redirects zero',
   for(const timeout of ['0','-1','0.5','1e-300','1001','Infinity','NaN',"'1.001s'","'0s'","'0.001ms'","'1m'","'1e3ms'",'Math.min(1,2)','t'])assert.equal(check(script(`const t=1;http.get('https://fixture.invalid/',{timeout:${timeout},redirects:0});`)).policyAccepted,false);
   for(const params of ['{}','{timeout:1000}','{redirects:0}','{timeout:1,redirects:1}','{timeout:1,redirects:0,...{redirects:1}}','{timeout:1,timeout:60000,redirects:0}','{timeout:1,redirects:0,responseCallback:()=>true}'])assert.equal(check(script(`http.get('https://fixture.invalid/',${params});`)).policyAccepted,false);
   assert.equal(check(script("http.get('https://fixture.invalid/',{timeout:1,redirects:0});http.get('https://fixture.invalid/slow',{redirects:0});")).policyAccepted,false);
+  // LP-05: exact timeout bound diagnostic preserves actual vs allowed milliseconds and line number
+  const overBound = validateExecution({ source: script("http.get('https://fixture.invalid/ready',{timeout:5000,redirects:0});"), targetUrl: 'https://fixture.invalid/', requestTimeoutMs: 2000 });
+  assert.equal(overBound.policyAccepted, false);
+  assert.equal(overBound.findings[0].code, 'HTTP_TIMEOUT');
+  assert.match(overBound.findings[0].message, /5000 ms/);
+  assert.match(overBound.findings[0].message, /2000 ms/);
+  const exactBound = validateExecution({ source: script("http.get('https://fixture.invalid/ready',{timeout:2000,redirects:0});"), targetUrl: 'https://fixture.invalid/', requestTimeoutMs: 2000 });
+  assert.equal(exactBound.policyAccepted, true);
 });
 test('literal origin scope blocks credentials, fragments, alternate ports, redirects and dynamic URL coercion',()=>{
   for(const url of ["'http://fixture.invalid/'","'https://other.invalid/'","'https://fixture.invalid:444/'","'https://user:secret@fixture.invalid/'","'https://fixture.invalid/#private'","'//fixture.invalid/'","' https://fixture.invalid/'","'https://fixture.invalid\\\\@other.invalid/'","u","`https://fixture.invalid/${1}`","{toString(){return 'https://fixture.invalid/'}}"])

@@ -1,11 +1,15 @@
 package dev.loadpilot.experiments;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import dev.loadpilot.integrations.WorkerConnections;
 import dev.loadpilot.integrations.WorkerCredentialVerifier;
 import dev.loadpilot.integrations.k6.ExecutionClusterClients;
+import dev.loadpilot.integrations.k6.ExecutionSourcePolicy;
 import dev.loadpilot.integrations.k6.RuntimeAdmission;
+import dev.loadpilot.scenarios.ScriptParser;
 import dev.loadpilot.shared.HttpRequestLog;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -19,6 +23,8 @@ public class RunStarts {
         MONITOR_DISABLED("Background execution monitoring is disabled. Ask the deployment operator to configure and enable it."),
         RUNTIME_ADMISSION_UNCONFIGURED("Runtime admission is not configured. Ask the deployment operator to configure signed runtime evidence."),
         RUNTIME_EVIDENCE_MISSING("Signed runtime evidence for this execution profile is missing or expired. Publish fresh signed probes before starting."),
+        INVALID_SCRIPT_POLICY("The approved script does not meet this experiment's execution source requirements."),
+        INVALID_WORKER_BINDING("The execution cluster grant or destination binding is not valid for this snapshot."),
         WORKER_CONNECTION_NOT_READY("The worker connection failed its readiness check.");
 
         private final String message;
@@ -36,16 +42,26 @@ public class RunStarts {
             Instant runtimeEvidenceValidUntil,
             String runtimeEvidenceFailureKind,
             Integer runtimeEvidenceVerifiedNodes,
-            Instant runtimeRunBudgetDeadline
+            Instant runtimeRunBudgetDeadline,
+            @JsonInclude(JsonInclude.Include.NON_NULL) List<ScriptParser.Finding> scriptFindings
     ) {
+        public Readiness(Gate gate, String message, UUID existingRunId, WorkerCredentialVerifier.State workerState,
+                         Instant workerTokenExpiresAt, boolean workerTokenExpiringSoon,
+                         String runtimeProfileSha256, Instant runtimeEvidenceValidUntil,
+                         String runtimeEvidenceFailureKind, Integer runtimeEvidenceVerifiedNodes,
+                         Instant runtimeRunBudgetDeadline) {
+            this(gate, message, existingRunId, workerState, workerTokenExpiresAt, workerTokenExpiringSoon,
+                    runtimeProfileSha256, runtimeEvidenceValidUntil, runtimeEvidenceFailureKind,
+                    runtimeEvidenceVerifiedNodes, runtimeRunBudgetDeadline, null);
+        }
         public Readiness(Gate gate, String message, UUID existingRunId, WorkerCredentialVerifier.State workerState) {
-            this(gate, message, existingRunId, workerState, null, false, null, null, null, null, null);
+            this(gate, message, existingRunId, workerState, null, false, null, null, null, null, null, null);
         }
         public Readiness(Gate gate, String message, UUID existingRunId, WorkerCredentialVerifier.State workerState,
                          Instant workerTokenExpiresAt, boolean workerTokenExpiringSoon,
                          String runtimeProfileSha256, Instant runtimeEvidenceValidUntil) {
             this(gate, message, existingRunId, workerState, workerTokenExpiresAt, workerTokenExpiringSoon,
-                    runtimeProfileSha256, runtimeEvidenceValidUntil, null, null, null);
+                    runtimeProfileSha256, runtimeEvidenceValidUntil, null, null, null, null);
         }
     }
     public static class Unavailable extends RuntimeException {
@@ -61,19 +77,21 @@ public class RunStarts {
     private final ExperimentSnapshots.Store snapshots;
     private final WorkerConnections workers;
     private final RuntimeProbeScopeApi probeScope;
+    private final ExecutionSourcePolicy sourcePolicy;
 
     public RunStarts(RunIntents runs, StartWorkflows workflows, RuntimeAdmission admission,
                      ExperimentSnapshots.Store snapshots, WorkerConnections workers,
                      boolean monitoring) {
-        this(runs, workflows, admission, snapshots, workers, null, monitoring);
+        this(runs, workflows, admission, snapshots, workers, null, null, monitoring);
     }
 
     @Autowired
     public RunStarts(RunIntents runs, StartWorkflows workflows, RuntimeAdmission admission,
                      ExperimentSnapshots.Store snapshots, WorkerConnections workers,
                      RuntimeProbeScopeApi probeScope,
+                     @Autowired(required = false) ExecutionSourcePolicy sourcePolicy,
                      @Value("${platform.execution.monitor-enabled:false}") boolean monitoring) {
-        this.runs=runs;this.workflows=workflows;this.admission=admission;this.monitoring=monitoring;this.snapshots=snapshots;this.workers=workers;this.probeScope=probeScope;
+        this.runs=runs;this.workflows=workflows;this.admission=admission;this.monitoring=monitoring;this.snapshots=snapshots;this.workers=workers;this.probeScope=probeScope;this.sourcePolicy=sourcePolicy;
     }
     private Gate gate() {
         if (!monitoring) return Gate.MONITOR_DISABLED;
@@ -85,10 +103,30 @@ public class RunStarts {
     public Readiness readiness(UUID snapshotId, boolean repeat) {
         var existingRunId = runs.checkStartInputs(snapshotId, repeat);
         var gate = gate();
-        if (gate != Gate.READY || (!repeat && existingRunId != null)) return new Readiness(gate, gate.message(), existingRunId, null);
+        if (gate != Gate.READY || (!repeat && existingRunId != null)) {
+            String message = gate == Gate.RUNTIME_ADMISSION_UNCONFIGURED && admission.unavailabilityReason() != null
+                    ? admission.unavailabilityReason() : gate.message();
+            String failureKind = gate == Gate.RUNTIME_ADMISSION_UNCONFIGURED && admission.unavailabilityReason() != null
+                    ? "TRUST_CONFIG_INVALID" : null;
+            return new Readiness(gate, message, existingRunId, null, null, false, null, null, failureKind, null, null);
+        }
         var worker = checkWorker(snapshotId);
         if (worker.state() != WorkerCredentialVerifier.State.READY)
             return new Readiness(Gate.WORKER_CONNECTION_NOT_READY, worker.message(), null, worker.state(), worker.tokenExpiresAt(), worker.expiringSoon(), null, null);
+        if (sourcePolicy != null) {
+            try {
+                sourcePolicy.verify(snapshots.get(snapshotId).inputs());
+            } catch (ExecutionSourcePolicy.Violation violation) {
+                return new Readiness(Gate.INVALID_SCRIPT_POLICY, violation.getMessage(), null, worker.state(),
+                        worker.tokenExpiresAt(), worker.expiringSoon(), null, null,
+                        violation.primaryCode(), null, null, violation.findings());
+            } catch (ExperimentDrafts.Problem problem) {
+                if (problem.status() == 400 || problem.status() == 409) throw problem;
+                return new Readiness(Gate.INVALID_SCRIPT_POLICY, problem.getMessage(), null, worker.state(),
+                        worker.tokenExpiresAt(), worker.expiringSoon(), null, null,
+                        "SCRIPT_POLICY", null, null, null);
+            }
+        }
         String profileHash = null;
         Instant evidenceValidUntil = null;
         Instant runBudgetDeadline = null;
@@ -106,10 +144,27 @@ public class RunStarts {
                             worker.tokenExpiresAt(), worker.expiringSoon(), profileHash, evidenceValidUntil,
                             preflight.failureKind(), verifiedNodes, runBudgetDeadline);
                 }
+            } catch (ExecutionSourcePolicy.Violation violation) {
+                return new Readiness(Gate.INVALID_SCRIPT_POLICY, violation.getMessage(), null, worker.state(),
+                        worker.tokenExpiresAt(), worker.expiringSoon(), null, null,
+                        violation.primaryCode(), null, null, violation.findings());
+            } catch (ExecutionClusterClients.Problem binding) {
+                return new Readiness(Gate.INVALID_WORKER_BINDING, binding.getMessage(), null, worker.state(),
+                        worker.tokenExpiresAt(), worker.expiringSoon(), null, null,
+                        "WORKER_BINDING_INVALID", null, null, null);
+            } catch (ExperimentDrafts.Problem problem) {
+                if (problem.status() == 400 || problem.status() == 409) {
+                    throw problem;
+                }
+                Gate failureGate = problem.status() == 422 ? Gate.INVALID_SCRIPT_POLICY : Gate.INVALID_WORKER_BINDING;
+                return new Readiness(failureGate, problem.getMessage(), null, worker.state(),
+                        worker.tokenExpiresAt(), worker.expiringSoon(), null, null,
+                        failureGate.name(), null, null, null);
             } catch (RuntimeException unavailable) {
-                return new Readiness(Gate.RUNTIME_EVIDENCE_MISSING,
-                        unavailable.getMessage() != null ? unavailable.getMessage() : Gate.RUNTIME_EVIDENCE_MISSING.message(),
-                        null, worker.state(), worker.tokenExpiresAt(), worker.expiringSoon(), null, null, null, null, null);
+                return new Readiness(Gate.INVALID_WORKER_BINDING,
+                        unavailable.getMessage() != null ? unavailable.getMessage() : Gate.INVALID_WORKER_BINDING.message(),
+                        null, worker.state(), worker.tokenExpiresAt(), worker.expiringSoon(), null, null,
+                        "SCOPE_REVIEW_FAILED", null, null, null);
             }
         }
         String readyMessage = worker.expiringSoon() ? worker.message() : gate.message();

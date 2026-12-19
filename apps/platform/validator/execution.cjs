@@ -125,7 +125,8 @@ function validateExecution(input) {
     const timeout = literal(params.get('timeout'));
     let ms = typeof timeout === 'number' ? timeout : NaN;
     if (typeof timeout === 'string' && /^\d+(?:\.\d{1,3})?(?:ms|s)$/.test(timeout)) ms = Number.parseFloat(timeout) * (timeout.endsWith('ms') ? 1 : 1000);
-    if (!Number.isSafeInteger(ms) || ms < 1 || ms > input.requestTimeoutMs) add(call, 'HTTP_TIMEOUT', 'Every request needs a positive whole-millisecond literal timeout at or below the reviewed bound.');
+    if (!Number.isSafeInteger(ms) || ms < 1) add(call, 'HTTP_TIMEOUT', `Every request needs a positive whole-millisecond literal timeout at or below ${input.requestTimeoutMs} ms.`);
+    else if (ms > input.requestTimeoutMs) add(call, 'HTTP_TIMEOUT', `Request timeout (${ms} ms) exceeds the experiment per-request timeout bound (${input.requestTimeoutMs} ms).`);
     if (literal(params.get('redirects')) !== 0) add(call, 'HTTP_REDIRECTS', 'Every request must explicitly set redirects to zero.');
     if (params.has('headers') && !stringMap(params.get('headers'), true)) add(call, 'HTTP_HEADERS', 'Headers must be bounded literal strings without routing overrides.');
     if (params.has('tags') && !stringMap(params.get('tags'), false)) add(call, 'HTTP_TAGS', 'Tags must be bounded literal strings.');

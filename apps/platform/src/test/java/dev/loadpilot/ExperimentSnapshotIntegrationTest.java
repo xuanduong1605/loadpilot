@@ -694,35 +694,18 @@ class ExperimentSnapshotIntegrationTest {
         mvc.perform(post("/api/experiments/runs/"+run.id()+"/stop")).andExpect(status().isForbidden());
         } finally {closeObservationFixture(run.id());}
     }
-    @Test @Transactional(propagation=Propagation.NOT_SUPPORTED)
-    void concurrentStartReservationsProduceOneRunAttemptAndSubmitIntent() throws Exception {
-        var request=runRequest();
-        try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
-            var ready=new CountDownLatch(2);var start=new CountDownLatch(1);
-            Callable<RunIntents.Run> task=()->{ready.countDown();start.await();return runs.reserve(request,"admin");};
-            var one=pool.submit(task);var two=pool.submit(task);
-            assertThat(ready.await(2,TimeUnit.SECONDS)).isTrue();start.countDown();
-            var result=one.get(5,TimeUnit.SECONDS);assertThat(two.get(5,TimeUnit.SECONDS).id()).isEqualTo(result.id());
-            assertThat(db.queryForObject("SELECT count(*) FROM experiment_attempt WHERE run_id=?",Integer.class,result.id())).isEqualTo(1);
-            assertThat(db.queryForObject("SELECT count(*) FROM experiment_operation WHERE attempt_id=?",Integer.class,result.attemptId())).isEqualTo(1);
-            runs.stop(result.id(),"admin");
-        }
-    }
-    @Test void rejectsHashKeyAndTargetDriftWithoutCreatingAnotherRun() throws Exception {
+    @Test void rejectsHashKeyTargetDriftAndInsufficientBudgetWithoutCreatingAnotherRun() throws Exception {
         var request=runRequest();var run=runs.reserve(request,"admin");
         assertThatThrownBy(()->runs.reserve(new RunIntents.Start(request.snapshotId(),request.requestKey(),"0".repeat(64),true),"admin"))
                 .hasMessage("Snapshot hash does not match the reviewed inputs.");
         var other=runRequest();
         assertThatThrownBy(()->runs.reserve(new RunIntents.Start(other.snapshotId(),request.requestKey(),other.snapshotHash(),true),"admin"))
                 .hasMessage("This start key belongs to different inputs.");
-        db.update("UPDATE registered_target SET revision=revision+1 WHERE id=?",run.targetId());
-        assertThatThrownBy(()->runs.claimSubmission(run.id())).hasMessage("Target changed after review. Review a new snapshot.");
-        assertThat(runs.get(run.id()).status()).isEqualTo(RunLifecycle.Status.QUEUED);
-    }
-    @Test void rejectsInsufficientRemainingBudgetBeforeSubmission() throws Exception {
-        var request=runRequest();var run=runs.reserve(request,"admin");
         db.update("UPDATE experiment_run SET deadline_at=clock_timestamp()+INTERVAL '1 second' WHERE id=?",run.id());
         assertThatThrownBy(()->runs.claimSubmission(run.id())).hasMessage("Run budget expired before submission.");
+        db.update("UPDATE experiment_run SET deadline_at=clock_timestamp()+INTERVAL '600 second' WHERE id=?",run.id());
+        db.update("UPDATE registered_target SET revision=revision+1 WHERE id=?",run.targetId());
+        assertThatThrownBy(()->runs.claimSubmission(run.id())).hasMessage("Target changed after review. Review a new snapshot.");
         assertThat(runs.get(run.id()).status()).isEqualTo(RunLifecycle.Status.QUEUED);
         assertThat(runs.stop(run.id(),"admin").status()).isEqualTo(RunLifecycle.Status.CANCELLED);
     }
@@ -1222,9 +1205,10 @@ class ExperimentSnapshotIntegrationTest {
         } finally {closeObservationFixture(run.id());}
     }
     @Test @Transactional(propagation=Propagation.NOT_SUPPORTED)
-    void savedBindingPreparationFacadeCreatesResourcesAfterIntentAndDoesNotActivate() throws Exception {boundPreparationFacade(true);}
-    @Test @Transactional(propagation=Propagation.NOT_SUPPORTED)
-    void savedBindingPreparationFacadeNeedsExplicitGrantAndKeepsDeniedReceipt() throws Exception {boundPreparationFacade(false);}
+    void savedBindingPreparationFacadeCreatesResourcesWithGrantAndKeepsDeniedReceiptWithout() throws Exception {
+        boundPreparationFacade(true);
+        boundPreparationFacade(false);
+    }
     @Test void pendingWorkerDoesNotStartLivePollingAndStopStillRequiresTermination() throws Exception {
         var run=observationFixture();
         var pending=observations.record(run.id(),observation(run,RunLifecycle.WorkerState.PENDING,false));

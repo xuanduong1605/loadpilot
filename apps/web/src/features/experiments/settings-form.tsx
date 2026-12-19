@@ -130,6 +130,21 @@ type Review = { valid: boolean; errors: string[]; maximumAttemptSeconds: number;
 type ScenarioPage = { items: { id: string; name: string; latestVersion: number }[]; total: number };
 type ScriptVersion = { source: string; scenarioId: string; name: string; version: number; sha256: string; approved: boolean };
 
+function maxLiteralScriptTimeoutMs(source: string): number | null {
+  let max: number | null = null;
+  const pattern = /\btimeout\s*:\s*(?:(\d+)|['"](\d+(?:\.\d{1,3})?)(ms|s)['"])/g;
+  for (const match of source.matchAll(pattern)) {
+    let ms: number;
+    if (match[1] !== undefined) ms = Number(match[1]);
+    else {
+      const value = Number.parseFloat(match[2]);
+      ms = match[3] === 's' ? value * 1000 : value;
+    }
+    if (Number.isFinite(ms) && ms > 0) max = max === null ? ms : Math.max(max, ms);
+  }
+  return max;
+}
+
 export function ExperimentSettingsForm({
   clone = false,
   onFinalized,
@@ -809,6 +824,19 @@ export function ExperimentSettingsForm({
                           ['Script', scriptName ?? 'Not selected'],
                           ['Script approval', script ? script.approved ? 'Approved' : 'Needs approval' : 'Unavailable'],
                         ]} />
+                        {(() => {
+                          const scriptMax = script ? maxLiteralScriptTimeoutMs(script.source) : null;
+                          const bound = Number(executionValues.requestTimeoutMs);
+                          if (scriptMax !== null && Number.isFinite(bound) && bound > 0 && scriptMax > bound) {
+                            return (
+                              <Notice title="Script timeout exceeds experiment per-request bound" tone="error">
+                                The selected script uses a literal timeout of {scriptMax} ms, which exceeds this experiment&apos;s per-request timeout bound ({bound} ms).
+                                Either edit and approve a new script version with a timeout ≤ {bound} ms, or raise the experiment&apos;s per-request timeout bound under Execution limits before finalizing.
+                              </Notice>
+                            );
+                          }
+                          return null;
+                        })()}
                       </div>
                     </section>
 
