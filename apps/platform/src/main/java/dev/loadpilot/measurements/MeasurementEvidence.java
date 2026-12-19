@@ -70,6 +70,16 @@ public record MeasurementEvidence(
                 resourceAvailable, resourceFresh, checksPassed, checksFailed, captureNote);
     }
 
+    public MeasurementEvidence withResourceWindow(Double maxCpuMillicores, Double maxMemoryWorkingSetMiB,
+                                                  String provenance, boolean available, boolean fresh) {
+        return new MeasurementEvidence(runId, attemptId, shardId, snapshotId, source, scope, windowStartAt,
+                windowEndAt, collectedAt, warmupExcluded, windowDurationSeconds, coverageRatio, freshnessSeconds,
+                requestedLoadRate, requestedLoadUnit, achievedLoadRate, totalRequests, failedRequests, iterations,
+                droppedIterations, generatorSaturated, generatorCpuUtilizationRatio, generatorMemoryUtilizationRatio,
+                p90LatencyMs, p95LatencyMs, p99LatencyMs, maxCpuMillicores, maxMemoryWorkingSetMiB, provenance,
+                available, fresh, checksPassed, checksFailed, captureNote);
+    }
+
     /** Total throughput N / T for T > 0, counting successful and failed requests including transport errors. */
     public Double totalThroughputRps() {
         if (totalRequests == null || totalRequests < 0 || windowDurationSeconds == null

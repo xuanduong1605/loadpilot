@@ -24,15 +24,23 @@ public class WorkerResultService {
     private final ExperimentSnapshots.Store snapshots;
     private final MeasurementService measurements;
     private final ResourceDiagnostics resources;
+    private final ResourceWindowCollector resourceCollector;
 
     public WorkerResultService(RunIntents runs, ExecutionPlans plans, ExecutionClusterClients clients, RunResults results, ObjectMapper json) {
-        this(runs, plans, clients, results, json, null, null, null);
+        this(runs, plans, clients, results, json, null, null, null, null);
+    }
+
+    public WorkerResultService(RunIntents runs, ExecutionPlans plans, ExecutionClusterClients clients, RunResults results,
+                               ObjectMapper json, ExperimentSnapshots.Store snapshots, MeasurementService measurements, ResourceDiagnostics resources) {
+        this(runs, plans, clients, results, json, snapshots, measurements, resources, null);
     }
 
     @Autowired
     public WorkerResultService(RunIntents runs, ExecutionPlans plans, ExecutionClusterClients clients, RunResults results,
-                               ObjectMapper json, ExperimentSnapshots.Store snapshots, MeasurementService measurements, ResourceDiagnostics resources) {
+                               ObjectMapper json, ExperimentSnapshots.Store snapshots, MeasurementService measurements,
+                               ResourceDiagnostics resources, @Autowired(required = false) ResourceWindowCollector resourceCollector) {
         this.resources = resources;
+        this.resourceCollector = resourceCollector;
         this.runs = runs;
         this.plans = plans;
         this.clients = clients;
@@ -150,7 +158,24 @@ public class WorkerResultService {
                 run.id(), run.attemptId(), run.shardId(), run.snapshotId(),
                 inputs.measurementSeconds(), reqRate, inputs.loadUnit(), Instant.now());
         if (inputs.sloPolicy().resourceConditions() != null && !inputs.sloPolicy().resourceConditions().isEmpty()) {
-            evidence = evidence.withResourceDiagnostic(resources.inspect(inputs.target()).description());
+            ResourceWindowCollector.WindowSummary windowSummary = resourceCollector != null
+                    ? resourceCollector.aggregateWindow(run.id(), run.attemptId(), inputs.target(),
+                            evidence.windowStartAt(), evidence.windowEndAt())
+                    : null;
+            if (windowSummary != null && windowSummary.valid()) {
+                evidence = evidence.withResourceWindow(
+                        windowSummary.maxCpuMillicores(),
+                        windowSummary.maxMemoryMib(),
+                        windowSummary.source(),
+                        true,
+                        true);
+            } else {
+                String diag = windowSummary != null && windowSummary.totalSampleCount() > 0
+                        ? windowSummary.diagnostic()
+                        : resources != null ? resources.inspect(inputs.target()).description()
+                        : "PodMetrics check UNAVAILABLE. No resource maximum over the measurement window was captured.";
+                evidence = evidence.withResourceDiagnostic(diag);
+            }
         }
         var verdict = measurements.evaluateAndPersist(run.id(), evidence, ValidityPolicy.defaults(), "worker-results");
         if (!parsed.complete()) {

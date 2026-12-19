@@ -14,12 +14,17 @@ public class RunMonitor {
     private final WorkerControlService workers;
     private final WorkerResultService results;
     private final WorkerRecoveryService recovery;
+    private final ResourceWindowCollector resourceCollector;
     public RunMonitor(RunMonitorStore queue,RunIntents runs,WorkerControlService workers,WorkerResultService results) {
-        this(queue,runs,workers,results,null);
+        this(queue,runs,workers,results,null,null);
+    }
+    public RunMonitor(RunMonitorStore queue,RunIntents runs,WorkerControlService workers,WorkerResultService results,WorkerRecoveryService recovery) {
+        this(queue,runs,workers,results,recovery,null);
     }
     @Autowired
-    public RunMonitor(RunMonitorStore queue,RunIntents runs,WorkerControlService workers,WorkerResultService results,WorkerRecoveryService recovery) {
-        this.queue=queue;this.runs=runs;this.workers=workers;this.results=results;this.recovery=recovery;
+    public RunMonitor(RunMonitorStore queue,RunIntents runs,WorkerControlService workers,WorkerResultService results,
+                      WorkerRecoveryService recovery, @Autowired(required = false) ResourceWindowCollector resourceCollector) {
+        this.queue=queue;this.runs=runs;this.workers=workers;this.results=results;this.recovery=recovery;this.resourceCollector=resourceCollector;
     }
     @Transactional(propagation=Propagation.NEVER) public boolean tick() {
         var claim=queue.claimNext();return claim!=null && process(claim);
@@ -38,6 +43,9 @@ public class RunMonitor {
                 try {if(!preparing)run=workers.observe(run.id());}
                 finally {runs.enforceStartup(run.id());} // Persist timeout even when client acquisition/observation throws.
                 run=runs.get(run.id());
+                if (resourceCollector != null && run.status() == RunLifecycle.Status.RUNNING) {
+                    resourceCollector.sampleIfNeeded(run);
+                }
             }
             run=runs.enforceDeadline(run.id()); // A slow observation cannot extend the absolute budget.
             if(run.status()==RunLifecycle.Status.STOPPING && run.workerUid()!=null && run.operations().stream().anyMatch(op->op.kind().equals("SUBMIT") && op.status().equals("CONFIRMED")))
