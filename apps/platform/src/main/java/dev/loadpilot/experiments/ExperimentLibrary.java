@@ -19,7 +19,13 @@ public class ExperimentLibrary {
                    (s.inputs_json::jsonb #>> '{scenario,script,version}')::integer AS script_version,
                    r.revision, r.status, r.created_at AS listed_at,
                    COALESCE(r.display_name, s.display_name) AS display_name,
-                   COALESCE(v.outcome, r.verdict) AS verdict,
+                   COALESCE(v.outcome, CASE
+                       WHEN r.status = 'COMPLETED'
+                            AND EXISTS (SELECT 1 FROM experiment_attempt a WHERE a.run_id = r.id AND a.attempt_number = 1 AND a.worker_uid IS NOT NULL)
+                            AND m.run_id IS NOT NULL AND NOT m.finished AND m.attempts > 0
+                       THEN 'EVALUATING'
+                       ELSE 'UNEVALUATED'
+                   END) AS verdict,
                    CASE WHEN v.verdict_json IS NOT NULL THEN NULLIF(v.verdict_json::jsonb ->> 'selectedLatencyMs', '')::double precision END AS latency_ms,
                    CASE WHEN v.verdict_json IS NOT NULL THEN v.verdict_json::jsonb ->> 'selectedLatencyPercentile' END AS latency_percentile,
                    CASE WHEN v.verdict_json IS NOT NULL THEN NULLIF(v.verdict_json::jsonb ->> 'totalThroughputRps', '')::double precision END AS throughput_rps,

@@ -499,8 +499,9 @@ class ExperimentSnapshotIntegrationTest {
                 .andExpect(jsonPath("$.items[?(@.id == '" + draftId + "')].revision").value(contains(2)));
         mvc.perform(get(url + "?kind=SNAPSHOTS").with(operator)).andExpect(jsonPath("$.items.length()").value(1))
                 .andExpect(jsonPath("$.items[0].id").value(snapshotId)).andExpect(jsonPath("$.items[0].scriptName").value(shared.script().name()));
-        mvc.perform(get(url + "?kind=RUNS").with(operator)).andExpect(jsonPath("$.items.length()").value(1))
-                .andExpect(jsonPath("$.items[0].id").value(run.id().toString())).andExpect(jsonPath("$.items[0].status").value("QUEUED"));
+        mvc.perform(get(url + "?kind=RUNS").with(operator)).andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(run.id().toString())).andExpect(jsonPath("$.items[0].status").value("QUEUED"))
+                .andExpect(jsonPath("$.items[0].verdict").value("UNEVALUATED")).andExpect(jsonPath("$.items[0].cleanupVerified").value(false));
         mvc.perform(get(drafts + "&limit=101").with(operator)).andExpect(status().isBadRequest());
         mvc.perform(get(drafts).with(anonymous())).andExpect(status().isUnauthorized());
         mvc.perform(get(drafts).with(user("viewer").roles("VIEWER"))).andExpect(status().isForbidden());
