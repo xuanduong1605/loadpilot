@@ -9,7 +9,7 @@ export default function NotFound() {
       <section className={`${styles.empty} ${styles.missingPage}`}>
         <h1>Page not found</h1>
         <p>Check the address for typos.</p>
-        <Link href="/" className={controls.button}>Go to dashboard</Link>
+        <Link href="/" prefetch={false} className={controls.button}>Go to dashboard</Link>
       </section>
     </WorkspaceShell>
   );

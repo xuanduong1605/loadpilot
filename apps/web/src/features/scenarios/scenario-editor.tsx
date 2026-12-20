@@ -50,6 +50,7 @@ export function ScenarioEditor() {
   const [trayDismissed, setTrayDismissed] = useState(false);
   const [appliedNotice, setAppliedNotice] = useState('');
   const dock = useAssistantDock();
+  const { close: closeDock, openPageAction } = dock;
   const nameInputRef = useRef<HTMLInputElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -74,10 +75,9 @@ export function ScenarioEditor() {
   useEffect(() => {
     if (openAiOnMount) {
       setDrawer('none');
-      dock.openPageAction();
+      openPageAction();
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openAiOnMount]);
+  }, [openAiOnMount, openPageAction]);
 
   useEffect(() => {
     if (!routeId) {
@@ -168,20 +168,23 @@ export function ScenarioEditor() {
     setSource(next);
     edit();
   }, [edit]);
+  const hasCurrentRef = useRef(Boolean(current));
+  hasCurrentRef.current = Boolean(current);
+
   const applyDraftSource = useCallback((next: string) => {
     setSource(next);
     edit();
-    setAppliedNotice(current
+    setAppliedNotice(hasCurrentRef.current
       ? 'AI script applied to editor. Save this new version, then run Check & approve.'
       : 'AI script applied to editor. Name and save the script, then run Check & approve.');
-    dock.close({ restoreFocus: false });
+    closeDock({ restoreFocus: false });
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
         const target = nameInputRef.current ?? saveButtonRef.current;
         target?.focus();
       });
     });
-  }, [current, dock, edit]);
+  }, [closeDock, edit]);
 
   const scriptBridge = useMemo(() => ({
     kind: 'script' as const,

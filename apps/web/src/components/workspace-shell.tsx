@@ -82,6 +82,7 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const dock = useAssistantDock();
+  const { toggle: toggleDock } = dock;
   const expanded = preference ?? wide;
   const onAssistantPage = pathname === '/assistant' || pathname.startsWith('/assistant/');
   const onProjectsPage = pathname === '/projects' || pathname.startsWith('/projects/');
@@ -96,12 +97,12 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
         setPaletteOpen(value => !value);
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'i') {
         event.preventDefault();
-        dock.toggle();
+        toggleDock();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [dock]);
+  }, [toggleDock]);
 
   useEffect(() => {
     if (!pickerOpen) return;
@@ -138,6 +139,7 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
       <Link
         key={href}
         href={href}
+        prefetch={href === '/' ? false : undefined}
         aria-label={label}
         title={expanded ? undefined : label}
         aria-current={active ? 'page' : undefined}

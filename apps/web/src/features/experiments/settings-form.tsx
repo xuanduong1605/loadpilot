@@ -211,6 +211,7 @@ export function ExperimentSettingsForm({
   const [reviewBusy, setReviewBusy] = useState(false);
   const [scenarioId, setScenarioId] = useState(initialScenarioId);
   const [scenarioVersion, setScenarioVersion] = useState(initialScenarioVersion);
+  const lastRouteScenarioRef = useRef(`${initialScenarioId}|${initialScenarioVersion}`);
   const [scenarios, setScenarios] = useState<ScenarioPage>();
   const [scenarioOffset, setScenarioOffset] = useState(0);
   const [scenarioRetry, setScenarioRetry] = useState(0);
@@ -218,6 +219,15 @@ export function ExperimentSettingsForm({
   const [script, setScript] = useState<ScriptVersion>();
   const [scriptError, setScriptError] = useState('');
   const [approved, setApproved] = useState<ScriptVersion>();
+
+  useEffect(() => {
+    if (initialDraftId) return;
+    const nextKey = `${initialScenarioId}|${initialScenarioVersion}`;
+    if (lastRouteScenarioRef.current === nextKey) return;
+    lastRouteScenarioRef.current = nextKey;
+    setScenarioId(initialScenarioId);
+    setScenarioVersion(initialScenarioVersion);
+  }, [initialDraftId, initialScenarioId, initialScenarioVersion]);
   const [latestScript, setLatestScript] = useState<ScriptVersion>();
 
   const listedTarget = visibleTargets.find(item => item.id === targetId);
@@ -286,7 +296,11 @@ export function ExperimentSettingsForm({
     setApproved(undefined);
     if (scenarioId) {
       void api<ScriptVersion>(`/api/scenarios/${encodeURIComponent(scenarioId)}/latest-approved`, { signal: controller.signal })
-        .then(value => { if (active && value.approved && value.scenarioId === scenarioId) setApproved(value); })
+        .then(value => {
+          if (!active || !value.approved || value.scenarioId !== scenarioId) return;
+          setApproved(value);
+          if (!scenarioVersion) setScenarioVersion(String(value.version));
+        })
         .catch(() => { /* No verified upgrade available. Keep the pinned version. */ });
     }
     if (scenarioId && Number.isInteger(Number(scenarioVersion)) && Number(scenarioVersion) > 0) {

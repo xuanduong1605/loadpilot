@@ -120,8 +120,14 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
 
   const toggle = useCallback(() => {
     if (onFullAssistantPage) return;
-    setOpen(!open);
-  }, [onFullAssistantPage, open, setOpen]);
+    setOpenState(prev => {
+      const next = !prev;
+      try {
+        sessionStorage.setItem(OPEN_STORAGE_KEY, next ? '1' : '0');
+      } catch { /* ignore */ }
+      return next;
+    });
+  }, [onFullAssistantPage]);
 
   const close = useCallback((options?: { restoreFocus?: boolean }) => {
     skipFocusRestoreRef.current = options?.restoreFocus === false;
@@ -163,7 +169,7 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
   }, [chatId, router, setOpen]);
 
   const registerPageBridge = useCallback((bridge: AssistantPageBridge | null) => {
-    setPageBridge(bridge);
+    setPageBridge(prev => (sameBridgeMetadata(prev, bridge) ? prev : bridge));
   }, []);
 
   const value = useMemo<AssistantDockContextValue>(() => ({
@@ -205,12 +211,69 @@ export function useAssistantDock() {
   return ctx;
 }
 
+function sameBridgeMetadata(a: AssistantPageBridge | null, b: AssistantPageBridge | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.kind !== b.kind || a.title !== b.title || a.disabled !== b.disabled) return false;
+  if (a.kind === 'script' && b.kind === 'script') {
+    return a.version === b.version;
+  }
+  if (a.kind === 'settings' && b.kind === 'settings') {
+    return a.labels === b.labels;
+  }
+  return false;
+}
+
 export function useAssistantPageBridge(bridge: AssistantPageBridge | null) {
   const { registerPageBridge } = useAssistantDock();
+  const latestBridgeRef = useRef<AssistantPageBridge | null>(bridge);
+  latestBridgeRef.current = bridge;
+
+  const bridgeKind = bridge?.kind ?? null;
+  const bridgeTitle = bridge?.title ?? '';
+  const bridgeDisabled = bridge?.disabled ?? false;
+  const scriptVersion = bridge?.kind === 'script' ? bridge.version : '';
+  const settingsLabels = bridge?.kind === 'settings' ? bridge.labels : null;
+
+  const stableBridge = useMemo<AssistantPageBridge | null>(() => {
+    if (!bridgeKind) return null;
+    if (bridgeKind === 'script') {
+      return {
+        kind: 'script',
+        title: bridgeTitle,
+        version: scriptVersion,
+        disabled: bridgeDisabled,
+        readSource: () => {
+          const current = latestBridgeRef.current;
+          return current?.kind === 'script' ? current.readSource() : '';
+        },
+        apply: (source: string) => {
+          const current = latestBridgeRef.current;
+          if (current?.kind === 'script') current.apply(source);
+        },
+      };
+    }
+    return {
+      kind: 'settings',
+      title: bridgeTitle,
+      labels: settingsLabels ?? {},
+      disabled: bridgeDisabled,
+      read: () => {
+        const current = latestBridgeRef.current;
+        if (current?.kind !== 'settings') {
+          throw new Error('Settings assistant bridge is no longer active.');
+        }
+        return current.read();
+      },
+      apply: (changes: SettingsChange[], profile?: LoadProfile) => {
+        const current = latestBridgeRef.current;
+        if (current?.kind === 'settings') current.apply(changes, profile);
+      },
+    };
+  }, [bridgeKind, bridgeTitle, bridgeDisabled, scriptVersion, settingsLabels]);
 
   useEffect(() => {
-    registerPageBridge(bridge);
-  }, [bridge, registerPageBridge]);
+    registerPageBridge(stableBridge);
+  }, [stableBridge, registerPageBridge]);
 
   useEffect(() => {
     return () => {
