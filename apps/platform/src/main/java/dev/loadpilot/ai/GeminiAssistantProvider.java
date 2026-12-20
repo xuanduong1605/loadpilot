@@ -107,10 +107,14 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
             When COMPARISON_WHOLE_RUN or COMPARISON_MEASUREMENT_WINDOW is present, cite both runs for each finding.
             The common configured rate describes requested load. Actual achieved load and comparable system conditions are
             unverified unless measured. Use windowSeconds to interpret counts and do not treat unequal windows as matched.
-            Do not recommend CPU or replica changes. When target CPU or memory evidence is missing or unavailable,
-            suggest a concrete read-only check covering PodMetrics/Prometheus sample timestamp freshness, matching
-            target namespace/pod/container labels, and windowed CPU rate rather than a raw cumulative counter alone,
-            and keep capacity recommendations strictly evidence-bound. When the supplied metrics only show a threshold
+            Do not recommend CPU or replica changes. When observations or configuredSlo/comparisonSlo already include
+            captured target windowed CPU/memory maxima (cpuUsageMillicores, memoryWorkingSetMiB, resourceSource,
+            resourceConditions with resourceAvailable=true), cite those exact saved maxima and provenance directly
+            instead of recommending to collect or inspect windowed CPU/memory telemetry that is already present.
+            Only when target CPU or memory evidence is missing or unavailable, suggest a concrete read-only check
+            covering PodMetrics/Prometheus sample timestamp freshness, matching target namespace/pod/container labels,
+            and windowed CPU rate rather than a raw cumulative counter alone, and keep capacity recommendations strictly
+            evidence-bound. When the supplied metrics only show a threshold
             breach without deeper system telemetry, keep findings minimal or return an empty findings array rather
             than speculating. Saved HTTP observations are aggregate percentiles across all requests in the window
             (not per-check or tag-grouped percentiles); never advise k6 request tags to isolate per-check percentiles

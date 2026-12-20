@@ -34,11 +34,11 @@ class AssistantRunAnalysis {
     private static final int MAX_FINDING_TEXT_LENGTH = 600;
     private static final Set<String> ALLOWED_ENTRY_FIELDS = Set.of("hypothesis", "suggestedCheck", "evidenceIds", "suggestedChange");
     private static final Pattern RESOURCE_TUNING_ACTION_FIRST = Pattern.compile(
-            "(?iu)\\b(?:increas\\w*|decreas\\w*|scal\\w*|rais\\w*|lower\\w*|adjust\\w*|chang\\w*|tun\\w*|add\\w*|remov\\w*|reduc\\w*|bump\\w*|allocat\\w*|provis\\w*|resiz\\w*|upgr\\w*|modif\\w*|set(?:ting)?|more|fewer|extra|additional|higher)\\b[^.!?;\\n]{0,36}\\b(?:cpus?|vcpus?|replicas?|mcpu|millicores?)\\b");
+            "(?iu)\\b(?:increas\\w*|decreas\\w*|scal\\w*|rais\\w*|lower\\w*|adjust\\w*|chang\\w*|tun\\w*|add\\w*|remov\\w*|reduc\\w*|bump\\w*|allocat\\w*|provis\\w*|resiz\\w*|upgr\\w*|modif\\w*|set(?:ting)?|more|fewer|extra|additional|higher)\\b[^.!?;\\n]{0,36}(?:\\b|\\d)(?:cpus?|vcpus?|replicas?|mcpu|millicores?)\\b");
     private static final Pattern RESOURCE_TUNING_TARGET_FIRST = Pattern.compile(
             "(?iu)\\b(?:cpus?|vcpus?|replicas?)\\b[^.!?;\\n]{0,28}\\b(?:scaling|tuning|chang(?:e|es|ing)|adjust(?:ment|ments|ing)|allocat(?:ion|ing)|provis(?:ion|ioning)|resiz(?:e|ing)|upgrad(?:e|es|ing)|bump(?:ing)?|increase|decrease|reduction)\\b");
     private static final Pattern RESOURCE_TUNING_UNITS = Pattern.compile(
-            "(?iu)(?:\\b\\d+\\s*(?:mcpu|millicores?|vcpus?|cpus?|replicas?)\\b|\\b(?:mcpu|millicores?)\\b)");
+            "(?iu)\\b(?:to|by|at\\s+least|recommend\\w*|suggest\\w*|propos\\w*|try|use|need\\w*|requir\\w*|target\\w*|allocat\\w*|provis\\w*|set(?:ting)?|bump\\w*|add\\w*|scal\\w*|increas\\w*|decreas\\w*|rais\\w*|lower\\w*)\\s+\\d+(?:\\.\\d+)?\\s*(?:mcpu|millicores?|vcpus?|cpus?|replicas?)\\b");
     enum Status { READY, INSUFFICIENT_DATA, PROVIDER_UNAVAILABLE }
     enum EvidenceId { WHOLE_RUN, PARTIAL_HTTP, COMPARISON_WHOLE_RUN, MEASUREMENT_WINDOW, COMPARISON_MEASUREMENT_WINDOW }
     enum EvidenceGapKind { CAPTURED, CAPTURE_OR_PERSISTENCE_FAILED, NOT_CONFIGURED }
@@ -58,17 +58,28 @@ class AssistantRunAnalysis {
         }
     }
 
+    record ResourceConditionSummary(String metric, String label, Double actualValue, Double thresholdValue,
+                                    String operator, String unit, String status, String source, String reason) {}
+
     record SloContext(String latencyPercentile, int latencyThresholdMs, double maximumErrorRatio,
                       int plannedWarmupSeconds, int plannedMeasurementSeconds,
                       boolean measurementWindowCaptured, String coverageGapReason,
                       @JsonInclude(JsonInclude.Include.NON_NULL) EvidenceGapKind evidenceGapKind,
-                      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean verdictValid) {
+                      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean verdictValid,
+                      @JsonInclude(JsonInclude.Include.NON_EMPTY) List<ResourceConditionSummary> resourceConditions) {
         SloContext(String latencyPercentile, int latencyThresholdMs, double maximumErrorRatio,
                    int plannedWarmupSeconds, int plannedMeasurementSeconds,
                    boolean measurementWindowCaptured, String coverageGapReason) {
             this(latencyPercentile, latencyThresholdMs, maximumErrorRatio, plannedWarmupSeconds, plannedMeasurementSeconds,
                     measurementWindowCaptured, coverageGapReason,
-                    measurementWindowCaptured ? EvidenceGapKind.CAPTURED : EvidenceGapKind.CAPTURE_OR_PERSISTENCE_FAILED, null);
+                    measurementWindowCaptured ? EvidenceGapKind.CAPTURED : EvidenceGapKind.CAPTURE_OR_PERSISTENCE_FAILED, null, List.of());
+        }
+        SloContext(String latencyPercentile, int latencyThresholdMs, double maximumErrorRatio,
+                   int plannedWarmupSeconds, int plannedMeasurementSeconds,
+                   boolean measurementWindowCaptured, String coverageGapReason,
+                   EvidenceGapKind evidenceGapKind, Boolean verdictValid) {
+            this(latencyPercentile, latencyThresholdMs, maximumErrorRatio, plannedWarmupSeconds, plannedMeasurementSeconds,
+                    measurementWindowCaptured, coverageGapReason, evidenceGapKind, verdictValid, List.of());
         }
     }
     record Observation(EvidenceId id, Instant from, Instant until, long httpRequests, double p95LatencyMs,
@@ -79,19 +90,28 @@ class AssistantRunAnalysis {
                        @JsonInclude(JsonInclude.Include.NON_NULL) Double k6DurationSeconds,
                        @JsonInclude(JsonInclude.Include.NON_NULL) String rateDenominator,
                        @JsonInclude(JsonInclude.Include.NON_NULL) Double achievedIterationsPerSecond,
-                       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean achievedLoadVerified) {
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean achievedLoadVerified,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Double cpuUsageMillicores,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Double memoryWorkingSetMiB,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) String resourceSource,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean resourceAvailable,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean resourceFresh) {
         Observation(EvidenceId id, Instant from, Instant until, long httpRequests, double p95LatencyMs,
                     double httpFailureRatio, Double httpRequestsPerSecond) {
-            this(id, from, until, httpRequests, p95LatencyMs, httpFailureRatio, httpRequestsPerSecond, null, null, null, null, null, null, null);
+            this(id, from, until, httpRequests, p95LatencyMs, httpFailureRatio, httpRequestsPerSecond,
+                    null, null, null, null, null, null, null, null, null, null, null, null);
         }
         Observation(EvidenceId id, Instant from, Instant until, long httpRequests, double p95LatencyMs,
                     double httpFailureRatio, Double httpRequestsPerSecond, Double p90LatencyMs, Double p99LatencyMs) {
-            this(id, from, until, httpRequests, p95LatencyMs, httpFailureRatio, httpRequestsPerSecond, p90LatencyMs, p99LatencyMs, null, null, null, null, null);
+            this(id, from, until, httpRequests, p95LatencyMs, httpFailureRatio, httpRequestsPerSecond,
+                    p90LatencyMs, p99LatencyMs, null, null, null, null, null, null, null, null, null, null);
         }
         Observation(EvidenceId id, Instant from, Instant until, long httpRequests, double p95LatencyMs,
                     double httpFailureRatio, Double httpRequestsPerSecond, Double p90LatencyMs, Double p99LatencyMs,
                     Double podSpanSeconds, Double k6DurationSeconds, String rateDenominator) {
-            this(id, from, until, httpRequests, p95LatencyMs, httpFailureRatio, httpRequestsPerSecond, p90LatencyMs, p99LatencyMs, podSpanSeconds, k6DurationSeconds, rateDenominator, null, null);
+            this(id, from, until, httpRequests, p95LatencyMs, httpFailureRatio, httpRequestsPerSecond,
+                    p90LatencyMs, p99LatencyMs, podSpanSeconds, k6DurationSeconds, rateDenominator,
+                    null, null, null, null, null, null, null);
         }
     }
     record Finding(String hypothesis, String suggestedCheck, List<EvidenceId> evidenceIds,
@@ -251,6 +271,11 @@ class AssistantRunAnalysis {
             if (item.rateDenominator() != null) observation.put("rateDenominator", item.rateDenominator());
             if (item.achievedIterationsPerSecond() != null) observation.put("achievedIterationsPerSecond", item.achievedIterationsPerSecond());
             if (item.achievedLoadVerified() != null) observation.put("achievedLoadVerified", item.achievedLoadVerified());
+            if (item.cpuUsageMillicores() != null) observation.put("cpuUsageMillicores", item.cpuUsageMillicores());
+            if (item.memoryWorkingSetMiB() != null) observation.put("memoryWorkingSetMiB", item.memoryWorkingSetMiB());
+            if (item.resourceSource() != null) observation.put("resourceSource", item.resourceSource());
+            if (item.resourceAvailable() != null) observation.put("resourceAvailable", item.resourceAvailable());
+            if (item.resourceFresh() != null) observation.put("resourceFresh", item.resourceFresh());
         }
         return evidence;
     }
@@ -280,9 +305,26 @@ class AssistantRunAnalysis {
             gapKind = EvidenceGapKind.NOT_CONFIGURED;
             gap = "No post-warm-up measurement window was configured for this run.";
         }
+        List<ResourceConditionSummary> resourceConditions = extractResourceConditions(verdict);
         return new SloContext(pct, latMs, maxErr, warmup, measurement, captured, gap, gapKind,
                 verdict == null || verdict.evaluation() == null || verdict.evaluation().validity() == null
-                        ? null : verdict.evaluation().validity().valid());
+                        ? null : verdict.evaluation().validity().valid(),
+                resourceConditions);
+    }
+
+    private static List<ResourceConditionSummary> extractResourceConditions(SavedVerdict verdict) {
+        if (verdict == null || verdict.evaluation() == null || verdict.evaluation().conditions() == null) return List.of();
+        var results = new ArrayList<ResourceConditionSummary>();
+        for (var c : verdict.evaluation().conditions()) {
+            if (c == null || c.metric() == null) continue;
+            if ("CPU_USAGE_MILLICORES".equals(c.metric()) || "MEMORY_WORKING_SET_MIB".equals(c.metric())) {
+                results.add(new ResourceConditionSummary(
+                        c.metric(), c.label(), c.actualValue(), c.thresholdValue(),
+                        c.operator(), c.unit(), c.status() == null ? null : c.status().name(),
+                        c.source(), c.reason()));
+            }
+        }
+        return List.copyOf(results);
     }
 
     static String capturedSummary(SavedVerdict verdict) {
@@ -317,10 +359,15 @@ class AssistantRunAnalysis {
                     && savedVerdict.evaluation().validity() != null
                     && savedVerdict.evaluation().validity().valid();
             boolean verified = achievedIter != null && validVerdict && !ev.generatorSaturated();
+            Double cpuMax = (ev.resourceAvailable() && nonnegative(ev.cpuUsageMillicores())) ? ev.cpuUsageMillicores() : null;
+            Double memMax = (ev.resourceAvailable() && nonnegative(ev.memoryWorkingSetMiB())) ? ev.memoryWorkingSetMiB() : null;
+            String resSource = (ev.resourceSource() != null && !ev.resourceSource().isBlank()) ? ev.resourceSource() : null;
+            Boolean resAvail = (cpuMax != null || memMax != null || resSource != null) ? ev.resourceAvailable() : null;
+            Boolean resFresh = (cpuMax != null || memMax != null || resSource != null) ? ev.resourceFresh() : null;
             return Optional.of(new Observation(id, ev.windowStartAt(), ev.windowEndAt(),
                     ev.totalRequests(), ev.p95LatencyMs(), ev.errorRatio(), ev.totalThroughputRps(),
                     ev.p90LatencyMs(), ev.p99LatencyMs(), null, winSecs, "measurement_window_seconds",
-                    achievedIter, verified));
+                    achievedIter, verified, cpuMax, memMax, resSource, resAvail, resFresh));
         }
         return Optional.empty();
     }

@@ -98,6 +98,17 @@ export type RunAnalysis = {
     verdictValid?: boolean;
     coverageGapReason: string;
     evidenceGapKind?: 'CAPTURED' | 'CAPTURE_OR_PERSISTENCE_FAILED' | 'NOT_CONFIGURED';
+    resourceConditions?: {
+      metric: string;
+      label: string;
+      actualValue?: number | null;
+      thresholdValue?: number | null;
+      operator?: string | null;
+      unit?: string | null;
+      status?: string | null;
+      source?: string | null;
+      reason?: string | null;
+    }[];
   };
   comparison?: {
     runId: string;
@@ -124,6 +135,11 @@ export type RunAnalysis = {
     rateDenominator?: string | null;
     achievedIterationsPerSecond?: number | null;
     achievedLoadVerified?: boolean | null;
+    cpuUsageMillicores?: number | null;
+    memoryWorkingSetMiB?: number | null;
+    resourceSource?: string | null;
+    resourceAvailable?: boolean | null;
+    resourceFresh?: boolean | null;
   }[];
   findings: { hypothesis: string; suggestedCheck: string; evidenceIds: EvidenceId[]; suggestedChange?: SuggestedRunChange }[];
 };

@@ -1,5 +1,6 @@
 package dev.loadpilot.ai;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.experiments.ExperimentSnapshots;
 import dev.loadpilot.experiments.ExperimentSettingsApi;
@@ -31,6 +32,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import org.mockito.ArgumentCaptor;
 
 class AssistantRunAnalysisTest {
     private final ObjectMapper json = new ObjectMapper();
@@ -292,6 +294,94 @@ class AssistantRunAnalysisTest {
                 validity, 2.97, 2.97, 0.0, "P99", 5.016, List.of(), "p99 5.016 ms exceeded 5 ms.");
         return new MeasurementService.SavedVerdict(UUID.randomUUID(), runId, attemptId, snapshotId,
                 SloVerdict.ALGORITHM_VERSION, SloVerdict.Outcome.FAIL, ev, eval, "d".repeat(64),
+                OffsetDateTime.ofInstant(winEnd, ZoneOffset.UTC));
+    }
+
+    @Test
+    void comparisonIncludesSavedWindowedResourceMaximaAndProvenanceAndAllowsReadOnlyMcpuCitations() throws Exception {
+        var provider = mock(AssistantProvider.class);
+        var evidenceCaptor = ArgumentCaptor.forClass(JsonNode.class);
+        when(provider.analyzeRun(evidenceCaptor.capture(), any())).thenReturn("""
+                {"findings":[{
+                  "hypothesis":"p95 latency increased from 55.15 ms to 132.45 ms at 5 iter/s while saved windowed CPU maxima stayed well below threshold (15.46 mCPU vs 24.80 mCPU; memory 170.94 vs 182.10 MiB).",
+                  "suggestedCheck":"Inspect application traces for the latency jump since PodMetrics windowed CPU/memory maxima remained low.",
+                  "evidenceIds":["MEASUREMENT_WINDOW","COMPARISON_MEASUREMENT_WINDOW"],
+                  "suggestedChange":"REPEAT_MATCHED_RUN"
+                }]}
+                """);
+        var suggestions = newSuggestions(provider);
+        try {
+            var analysis = new AssistantRunAnalysis(json, suggestions);
+            var cpuCond = new SloPolicy.ResourceCondition(SloPolicy.ResourceMetric.CPU_USAGE_MILLICORES, 500.0,
+                    SloPolicy.ResourceScope.SELECTED_CONTAINER_ALL_DEPLOYMENT_PODS,
+                    SloPolicy.ResourceAggregation.MAXIMUM_OF_POD_SUM_OVER_MEASUREMENT_WINDOW, SloPolicy.ResourceOperator.LE);
+            var memCond = new SloPolicy.ResourceCondition(SloPolicy.ResourceMetric.MEMORY_WORKING_SET_MIB, 512.0,
+                    SloPolicy.ResourceScope.SELECTED_CONTAINER_ALL_DEPLOYMENT_PODS,
+                    SloPolicy.ResourceAggregation.MAXIMUM_OF_POD_SUM_OVER_MEASUREMENT_WINDOW, SloPolicy.ResourceOperator.LE);
+            var policy = new SloPolicy(SloPolicy.Percentile.P95, 250, 0.01,
+                    SloPolicy.SuccessDefinition.HTTP_200_399_WITHOUT_TRANSPORT_ERROR,
+                    null, null, null, List.of(cpuCond, memCond));
+            var inputs = fixtureInputs(policy);
+            var baseView = viewWithWholeAndPartial();
+            var candView = viewWithWholeAndPartial();
+            var baseVerdict = resourcePassingVerdict(baseView.runId(), 55.15, 15.46, 170.94,
+                    "MAXIMUM_OF_POD_SUM_OVER_MEASUREMENT_WINDOW (10 samples, 22/25 s)");
+            var candVerdict = resourcePassingVerdict(candView.runId(), 132.45, 24.80, 182.10,
+                    "MAXIMUM_OF_POD_SUM_OVER_MEASUREMENT_WINDOW (10 samples, 23/25 s)");
+
+            var report = analysis.compare("admin", baseView, candView, inputs, inputs, baseVerdict, candVerdict);
+
+            assertThat(report.status()).isEqualTo(AssistantRunAnalysis.Status.READY);
+            assertThat(report.findings()).hasSize(1);
+            assertThat(report.findings().getFirst().hypothesis()).contains("15.46 mCPU").contains("170.94");
+            assertThat(report.observations().get(0).cpuUsageMillicores()).isEqualTo(15.46);
+            assertThat(report.observations().get(0).memoryWorkingSetMiB()).isEqualTo(170.94);
+            assertThat(report.observations().get(0).resourceAvailable()).isTrue();
+            assertThat(report.observations().get(1).cpuUsageMillicores()).isEqualTo(24.80);
+            assertThat(report.observations().get(1).memoryWorkingSetMiB()).isEqualTo(182.10);
+
+            JsonNode sentEvidence = evidenceCaptor.getValue();
+            assertThat(sentEvidence.path("observations").get(0).path("cpuUsageMillicores").asDouble()).isEqualTo(15.46);
+            assertThat(sentEvidence.path("observations").get(1).path("memoryWorkingSetMiB").asDouble()).isEqualTo(182.10);
+            assertThat(sentEvidence.path("observations").get(0).path("resourceSource").asText()).contains("10 samples");
+            assertThat(sentEvidence.path("configuredSlo").path("resourceConditions")).hasSize(2);
+            assertThat(sentEvidence.path("comparisonSlo").path("resourceConditions")).hasSize(2);
+            assertThat(sentEvidence.path("configuredSlo").path("resourceConditions").get(0).path("actualValue").asDouble()).isEqualTo(15.46);
+
+            // Scaling/tuning directives with mCPU/replicas remain strictly blocked.
+            assertThat(AssistantRunAnalysis.recommendsResourceTuning("Observed peak CPU was 15.46 mCPU across 10 samples.")).isFalse();
+            assertThat(AssistantRunAnalysis.recommendsResourceTuning("Set to 500 mCPU before rerunning.")).isTrue();
+            assertThat(AssistantRunAnalysis.recommendsResourceTuning("Recommend 2 replicas for this service.")).isTrue();
+        } finally {
+            suggestions.close();
+        }
+    }
+
+    private static MeasurementService.SavedVerdict resourcePassingVerdict(
+            UUID runId, double p95Ms, double cpuMillicores, double memoryMiB, String resourceSource) {
+        UUID attemptId = UUID.randomUUID(), shardId = UUID.randomUUID(), snapshotId = UUID.randomUUID();
+        Instant winStart = Instant.now().minusSeconds(50);
+        Instant winEnd = winStart.plusSeconds(25);
+        var ev = new MeasurementEvidence(
+                runId, attemptId, shardId, snapshotId,
+                "k6_measurement_window", "POST_WARMUP_MEASUREMENT_WINDOW",
+                winStart, winEnd, winEnd, true, 25.0, 1.0, 0L,
+                5.0, "iterations/s", 5.0, 125L, 0L, 125L, 0L,
+                false, null, null,
+                p95Ms * 0.9, p95Ms, p95Ms * 1.1,
+                cpuMillicores, memoryMiB, resourceSource, true, true,
+                125L, 0L, null);
+        var validity = new SloVerdict.ValidityCheck(true, List.of(), true, 125L, 1.0, 0L, false, 1.0);
+        var conditions = List.of(
+                new SloVerdict.ConditionResult("CPU_USAGE_MILLICORES", "Target CPU maximum", cpuMillicores, 500.0, "<=", "mCPU",
+                        SloVerdict.ConditionStatus.PASS, resourceSource, "Within CPU threshold."),
+                new SloVerdict.ConditionResult("MEMORY_WORKING_SET_MIB", "Target memory maximum", memoryMiB, 512.0, "<=", "MiB",
+                        SloVerdict.ConditionStatus.PASS, resourceSource, "Within memory threshold."));
+        var eval = new SloVerdict.Evaluation(
+                SloVerdict.ALGORITHM_VERSION, SloVerdict.Outcome.PASS, ValidityPolicy.defaults(),
+                validity, 5.0, 5.0, 0.0, "P95", p95Ms, conditions, "All conditions passed.");
+        return new MeasurementService.SavedVerdict(UUID.randomUUID(), runId, attemptId, snapshotId,
+                SloVerdict.ALGORITHM_VERSION, SloVerdict.Outcome.PASS, ev, eval, "e".repeat(64),
                 OffsetDateTime.ofInstant(winEnd, ZoneOffset.UTC));
     }
 }

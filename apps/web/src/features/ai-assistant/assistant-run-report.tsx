@@ -128,7 +128,22 @@ export function AssistantRunReport({ id, report, onAsk, disabled }: { id: string
                     </dd>
                   </div>
                 )}
+                {item.cpuUsageMillicores != null && (
+                  <div>
+                    <dt>Window max CPU</dt>
+                    <dd>{number.format(item.cpuUsageMillicores)} mCPU</dd>
+                  </div>
+                )}
+                {item.memoryWorkingSetMiB != null && (
+                  <div>
+                    <dt>Window max memory</dt>
+                    <dd>{number.format(item.memoryWorkingSetMiB)} MiB</dd>
+                  </div>
+                )}
               </dl>
+              {item.resourceSource && (
+                <p className={styles.runNote}>Resource provenance: {item.resourceSource}</p>
+              )}
             </div>
           ))}
           {report.sloContext && (
