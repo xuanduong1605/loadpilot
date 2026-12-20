@@ -102,12 +102,12 @@ class AssistantSuggestions {
                 case UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE;
             };
             var message = switch (issue) {
-                case BUSY -> "Gemini is handling too many requests.";
-                case TIMEOUT -> "Gemini took too long to reply.";
-                case TOKEN_LIMIT -> "Gemini reached its response token limit before finishing.";
-                case REQUEST_REJECTED -> "Gemini rejected the request.";
-                case INVALID_RESPONSE -> "Gemini returned an unusable response.";
-                case UNAVAILABLE -> "Gemini is currently unavailable.";
+                case BUSY -> "The AI assistant is handling too many requests.";
+                case TIMEOUT -> "The AI assistant took too long to reply.";
+                case TOKEN_LIMIT -> "The AI assistant reached its response limit before finishing.";
+                case REQUEST_REJECTED -> "The AI assistant rejected the request.";
+                case INVALID_RESPONSE -> "The AI assistant returned an unusable response.";
+                case UNAVAILABLE -> "The AI assistant is currently unavailable.";
             };
             throw new ResponseStatusException(status, message + " " + recovery);
         }

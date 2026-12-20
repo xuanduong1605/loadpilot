@@ -6,6 +6,7 @@ import { Button, Notice, TextField } from '../../components/form-controls';
 import { Icon } from '../../components/icon';
 import { ApiError, api, mutate } from '../../lib/api';
 import { formatUtcDateTime } from '../../lib/format';
+import { cleanUserMessage } from '../../lib/user-errors';
 import type { ConnectionView, WorkerRenewalResult } from './connection-types';
 import { credentialTransportEligibility, SECURE_TRANSPORT_REJECTION_MESSAGE } from './transport-eligibility';
 import type { Target } from './types';
@@ -158,50 +159,51 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
         </Notice>
       )}
       {saved && <Notice title={saved.renewed ? 'Worker token renewed' : 'Worker connection saved'}>
-        {saved.renewed ? `The verified account and worker revision ${saved.revision} remain in use.`
-          : `Bind the execution grant to worker revision ${saved.revision}, then renew signed runtime evidence.`}
+        {saved.renewed
+          ? 'The updated worker token is active and existing experiments continue without interruption.'
+          : 'Worker connection saved. Verify worker readiness before starting your next experiment.'}
       </Notice>}
       {renewalResult && (
         <Notice
-          title={renewalResult.renewed ? 'Worker token renewed via Kubernetes TokenRequest' : 'Automatic token renewal did not complete'}
+          title={renewalResult.renewed ? 'Worker token renewed' : 'Automatic token renewal failed'}
           tone={renewalResult.renewed ? 'info' : 'error'}
         >
-          {renewalResult.message}
+          {cleanUserMessage(renewalResult.message)}
           {renewalResult.tokenExpiresAt && (
-            <> New token expiry: {formatUtcDateTime(renewalResult.tokenExpiresAt)}.</>
+            <> Valid until {formatUtcDateTime(renewalResult.tokenExpiresAt)}.</>
           )}
         </Notice>
       )}
       {worker?.tokenExpiresAt && !check && !renewalResult && (Date.parse(worker.tokenExpiresAt) <= Date.now() || worker.tokenExpiringSoon) && (
         <Notice
           title={Date.parse(worker.tokenExpiresAt) <= Date.now()
-            ? 'Worker execution token expired'
-            : 'Worker execution token expires soon'}
-          tone={Date.parse(worker.tokenExpiresAt) <= Date.now() ? 'error' : 'info'}
+            ? 'Worker token expired'
+            : 'Worker token expires soon'}
+          tone={Date.parse(worker.tokenExpiresAt) <= Date.now() ? 'error' : 'warning'}
         >
-          Saved worker token {Date.parse(worker.tokenExpiresAt) <= Date.now() ? 'expired' : 'expires'} at {formatUtcDateTime(worker.tokenExpiresAt)}. Worker execution credentials renew independently of read-only target inspection; use Renew token now or replace the token via Edit worker connection.
+          Worker token {Date.parse(worker.tokenExpiresAt) <= Date.now() ? 'expired' : 'expires'} at {formatUtcDateTime(worker.tokenExpiresAt)}. Click <strong>Renew token now</strong> or update it in worker settings.
         </Notice>
       )}
       {check && (
         <Notice
           title={check.state === 'READY'
-            ? (check.expiringSoon ? 'Worker connection verified (token expires soon)' : 'Worker connection verified')
+            ? (check.expiringSoon ? 'Worker connected (token expires soon)' : 'Worker connected')
             : ['OFFLINE', 'TIMEOUT', 'UNAVAILABLE', 'TLS_ERROR'].includes(check.state)
               ? 'Worker cluster unreachable'
               : check.state === 'AUTHENTICATION_FAILED'
-                ? 'Worker credential expired or unauthorized'
+                ? 'Worker token expired or unauthorized'
                 : 'Worker connection needs attention'}
-          tone={check.state === 'READY' ? 'info' : 'error'}
+          tone={check.state === 'READY' ? (check.expiringSoon ? 'warning' : 'info') : 'error'}
         >
-          {check.message}
+          {cleanUserMessage(check.message)}
           {check.tokenExpiresAt && (
-            <> Token expiry: {formatUtcDateTime(check.tokenExpiresAt)}.</>
+            <> Valid until {formatUtcDateTime(check.tokenExpiresAt)}.</>
           )}
         </Notice>
       )}
       {secure === false && (
         <Notice title="Use a secure connection" tone="error">
-          An HTTP reverse proxy cannot accept worker tokens. Open this page on the configured HTTPS site, or renew through a direct operator SSH loopback tunnel (<code>http://127.0.0.1:8080</code> → <code>PUT /api/integrations/targets/{target.id}/execution-credential</code>) while preserving the approved runner namespace and target scope.
+          Worker tokens can only be updated over HTTPS or a direct local connection (<code>http://127.0.0.1:8080</code>). Open Loadpilot over HTTPS and try again.
         </Notice>
       )}
       {!encryptionAvailable && <Notice title="Credential storage unavailable" tone="error">Ask the platform operator to configure connection encryption.</Notice>}

@@ -45,8 +45,9 @@
 
 .healthValue {
   margin: 2px 0 0;
-  font: 600 var(--text-metric)/1.25 var(--mono);
+  font: 700 1.625rem/1.2 var(--mono);
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
   color: var(--ink);
 }
 
@@ -77,6 +78,37 @@
   color: var(--ink);
 }
 
+.headRefreshBtn,
+.rowRefreshBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-metadata);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.headRefreshBtn:hover:not(:disabled),
+.rowRefreshBtn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+}
+
+.activityActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  justify-content: flex-end;
+}
+
 .noticeList {
   list-style: none;
   margin: 0;
@@ -89,6 +121,14 @@
   align-items: center;
   gap: 10px 16px;
   padding: 12px 18px;
+}
+
+.activityRow[data-alert='danger'] {
+  background: color-mix(in srgb, var(--danger-soft) 45%, transparent);
+}
+
+.activityRow[data-alert='warning'] {
+  background: color-mix(in srgb, var(--warning-soft) 45%, transparent);
 }
 
 .activityRow + .activityRow {

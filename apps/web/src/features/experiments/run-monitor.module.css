@@ -63,6 +63,27 @@
   margin: 0;
 }
 
+.kpiGrid[data-columns='3'] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.exportGroup {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.exportLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-metadata);
+  color: var(--muted);
+  font-weight: 500;
+  margin-inline-end: 2px;
+}
+
 .kpiCard {
   display: flex;
   flex-direction: column;
@@ -76,6 +97,17 @@
   min-width: 0;
 }
 
+.kpiCard[data-empty='true'] {
+  background: var(--surface-subtle);
+  border-color: var(--line-subtle);
+  box-shadow: none;
+}
+
+.kpiCard[data-empty='true'] .kpiValue {
+  color: var(--muted);
+  font-weight: 500;
+}
+
 .kpiLabel {
   display: flex;
   align-items: center;
@@ -87,7 +119,7 @@
 
 .kpiValue {
   margin: 2px 0 0;
-  font: 600 var(--text-metric)/1.2 var(--mono);
+  font: 700 1.625rem/1.2 var(--mono);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
   color: var(--ink);
@@ -131,6 +163,10 @@
 }
 
 .resultsStack { display: grid; gap: 18px; min-width: 0; }
+
+.verdictPlaceholder {
+  min-height: 220px;
+}
 
 .card {
   min-width: 0;
@@ -198,8 +234,8 @@
 
 .kvItem dd {
   margin: 0;
-  font-size: var(--text-control);
-  font-weight: 500;
+  font-size: var(--text-body);
+  font-weight: 600;
   color: var(--ink);
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
@@ -234,7 +270,7 @@
 .inlineHelpNote {
   margin: 6px 0 0;
   padding: 8px 10px;
-  border-left: 2px solid var(--line-control);
+  border: 1px solid var(--line-subtle);
   background: var(--surface-subtle);
   border-radius: var(--radius-sm);
   font-size: var(--text-metadata);
@@ -369,11 +405,13 @@
 }
 
 @media (max-width: 720px) {
-  .kpiGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpiGrid,
+  .kpiGrid[data-columns='3'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kvGrid, .kvGridWide { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 }
 
 @media (max-width: 560px) {
-  .kpiGrid { grid-template-columns: minmax(0, 1fr); }
+  .kpiGrid,
+  .kpiGrid[data-columns='3'] { grid-template-columns: minmax(0, 1fr); }
   .cardHead, .cardBody, .provenanceSummary, .provenanceBody { padding-inline: 14px; }
 }

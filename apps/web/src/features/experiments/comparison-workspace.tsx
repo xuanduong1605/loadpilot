@@ -117,9 +117,14 @@ export function ComparisonWorkspace() {
 
   const evaluatedRows = evaluateRows(rows, snapshots);
 
-  const differences = evaluatedRows.filter(row => row.changed);
-  const diffCount = differences.length;
-  const visibleRows = onlyDiffs && diffCount > 0 ? differences : evaluatedRows;
+  const TECHNICAL_LABELS = new Set(['Service ID', 'Script ID', 'Script SHA-256']);
+  const primaryRows = evaluatedRows.filter(row => !TECHNICAL_LABELS.has(row.label));
+  const technicalRows = evaluatedRows.filter(row => TECHNICAL_LABELS.has(row.label));
+
+  const differences = primaryRows.filter(row => row.changed);
+  const technicalDifferences = technicalRows.filter(row => row.changed).length;
+  const diffCount = differences.length + technicalDifferences;
+  const visibleRows = onlyDiffs && differences.length > 0 ? differences : primaryRows;
 
   function renderCell(value: string, mono: boolean): ReactNode {
     if (mono && value !== '—') return <code>{value}</code>;
@@ -276,6 +281,32 @@ export function ComparisonWorkspace() {
               </tbody>
             </table>
           </div>
+
+          {technicalRows.length > 0 && (
+            <details className={styles.footnote}>
+              <summary className={styles.technicalSummary}>
+                Technical IDs &amp; hashes{technicalDifferences > 0 ? ` (${technicalDifferences} changed)` : ''}
+              </summary>
+              <div className={`${styles.tableScroll} ${styles.technicalTableWrap}`}>
+                <table className={styles.table}>
+                  <tbody>
+                    {technicalRows.map(({ label, left, right, changed, mono }) => (
+                      <tr key={label} className={changed ? styles.changedRow : undefined}>
+                        <th scope="row">
+                          <span className={styles.paramCell}>
+                            <span>{label}</span>
+                            {changed && <StatusBadge tone="warning">Changed</StatusBadge>}
+                          </span>
+                        </th>
+                        <td>{renderCell(left, mono)}</td>
+                        <td>{renderCell(right, mono)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          )}
 
           <div className={styles.footnote}>
             Input configuration only. Open a recorded run in Experiments to inspect measured telemetry and SLO verdicts.

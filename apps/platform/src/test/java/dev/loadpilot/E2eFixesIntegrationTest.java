@@ -496,7 +496,7 @@ class E2eFixesIntegrationTest {
         mvc.perform(get("/api/assistant/capabilities"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.providerAvailable").value(true))
-                .andExpect(jsonPath("$.providerName").value("Google Gemini"))
+                .andExpect(jsonPath("$.providerName").value("AI Assistant"))
                 .andExpect(jsonPath("$.storedInPlatform").value(true))
                 .andExpect(jsonPath("$.analysisFields").isArray());
 

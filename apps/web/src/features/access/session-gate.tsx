@@ -25,7 +25,9 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
       setUsername(identity.username);
       window.clearTimeout(expiry.current);
       // Check once at expiry; periodic polling would keep an idle session alive forever.
-      expiry.current = setTimeout(() => void check(), (identity.idleTimeoutSeconds + 1) * 1000);
+      if (Number.isFinite(identity.idleTimeoutSeconds) && identity.idleTimeoutSeconds > 0) {
+        expiry.current = setTimeout(() => void check(), (identity.idleTimeoutSeconds + 1) * 1000);
+      }
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 401) redirect();
       else { setUsername(undefined); setError(reason instanceof Error ? reason.message : 'Cannot check your session.'); }

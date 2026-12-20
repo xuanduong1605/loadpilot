@@ -31,12 +31,11 @@ function displayValue(field: string, value: number | null | undefined) {
   return field === 'latencyPercentile' ? `p${value}` : String(value);
 }
 
-export function SettingsAssistant({ read, apply, labels, disabled, providerName }: {
+export function SettingsAssistant({ read, apply, labels, disabled }: {
   read: () => SettingsSnapshot;
   apply: (changes: SettingsChange[], profile?: LoadProfile) => void;
   labels: Readonly<Record<string, string>>;
   disabled: boolean;
-  providerName?: string;
 }) {
   const [goal, setGoal] = useState('');
   const [busy, setBusy] = useState(false);
@@ -94,7 +93,7 @@ export function SettingsAssistant({ read, apply, labels, disabled, providerName 
             event.stopPropagation(); setGoal(event.target.value); setResult(undefined); setError(''); setNotice('');
           }} />
         <span id="settings-goal-hint" className={controls.hint}>
-          Provider: {providerName ?? 'Google Gemini'} · Sends only your goal text and current numeric form bounds (no credentials or URLs). Preview is not saved to chat history.
+          AI Assistant · Uses only your goal and current numeric bounds (no credentials or URLs). Not saved to chat history.
         </span>
       </div>
       <div className={summary.actions}>

@@ -31,13 +31,16 @@ type ActivityItem = {
   detail: string;
   href?: string;
   linkLabel?: string;
+  onRefresh?: () => void;
 };
 
 export function Overview() {
   const { systems: allTargets, scopedSystems: targets, selectedProject, total: systemTotal } = useSystemScope();
   const dock = useAssistantDock();
   const names = useExperimentNames();
-  const { checks } = useConnectionChecks();
+  const { checks, inspect } = useConnectionChecks();
+  const [refreshing, setRefreshing] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
   const [scriptTotal, setScriptTotal] = useState<number | null>(null);
   const [runs, setRuns] = useState<LibraryPage | null>(null);
   const [snapshots, setSnapshots] = useState<LibraryPage | null>(null);
@@ -59,7 +62,7 @@ export function Overview() {
       .catch(() => {});
 
     return () => { active = false; controller.abort(); };
-  }, []);
+  }, [reloadTick]);
 
   useEffect(() => {
     let active = true;
@@ -79,7 +82,18 @@ export function Overview() {
       .catch(() => {});
 
     return () => { active = false; controller.abort(); };
-  }, [projectNamespace]);
+  }, [projectNamespace, reloadTick]);
+
+  async function refreshDashboard() {
+    if (refreshing) return;
+    setRefreshing(true);
+    setReloadTick(v => v + 1);
+    try {
+      await Promise.allSettled(targets.filter(t => !t.archivedAt).slice(0, 6).map(t => inspect(t)));
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   const targetById = new Map(allTargets.map(t => [t.id, t]));
   const scopedIds = new Set(targets.map(t => t.id));
@@ -124,8 +138,8 @@ export function Overview() {
       sourceKind: 'platform',
       source: 'Platform',
       showSourceTag: true,
-      title: 'Connection encryption key is not configured',
-      detail: 'Set CONNECTION_MASTER_KEY on the server before saving cluster tokens.',
+      title: 'Credential encryption is not configured',
+      detail: 'Ask your platform administrator to enable credential encryption before saving cluster tokens.',
       href: '/settings/',
       linkLabel: 'View status',
     });
@@ -140,8 +154,8 @@ export function Overview() {
       sourceKind: 'platform',
       source: 'Platform',
       showSourceTag: true,
-      title: 'No outbound origins are allowlisted',
-      detail: 'Configure CONNECTION_ALLOWED_ORIGINS so API and cluster probes are permitted.',
+      title: 'No outbound destinations are allowed',
+      detail: 'Ask your platform administrator to allowlist your service and cluster endpoints.',
       href: '/targets/detail/?new=1',
       linkLabel: 'Add service',
     });
@@ -152,7 +166,8 @@ export function Overview() {
     if (selectedProject && !scopedIds.has(targetId)) continue;
     const status = connectionStatus(check);
     if (status.tone === 'danger' || status.tone === 'warning') {
-      const targetName = targetById.get(targetId)?.name ?? 'Service';
+      const targetRecord = targetById.get(targetId);
+      const targetName = targetRecord?.name ?? 'Service';
       alerts.push({
         id: `alert-check-${targetId}`,
         category: 'Alert',
@@ -166,6 +181,7 @@ export function Overview() {
         detail: check.error ?? 'Inspect component status and credentials.',
         href: `/targets/detail/?id=${targetId}`,
         linkLabel: 'Inspect service',
+        onRefresh: targetRecord ? () => { void inspect(targetRecord); } : undefined,
       });
     }
   }
@@ -178,26 +194,39 @@ export function Overview() {
   for (const run of scopedRuns) {
     const failed = run.status === 'FAILED' || run.status === 'ABORTED';
     const runDisplay = resolveRunResultName(run, names);
+    const titleRepeatsSource = runDisplay.title.toLowerCase().includes(runDisplay.sourceName.toLowerCase());
+    const verdictPart = run.verdict && !['UNEVALUATED', 'EVALUATING'].includes(run.verdict)
+      ? `SLO ${humanize(run.verdict)}`
+      : null;
+    const latencyPart = run.latencyMs != null
+      ? `${(run.latencyPercentile ?? 'p95').toLowerCase()} ${Math.round(run.latencyMs)} ms`
+      : null;
+    const detailParts = [
+      humanize(run.status),
+      verdictPart,
+      latencyPart,
+      !titleRepeatsSource ? `From ${runDisplay.sourceName}` : null,
+    ].filter(Boolean);
     events.push({
       id: `run-${run.id}`,
-      category: 'Result',
-      tone: failed ? 'danger' : 'info',
+      category: 'Run',
+      tone: failed || run.verdict === 'FAIL' ? 'danger' : run.verdict === 'PASS' ? 'success' : 'info',
       timestamp: run.listedAt,
       sortTime: Date.parse(run.listedAt) || 0,
       sourceKind: 'system',
       source: run.targetName ?? 'Service',
       showSourceTag: true,
       title: runDisplay.title,
-      detail: `${humanize(run.status)} · From ${runDisplay.sourceName}`,
+      detail: detailParts.join(' · '),
       href: `/experiments/monitor/?run=${run.id}`,
-      linkLabel: 'Open results',
+      linkLabel: 'Open run',
     });
   }
 
   for (const snap of scopedSnapshots) {
     events.push({
       id: `snap-${snap.id}`,
-      category: 'Experiment',
+      category: 'Snapshot',
       tone: 'neutral',
       timestamp: snap.listedAt,
       sortTime: Date.parse(snap.listedAt) || 0,
@@ -205,7 +234,7 @@ export function Overview() {
       source: snap.targetName ?? 'Service',
       showSourceTag: true,
       title: resolveExperimentName(snap, names),
-      detail: 'Finalized',
+      detail: 'Locked inputs ready to review and start',
       href: `/experiments/review/?snapshot=${snap.id}`,
       linkLabel: 'Review & start',
     });
@@ -230,8 +259,9 @@ export function Overview() {
 
   events.sort((a, b) => b.sortTime - a.sortTime);
 
+  const activityLoading = runs === null && snapshots === null;
   const feed: ActivityItem[] = [...alerts, ...events].slice(0, 5);
-  if (feed.length === 0 && (systemTotal === 0 || (selectedProject && targets.length === 0))) {
+  if (!activityLoading && feed.length === 0 && (systemTotal === 0 || (selectedProject && targets.length === 0))) {
     feed.push({
       id: 'empty-onboarding',
       category: 'Get started',
@@ -279,25 +309,66 @@ export function Overview() {
           <span className={styles.healthValue}>{scriptTotal === null ? '—' : scriptTotal}</span>
         </Link>
         <Link className={styles.healthCellLink} href="/experiments/">
-          <span className={styles.healthLabel}><Icon name="activity" width={14} height={14} />Run results</span>
+          <span className={styles.healthLabel}><Icon name="activity" width={14} height={14} />Runs</span>
           <span className={styles.healthValue}>{runsDisplay}</span>
         </Link>
-        <Link className={styles.healthCellLink} href="/experiments/">
-          <span className={styles.healthLabel}><Icon name="shield" width={14} height={14} />Saved inputs</span>
+        <Link className={styles.healthCellLink} href="/experiments/review/">
+          <span className={styles.healthLabel}><Icon name="shield" width={14} height={14} />Snapshots</span>
           <span className={styles.healthValue}>{snapshotsDisplay}</span>
         </Link>
       </div>
+
+      <section className={styles.navSection} aria-labelledby="dashboard-nav-title">
+        <h2 id="dashboard-nav-title" className={styles.navTitle}>Quick actions</h2>
+        <nav className={styles.navGrid} aria-label="Quick actions">
+          <Link className={styles.quickAction} href={selectedProject ? `/targets/detail/?new=1&project=${encodeURIComponent(selectedProject.namespace)}` : '/targets/detail/?new=1'}>
+            <Icon name="plus" width={15} height={15} />
+            <span>Add service</span>
+            <Icon name="arrow" width={14} height={14} className={styles.quickArrow} />
+          </Link>
+          <Link className={styles.quickAction} href="/scenarios/editor/">
+            <Icon name="scenarios" width={15} height={15} />
+            <span>New script</span>
+            <Icon name="arrow" width={14} height={14} className={styles.quickArrow} />
+          </Link>
+          <Link className={styles.quickAction} href="/experiments/new/">
+            <Icon name="experiments" width={15} height={15} />
+            <span>New experiment</span>
+            <Icon name="arrow" width={14} height={14} className={styles.quickArrow} />
+          </Link>
+          <button type="button" className={styles.quickAction} onClick={() => dock.openChat()}>
+            <Icon name="sparkles" width={15} height={15} />
+            <span>Assistant</span>
+            <Icon name="arrow" width={14} height={14} className={styles.quickArrow} />
+          </button>
+        </nav>
+      </section>
 
       <ClusterMetrics />
 
       <section className={styles.noticePanel} aria-labelledby="dashboard-notices-title">
         <div className={styles.panelHead}>
           <h2 id="dashboard-notices-title">Recent activity</h2>
+          <button
+            type="button"
+            className={styles.headRefreshBtn}
+            disabled={refreshing}
+            onClick={() => void refreshDashboard()}
+          >
+            <Icon name="refresh" width={13} height={13} />
+            <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
+          </button>
         </div>
-        {feed.length > 0 ? (
+        {activityLoading && feed.length === 0 ? (
+          <p className={styles.emptyActivity} role="status">Loading recent activity…</p>
+        ) : feed.length > 0 ? (
           <ul className={styles.noticeList}>
             {feed.map(item => (
-              <li key={item.id} className={styles.activityRow}>
+              <li
+                key={item.id}
+                className={styles.activityRow}
+                data-alert={item.category === 'Alert' ? item.tone : undefined}
+              >
                 <div className={styles.activityMeta}>
                   <StatusBadge tone={item.tone}>{item.category}</StatusBadge>
                   {item.timestamp ? (
@@ -326,11 +397,25 @@ export function Overview() {
                   <span className={styles.activityDetail}>{item.detail}</span>
                 </div>
 
-                {item.href && item.linkLabel && (
-                  <Link className={styles.noticeLink} href={item.href}>
-                    <span>{item.linkLabel}</span>
-                    <Icon name="arrow" width={13} height={13} />
-                  </Link>
+                {(item.onRefresh || (item.href && item.linkLabel)) && (
+                  <div className={styles.activityActions}>
+                    {item.onRefresh && (
+                      <button
+                        type="button"
+                        className={styles.rowRefreshBtn}
+                        onClick={item.onRefresh}
+                      >
+                        <Icon name="refresh" width={13} height={13} />
+                        <span>Refresh</span>
+                      </button>
+                    )}
+                    {item.href && item.linkLabel && (
+                      <Link className={styles.noticeLink} href={item.href}>
+                        <span>{item.linkLabel}</span>
+                        <Icon name="arrow" width={13} height={13} />
+                      </Link>
+                    )}
+                  </div>
                 )}
               </li>
             ))}
@@ -338,32 +423,6 @@ export function Overview() {
         ) : (
           <p className={styles.emptyActivity} role="status">No recent activity.</p>
         )}
-      </section>
-
-      <section className={styles.navSection} aria-labelledby="dashboard-nav-title">
-        <h2 id="dashboard-nav-title" className={styles.navTitle}>Quick actions</h2>
-        <nav className={styles.navGrid} aria-label="Quick actions">
-          <Link className={styles.quickAction} href={selectedProject ? `/targets/detail/?new=1&project=${encodeURIComponent(selectedProject.namespace)}` : '/targets/detail/?new=1'}>
-            <Icon name="plus" width={15} height={15} />
-            <span>Add service</span>
-            <Icon name="arrow" width={14} height={14} className={styles.quickArrow} />
-          </Link>
-          <Link className={styles.quickAction} href="/scenarios/editor/">
-            <Icon name="scenarios" width={15} height={15} />
-            <span>New script</span>
-            <Icon name="arrow" width={14} height={14} className={styles.quickArrow} />
-          </Link>
-          <Link className={styles.quickAction} href="/experiments/new/">
-            <Icon name="experiments" width={15} height={15} />
-            <span>New experiment</span>
-            <Icon name="arrow" width={14} height={14} className={styles.quickArrow} />
-          </Link>
-          <button type="button" className={styles.quickAction} onClick={() => dock.openChat()}>
-            <Icon name="sparkles" width={15} height={15} />
-            <span>Assistant</span>
-            <Icon name="arrow" width={14} height={14} className={styles.quickArrow} />
-          </button>
-        </nav>
       </section>
     </div>
   );

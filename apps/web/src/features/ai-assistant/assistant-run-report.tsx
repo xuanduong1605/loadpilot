@@ -39,7 +39,7 @@ export function AssistantRunReport({ id, report, onAsk, disabled }: { id: string
   };
   const hasMeasurement = report.observations.some(o => o.id === 'MEASUREMENT_WINDOW' || o.id === 'COMPARISON_MEASUREMENT_WINDOW');
   const aiBadge = report.status === 'READY'
-    ? { tone: 'success' as const, label: 'Gemini findings' }
+    ? { tone: 'success' as const, label: 'AI findings' }
     : report.status === 'PROVIDER_UNAVAILABLE'
       ? providerIssueBadge(report.providerIssue)
       : { tone: 'neutral' as const, label: 'Built-in evidence only' };

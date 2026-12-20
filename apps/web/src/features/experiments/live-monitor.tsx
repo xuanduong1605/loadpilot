@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { api, mutate } from '../../lib/api';
 import { formatLoadUnit, formatUtcDateTime, humanize, UUID_PATTERN } from '../../lib/format';
+import { cleanUserMessage } from '../../lib/user-errors';
 import { Button, Notice } from '../../components/form-controls';
 import { Icon } from '../../components/icon';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
@@ -137,24 +138,16 @@ export function LiveMonitor() {
   const [stopError, setStopError] = useState('');
   const [now, setNow] = useState(0);
   const currentId = useRef(runId); currentId.current = runId;
+  const loadedSnapshotId = useRef<string | null>(null);
 
   useEffect(() => {
+    loadedSnapshotId.current = null;
     setRun(undefined); setSnapshot(undefined); setMetrics(undefined); setMonitoring(undefined); setSavedSummary(undefined);
     setStartReason(undefined); setStartDetail(undefined); setHttpPoints([]); setCpuPoints([]); setError('');
     setConfirmStop(false); setStopError(''); setStopping(false);
   }, [runId]);
 
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 5000); return () => window.clearInterval(timer); }, []);
-
-  useEffect(() => {
-    if (!run?.snapshotId) return;
-    let active = true;
-    const controller = new AbortController();
-    void api<RunSnapshot>(`/api/experiments/snapshots/${encodeURIComponent(run.snapshotId)}`, { signal: controller.signal })
-      .then(value => { if (active && value.id === run.snapshotId) setSnapshot(value); })
-      .catch(() => {});
-    return () => { active = false; controller.abort(); };
-  }, [run?.snapshotId]);
 
   useEffect(() => {
     if (!runId || !UUID_PATTERN.test(runId)) return;
@@ -167,15 +160,21 @@ export function LiveMonitor() {
         const current = await api<Run>(`/api/experiments/runs/${runId}`, { signal: controller.signal });
         if (!active) return;
         if (current.id !== runId) throw new Error('The platform returned a different run.');
-        setRun(current);
         const path = `/api/experiments/runs/${runId}`;
         const options = { signal: controller.signal };
-        const [metricResult, monitorResult, workflowResult] = await Promise.allSettled([
+        const needsSnapshot = Boolean(current.snapshotId && loadedSnapshotId.current !== current.snapshotId);
+        const [metricResult, monitorResult, workflowResult, snapshotResult] = await Promise.allSettled([
           api<Metric>(`${path}/metrics`, options),
           api<Monitoring>(`${path}/monitor`, options),
           !current.workerUid ? api<StartWorkflow>(`${path}/start-workflow`, options) : undefined,
+          needsSnapshot ? api<RunSnapshot>(`/api/experiments/snapshots/${encodeURIComponent(current.snapshotId)}`, options) : undefined,
         ]);
         if (!active) return;
+        setRun(current);
+        if (snapshotResult.status === 'fulfilled' && snapshotResult.value?.id === current.snapshotId) {
+          loadedSnapshotId.current = current.snapshotId;
+          setSnapshot(snapshotResult.value);
+        }
         const monitor = monitorResult.status === 'fulfilled' && monitorResult.value?.monitor?.runId === runId ? monitorResult.value : undefined;
         setMonitoring(monitor);
         setStartReason(workflowResult.status === 'fulfilled' && workflowResult.value?.runId === runId ? workflowResult.value.reason : undefined);
@@ -308,11 +307,20 @@ export function LiveMonitor() {
   const effectiveVerdict = savedSummary?.verdictOutcome && !['UNEVALUATED', 'EVALUATING'].includes(savedSummary.verdictOutcome)
     ? savedSummary.verdictOutcome
     : run?.verdict;
-  const cpuMillicores = cpuReady ? metrics?.resources.cpuMillicores ?? null : null;
+  const cpuMillicores = cpuReady
+    ? metrics?.resources.cpuMillicores ?? null
+    : isFinished
+      ? savedSummary?.verdictCpuMillicores ?? null
+      : null;
   const cpuRequestSum = cpuReady && metrics?.resources.pods.length && metrics.resources.pods.every(p => p.cpuRequestMillicores != null)
     ? metrics.resources.pods.reduce((s, p) => s + (p.cpuRequestMillicores ?? 0), 0)
     : null;
-  const memoryMiB = cpuReady && metrics?.resources.memoryBytes != null ? metrics.resources.memoryBytes / 1048576 : null;
+  const memoryMiB = cpuReady && metrics?.resources.memoryBytes != null
+    ? metrics.resources.memoryBytes / 1048576
+    : isFinished
+      ? savedSummary?.verdictMemoryMiB ?? null
+      : null;
+  const showResourceKpis = !isFinished || cpuMillicores != null || memoryMiB != null;
 
   const cleanupVerified = Boolean(monitoring?.monitor.finished && monitoring.monitor.cleanupVerified);
   const noWorkerCreated = Boolean(monitoring?.monitor.finished && monitoring.monitor.outcome === 'NO_WORKER');
@@ -328,26 +336,31 @@ export function LiveMonitor() {
           : 'Cleanup unverified';
   const cleanupTone = cleanupVerified ? 'success' : !isFinished ? 'info' : cleanupPending ? 'warning' : 'neutral';
 
-  const resourceScopeSuffix = metrics?.resources
-    ? ` · Scope: ${metrics.resources.namespace}/${metrics.resources.deployment} (${metrics.resources.container}) · Source: ${metrics.resources.source || 'Unavailable'}${metrics.resources.oldestSampleAt ? ` · Sample: ${formatUtcDateTime(metrics.resources.oldestSampleAt)}` : ''}`
-    : '';
-  const resourceDiagnostic = isFinished
-    ? `Live polling ended — target resource telemetry is not retained after completion (independent of HTTP SLO)${resourceScopeSuffix}`
+  const resourceKpiHint = isFinished
+    ? 'Live polling ended'
     : metrics?.resources.state === 'SCOPE_CHANGED'
-      ? `Target metadata changed since review (independent of HTTP SLO)${resourceScopeSuffix}`
+      ? 'Service settings changed'
       : metrics?.resources.state === 'FORBIDDEN'
-        ? `Target metrics access forbidden — check Kubernetes RBAC for PodMetrics (independent of HTTP SLO)${resourceScopeSuffix}`
+        ? 'Metrics access denied'
         : metrics?.resources.state === 'STALE'
-          ? `Target metrics sample is stale (independent of HTTP SLO)${resourceScopeSuffix}`
+          ? 'Metrics sample stale'
           : metrics?.resources.state === 'INVALID'
-            ? `Target metrics sample was invalid (independent of HTTP SLO)${resourceScopeSuffix}`
-            : metrics?.resources.state === 'INCOMPLETE'
-              ? `${metrics.resources.message || 'Check PodMetrics sample coverage and freshness.'}${resourceScopeSuffix}`
-              : metrics?.resources.state === 'NOT_CONFIGURED' || metrics?.resources.state === 'UNCONFIGURED'
-                ? `Target metrics source not configured (independent of HTTP SLO)${resourceScopeSuffix}`
-                : metrics?.resources.state === 'UNAVAILABLE' || metrics?.resources.state === 'WAITING'
-                  ? `${metrics.resources.message || 'Target metrics collection unavailable'} (independent of HTTP SLO)${resourceScopeSuffix}`
-                  : `${metrics?.resources.message || 'Kubernetes metrics source unavailable. Check the metrics API.'}${resourceScopeSuffix}`;
+            ? 'Invalid sample'
+            : metrics?.resources.state === 'NOT_CONFIGURED' || metrics?.resources.state === 'UNCONFIGURED'
+              ? 'Not configured'
+              : 'Metrics unavailable';
+
+  const resourceChartEmpty = isFinished
+    ? 'Live polling ended when the run finished.'
+    : metrics?.resources.state === 'SCOPE_CHANGED'
+      ? 'Service settings changed since this run was reviewed.'
+      : metrics?.resources.state === 'FORBIDDEN'
+        ? 'Cluster metrics access was denied. Check read-only Kubernetes permissions in Settings.'
+        : metrics?.resources.state === 'STALE'
+          ? 'Cluster metrics are stale. Check the cluster metrics server.'
+          : metrics?.resources.state === 'NOT_CONFIGURED' || metrics?.resources.state === 'UNCONFIGURED'
+            ? 'Cluster metrics are not configured for this service.'
+            : cleanUserMessage(metrics?.resources.message, 'Cluster metrics are currently unavailable.');
 
   const runDisplay = snapshot
     ? resolveRunResultName(
@@ -368,7 +381,7 @@ export function LiveMonitor() {
   const title = runDisplay ? runDisplay.title : 'Run result';
   const subtitle = snapshot
     ? `${snapshot.inputs.target.name} · ${humanize(snapshot.inputs.target.environment)} · ${snapshot.inputs.target.namespace} / ${snapshot.inputs.target.deployment}`
-    : `Run ${runId.slice(0, 8)}…`;
+    : (!error ? 'Loading run details…' : undefined);
 
   const showLiveCharts = !isFinished || httpPoints.length > 0 || cpuPoints.length > 0;
   const showWorkerInStrip = !isFinished || run?.status === 'FAILED';
@@ -390,10 +403,10 @@ export function LiveMonitor() {
     <>
       <PageHeading
         title={title}
-        description={run?.activationRelease ? `${subtitle} · Activation release ${run.activationRelease.slice(0, 7)}` : subtitle}
+        description={subtitle}
         breadcrumbs={[
           { label: 'Experiments', href: '/experiments/' },
-          { label: runDisplay ? runDisplay.title : `Run ${runId.slice(0, 8)}` },
+          { label: runDisplay ? runDisplay.title : 'Run result' },
         ]}
         actions={
           <>
@@ -404,12 +417,12 @@ export function LiveMonitor() {
             )}
             {run && isFinished && snapshot?.inputs.draftId && (
               <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
-                Use as starting point
+                Clone as new draft
               </Link>
             )}
             {run && (
               <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/review/?snapshot=${encodeURIComponent(run.snapshotId)}`}>
-                <Icon name="fileText" width={14} height={14} />Saved inputs
+                <Icon name="fileText" width={14} height={14} />Snapshot
               </Link>
             )}
             <Button variant="secondary" disabled={loading} onClick={() => setRetry(value => value + 1)}>
@@ -440,63 +453,63 @@ export function LiveMonitor() {
         {stopError && <Notice title="Stop request not confirmed" tone="error">{stopError}</Notice>}
         {error && <Notice title="Cannot update run" tone="error">{error}</Notice>}
 
+        {!run && !error && (
+          <p className={runStyles.cardNote} role="status" aria-busy="true">
+            Loading run status and results…
+          </p>
+        )}
         {run && (
           <>
             {startReason === 'START_REJECTED' && (
               <Notice
                 title={startDetail === 'ACTIVE_EGRESS_POLICY'
-                  ? 'Worker start rejected: active probe or egress policy in worker namespace'
+                  ? 'Run could not start while a worker check is active'
                   : startDetail === 'RUNTIME_STATE_CHANGED'
-                    ? 'Worker start rejected: cluster runtime state changed after preflight'
-                    : startDetail === 'VALIDITY_TOO_SHORT'
-                      ? 'Worker start rejected: signed receipt validity shorter than run budget'
-                      : startDetail === 'RECEIPT_EXPIRED'
-                        ? 'Worker start rejected: signed runtime receipt expired'
-                        : 'Worker start was rejected before creating a worker'}
+                    ? 'Run could not start because cluster state changed'
+                    : startDetail === 'VALIDITY_TOO_SHORT' || startDetail === 'RECEIPT_EXPIRED'
+                      ? 'Run could not start because worker verification expired'
+                      : 'Run could not start'}
                 tone="error"
               >
-                {startDetail === 'ACTIVE_EGRESS_POLICY'
-                  ? 'Fail-closed runtime admission blocked this start before any worker Job was created because another egress NetworkPolicy (such as a concurrent runtime probe) was active in the worker namespace. Wait for active probes to finish and clean up, re-check readiness, then retry serially using Run again.'
-                  : startDetail === 'RUNTIME_STATE_CHANGED'
-                    ? 'Fail-closed runtime admission blocked this start before any worker Job was created because cluster runtime state changed after preflight. Confirm no probes are running (or publish fresh signed probes), then re-check readiness and retry using Run again.'
-                    : startDetail === 'VALIDITY_TOO_SHORT' || startDetail === 'RECEIPT_EXPIRED'
-                      ? 'Fail-closed runtime admission blocked this start before any worker Job was created because the signed runtime receipt did not cover this run budget. Publish fresh signed probes, then retry using Run again.'
-                      : 'Fail-closed preflight or runtime admission blocked this start before any worker Job was created. Check execution readiness (or the run ID in the service journal), wait for any concurrent probe activity to finish, then retry using Run again.'}{' '}
-                <Link href={`/experiments/review/?snapshot=${encodeURIComponent(run.snapshotId)}&repeat=1`}>
-                  Check readiness &amp; retry run
-                </Link>
+                <p>
+                  {startDetail === 'ACTIVE_EGRESS_POLICY'
+                    ? 'Another verification check was active on the worker cluster, so no load test was started. Wait for it to finish, then check readiness and try again.'
+                    : startDetail === 'RUNTIME_STATE_CHANGED'
+                      ? 'Cluster state changed before the run started, so no load test was launched. Check readiness and verify the worker before retrying.'
+                      : startDetail === 'VALIDITY_TOO_SHORT' || startDetail === 'RECEIPT_EXPIRED'
+                        ? 'Worker verification expired or did not cover this run’s duration, so no load test was launched. Re-verify the worker and try again.'
+                        : 'Preflight checks blocked this run before starting a worker. Check readiness and try again.'}{' '}
+                  <Link href={`/experiments/review/?snapshot=${encodeURIComponent(run.snapshotId)}&repeat=1`}>
+                    Check readiness &amp; retry run
+                  </Link>
+                </p>
               </Notice>
             )}
             {run.status === 'RECOVERY_REQUIRED' && (
               <Notice
                 title={autoRetrying
-                  ? startupGap ? 'Waiting for the first verified worker state' : (httpReady ? 'Control-plane check retrying (live worker traffic active)' : 'Control-plane observation retrying automatically')
-                  : 'Worker recovery requires operator action'}
-                tone={autoRetrying ? 'info' : 'error'}
+                  ? startupGap ? 'Confirming worker startup' : (httpReady ? 'Reconnecting to worker status (traffic active)' : 'Reconnecting to worker status')
+                  : 'Worker connection needs attention'}
+                tone={autoRetrying ? 'warning' : 'error'}
               >
-                {startupGap && autoRetrying
-                  ? 'The control plane has not confirmed startup. This does not establish worker failure. Loadpilot will inspect the existing Job again without resubmitting it.'
-                  : monitoring?.monitor.latestObservationState === 'PENDING' && lastVerifiedWorkerState === 'RUNNING'
-                  ? 'The latest Job observation is Pending. The worker was previously running. Completion is still unconfirmed.'
-                  : autoRetrying
-                  ? (httpReady
-                    ? `Live HTTP traffic is still arriving from this worker${metrics?.http.requestCount != null ? ` (${metrics.http.requestCount.toLocaleString('en')} requests in current sample)` : ''}; only the Kubernetes control-plane status check failed temporarily. Background reconciliation is retrying without starting a duplicate Job, so no operator action is needed unless this persists.`
-                    : 'The Kubernetes control-plane observation failed temporarily. Background reconciliation is retrying automatically without starting a duplicate Job. No operator action is needed unless this persists.')
-                  : 'Operator action required: automatic reconciliation is paused or stopped. Check the worker connection and cluster namespace before retrying.'}
-                {httpReady && metrics && <> Latest HTTP sample from this Job at {formatUtcDateTime(metrics.http.windowUntil ?? metrics.http.collectedAt)} ({metrics.http.requestCount ?? 'unknown'} requests).</>}
-                {' '}Last verified worker state: <strong>{lastVerifiedWorkerState ? humanize(lastVerifiedWorkerState) : 'Not yet verified'}</strong>
-                {lastVerifiedWorkerAt && <> ({formatUtcDateTime(lastVerifiedWorkerAt)})</>}.
-                {' '}Retry status:{' '}
-                <strong>
-                  {autoRetrying
-                    ? (monitoring?.monitor.nextAt ? `Automatic retry scheduled (${formatUtcDateTime(monitoring.monitor.nextAt)})` : 'Automatic retry active')
-                    : 'Manual check required'}
-                </strong>.
-                {monitoring?.monitor.lastObservationReason && (
-                  <> Control-plane check note: {monitoring.monitor.lastObservationReason}</>
-                )}
-                {monitoring?.monitor.lastObservedAt && (
-                  <> (checked {formatUtcDateTime(monitoring.monitor.lastObservedAt)})</>
+                <p>
+                  {startupGap && autoRetrying
+                    ? 'Startup is not confirmed yet. Loadpilot is rechecking the worker automatically without starting a duplicate run.'
+                    : monitoring?.monitor.latestObservationState === 'PENDING' && lastVerifiedWorkerState === 'RUNNING'
+                    ? 'The worker was running and is currently reporting Pending. Completion is not confirmed yet.'
+                    : autoRetrying
+                    ? (httpReady
+                      ? `Live HTTP traffic is still running${metrics?.http.requestCount != null ? ` (${metrics.http.requestCount.toLocaleString('en')} requests in current sample)` : ''}. Status checks are retrying automatically — no action needed unless this persists.`
+                      : 'Temporarily unable to read worker status. Retrying automatically without starting a duplicate run.')
+                    : 'Automatic status checks paused. Check the worker connection in service settings before retrying.'}
+                </p>
+                {(lastVerifiedWorkerState || monitoring?.monitor.lastObservationReason) && (
+                  <p>
+                    {lastVerifiedWorkerState && (
+                      <>Last confirmed state: <strong>{humanize(lastVerifiedWorkerState)}</strong>{lastVerifiedWorkerAt ? ` (${formatUtcDateTime(lastVerifiedWorkerAt)})` : ''}. </>
+                    )}
+                    {monitoring?.monitor.lastObservationReason && cleanUserMessage(monitoring.monitor.lastObservationReason)}
+                  </p>
                 )}
               </Notice>
             )}
@@ -531,7 +544,6 @@ export function LiveMonitor() {
                 <span className={runStyles.statePair}>
                   <strong>Worker cleanup</strong>
                   <StatusBadge tone={cleanupTone}>{cleanupLabel}</StatusBadge>
-                  <span className={runStyles.stateDetail}>Workload restoration: Not applicable (read-only run)</span>
                 </span>
               </div>
               <div className={runStyles.contextChip}>
@@ -545,8 +557,8 @@ export function LiveMonitor() {
               </div>
             </div>
 
-            <dl className={runStyles.kpiGrid} aria-label="Test results and target telemetry summary">
-              <div className={runStyles.kpiCard}>
+            <dl className={runStyles.kpiGrid} data-columns={showResourceKpis ? '5' : '3'} aria-label="Test results and target telemetry summary">
+              <div className={runStyles.kpiCard} data-empty={headlineLatency == null ? 'true' : undefined}>
                 <dt className={runStyles.kpiLabel}><Icon name="clock" width={14} height={14} />{sloPercentile.toLowerCase()} Latency</dt>
                 <dd className={runStyles.kpiValue}>
                   {headlineLatency != null ? <>{fmtNum(headlineLatency)}<span className={runStyles.kpiUnit}>ms</span></> : '—'}
@@ -557,7 +569,7 @@ export function LiveMonitor() {
                   {latencyScope}
                 </span>
               </div>
-              <div className={runStyles.kpiCard}>
+              <div className={runStyles.kpiCard} data-empty={headlineRps == null ? 'true' : undefined}>
                 <dt className={runStyles.kpiLabel}><Icon name="activity" width={14} height={14} />Achieved Throughput</dt>
                 <dd className={runStyles.kpiValue}>
                   {headlineRps != null ? <>{fmtNum(headlineRps)}<span className={runStyles.kpiUnit}>req/s</span></> : '—'}
@@ -572,31 +584,39 @@ export function LiveMonitor() {
                         : requestedRate != null ? `Scheduled ${fmtNum(requestedRate)} ${requestedUnitLabel}` : isFinished ? 'Unavailable' : 'Awaiting samples'}
                 </span>
               </div>
-              <div className={runStyles.kpiCard}>
+              <div className={runStyles.kpiCard} data-empty={headlineError == null ? 'true' : undefined}>
                 <dt className={runStyles.kpiLabel}><Icon name="shield" width={14} height={14} />Error Rate</dt>
                 <dd className={runStyles.kpiValue}>{fmtPct(headlineError)}</dd>
                 <span className={runStyles.kpiSub}>
                   {sloMaxError != null ? `Max allowed ≤ ${fmtPct(sloMaxError)}` : 'Max unavailable'}
                 </span>
               </div>
-              <div className={runStyles.kpiCard}>
-                <dt className={runStyles.kpiLabel}><Icon name="chart" width={14} height={14} />Target CPU</dt>
-                <dd className={runStyles.kpiValue}>
-                  {cpuMillicores != null ? <>{fmtNum(cpuMillicores)}<span className={runStyles.kpiUnit}>mCPU</span></> : '—'}
-                </dd>
-                <span className={runStyles.kpiSub}>
-                  {cpuRequestSum != null ? `${fmtNum(cpuRequestSum)} mCPU requested` : cpuReady && metrics?.resources.container ? `Container: ${metrics.resources.container}` : resourceDiagnostic}
-                </span>
-              </div>
-              <div className={runStyles.kpiCard}>
-                <dt className={runStyles.kpiLabel}><Icon name="memory" width={14} height={14} />Target Memory</dt>
-                <dd className={runStyles.kpiValue}>
-                  {memoryMiB != null ? <>{fmtNum(memoryMiB)}<span className={runStyles.kpiUnit}>MiB</span></> : '—'}
-                </dd>
-                <span className={runStyles.kpiSub}>
-                  {cpuReady && metrics?.resources.pods.length ? `${metrics.resources.pods.length} pods · ${metrics.resources.source}` : resourceDiagnostic}
-                </span>
-              </div>
+              {showResourceKpis && (
+                <>
+                  <div className={runStyles.kpiCard} data-empty={cpuMillicores == null ? 'true' : undefined}>
+                    <dt className={runStyles.kpiLabel}><Icon name="chart" width={14} height={14} />{isFinished && !cpuReady ? 'Peak Target CPU' : 'Target CPU'}</dt>
+                    <dd className={runStyles.kpiValue}>
+                      {cpuMillicores != null ? <>{fmtNum(cpuMillicores)}<span className={runStyles.kpiUnit}>mCPU</span></> : '—'}
+                    </dd>
+                    <span className={runStyles.kpiSub}>
+                      {isFinished && !cpuReady && cpuMillicores != null
+                        ? 'Measurement window peak'
+                        : cpuRequestSum != null ? `${fmtNum(cpuRequestSum)} mCPU requested` : cpuReady && metrics?.resources.container ? `Container: ${metrics.resources.container}` : resourceKpiHint}
+                    </span>
+                  </div>
+                  <div className={runStyles.kpiCard} data-empty={memoryMiB == null ? 'true' : undefined}>
+                    <dt className={runStyles.kpiLabel}><Icon name="memory" width={14} height={14} />{isFinished && !cpuReady ? 'Peak Target Memory' : 'Target Memory'}</dt>
+                    <dd className={runStyles.kpiValue}>
+                      {memoryMiB != null ? <>{fmtNum(memoryMiB)}<span className={runStyles.kpiUnit}>MiB</span></> : '—'}
+                    </dd>
+                    <span className={runStyles.kpiSub}>
+                      {isFinished && !cpuReady && memoryMiB != null
+                        ? 'Measurement window peak'
+                        : cpuReady && metrics?.resources.pods.length ? `${metrics.resources.pods.length} pods · ${metrics.resources.source}` : resourceKpiHint}
+                    </span>
+                  </div>
+                </>
+              )}
             </dl>
 
             {showLiveCharts && (
@@ -641,7 +661,7 @@ export function LiveMonitor() {
                       unit="millicores"
                       requestedLabel="CPU request"
                       actualLabel="Measured usage"
-                      emptyMessage={resourceDiagnostic}
+                      emptyMessage={resourceChartEmpty}
                     />
                   </section>
                 </div>
@@ -662,13 +682,14 @@ export function LiveMonitor() {
               />
             )}
 
-            <details className={runStyles.provenanceDrawer} open={evidenceLink}>
+            {(!isFinished || savedSummary !== undefined) && (
+              <details className={runStyles.provenanceDrawer} open={evidenceLink}>
               <summary className={runStyles.provenanceSummary}>
                 <span className={runStyles.provenanceSummaryLeft}>
                   <Icon name="fileText" width={15} height={15} />
-                  Provenance &amp; traceability IDs
+                  Technical details &amp; IDs
                 </span>
-                <span className={runStyles.provenanceHint}>Run {run.id.slice(0, 8)} · Snapshot {run.snapshotId.slice(0, 8)}</span>
+                <span className={runStyles.provenanceHint}>Expand for identifiers &amp; sources</span>
               </summary>
               <div className={runStyles.provenanceBody}>
                 <dl className={runStyles.kvGrid}>
@@ -709,11 +730,12 @@ export function LiveMonitor() {
                 </dl>
                 <div className={runStyles.provenanceActions}>
                   <Link className={controls.textLink} href={`/experiments/review/?snapshot=${encodeURIComponent(run.snapshotId)}`}>
-                    Open saved inputs <Icon name="arrow" width={14} height={14} />
+                    Open snapshot <Icon name="arrow" width={14} height={14} />
                   </Link>
                 </div>
               </div>
             </details>
+            )}
           </>
         )}
       </div>

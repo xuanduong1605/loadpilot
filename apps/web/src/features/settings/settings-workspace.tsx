@@ -89,17 +89,26 @@ export function SettingsWorkspace() {
 
               <div className={styles.prefRow}>
                 <div className={styles.prefCopy}>
-                  <label htmlFor="settings-compact-layout"><strong>Compact layout</strong></label>
+                  <strong>Layout density</strong>
                 </div>
-                <label className={styles.compactControl}>
-                  <input
-                    id="settings-compact-layout"
-                    type="checkbox"
-                    checked={compact}
-                    onChange={event => toggleCompact(event.target.checked)}
-                  />
-                  <span>{compact ? 'Enabled' : 'Standard'}</span>
-                </label>
+                <div className={styles.segmented} role="group" aria-label="Compact layout">
+                  <button
+                    type="button"
+                    className={styles.segButton}
+                    aria-pressed={!compact}
+                    onClick={() => toggleCompact(false)}
+                  >
+                    Standard
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.segButton}
+                    aria-pressed={compact}
+                    onClick={() => toggleCompact(true)}
+                  >
+                    Compact
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -131,37 +140,37 @@ export function SettingsWorkspace() {
                   <div className={styles.rowList}>
                     <div className={styles.statusRow}>
                       <div className={styles.statusCopy}>
-                        <strong>Browser context</strong>
-                        {!secure && <small>Open Loadpilot over HTTPS or loopback to use secure browser APIs.</small>}
+                        <strong>Browser connection</strong>
+                        {!secure && <small>Open Loadpilot over HTTPS before entering credentials.</small>}
                       </div>
                       <StatusBadge tone={secure ? 'success' : 'danger'}>
-                        {secure ? 'Secure (HTTPS / loopback)' : 'Insecure HTTP'}
+                        {secure ? 'Secure' : 'Not secure'}
                       </StatusBadge>
                     </div>
                     <div className={styles.statusRow}>
                       <div className={styles.statusCopy}>
-                        <strong>Credential write transport</strong>
+                        <strong>Credential updates</strong>
                         {policy && !transport.canWriteCredentials && (
                           <small>{transport.warningMessage}</small>
                         )}
                       </div>
                       <StatusBadge tone={!policy ? 'neutral' : transport.canWriteCredentials ? 'success' : 'warning'}>
-                        {!policy ? 'Checking…' : transport.canWriteCredentials ? 'Eligible (HTTPS / direct loopback)' : 'Blocked (proxied HTTP)'}
+                        {!policy ? 'Checking…' : transport.canWriteCredentials ? 'Allowed' : 'Blocked'}
                       </StatusBadge>
                     </div>
                     <div className={styles.statusRow}>
                       <div className={styles.statusCopy}>
                         <strong>Credential encryption</strong>
-                        {policy && !policy.encryptionAvailable && <small>Configure server encryption key before saving tokens.</small>}
+                        {policy && !policy.encryptionAvailable && <small>Ask your administrator to enable server encryption before saving tokens.</small>}
                       </div>
                       <StatusBadge tone={!policy ? 'neutral' : policy.encryptionAvailable ? 'success' : 'danger'}>
-                        {!policy ? 'Checking…' : policy.encryptionAvailable ? 'AES-256-GCM active' : 'Not configured'}
+                        {!policy ? 'Checking…' : policy.encryptionAvailable ? 'Active' : 'Not configured'}
                       </StatusBadge>
                     </div>
                     <div className={styles.statusRow}>
                       <div className={styles.statusCopy}>
-                        <strong>Outbound origin allowlist</strong>
-                        {policy && policy.allowedOrigins.length === 0 && <small>No API or cluster origins are currently permitted.</small>}
+                        <strong>Allowed destinations</strong>
+                        {policy && policy.allowedOrigins.length === 0 && <small>No API or cluster endpoints are permitted yet.</small>}
                       </div>
                       <StatusBadge tone={!policy ? 'neutral' : policy.allowedOrigins.length > 0 ? 'success' : 'warning'}>
                         {!policy ? 'Checking…' : policy.allowedOrigins.length > 0 ? `${policy.allowedOrigins.length} allowed` : 'None configured'}

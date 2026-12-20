@@ -152,24 +152,38 @@ export function SystemScopeProvider({ children }: { children: React.ReactNode })
     return null;
   }, [selectedId, systems]);
 
+  const contextValue = useMemo<SystemScopeValue>(() => ({
+    systems,
+    scopedSystems,
+    projects,
+    total,
+    loading,
+    error,
+    selectedId,
+    selectedSystem,
+    setSelectedId,
+    selectedProjectNamespace,
+    selectedProject,
+    setSelectedProjectNamespace,
+    refresh,
+  }), [
+    systems,
+    scopedSystems,
+    projects,
+    total,
+    loading,
+    error,
+    selectedId,
+    selectedSystem,
+    setSelectedId,
+    selectedProjectNamespace,
+    selectedProject,
+    setSelectedProjectNamespace,
+    refresh,
+  ]);
+
   return (
-    <SystemScopeContext.Provider
-      value={{
-        systems,
-        scopedSystems,
-        projects,
-        total,
-        loading,
-        error,
-        selectedId,
-        selectedSystem,
-        setSelectedId,
-        selectedProjectNamespace,
-        selectedProject,
-        setSelectedProjectNamespace,
-        refresh,
-      }}
-    >
+    <SystemScopeContext.Provider value={contextValue}>
       {children}
     </SystemScopeContext.Provider>
   );

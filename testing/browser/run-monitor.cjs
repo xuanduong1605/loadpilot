@@ -54,7 +54,7 @@ async function main() {
       const verdict = evaluating ? 'EVALUATING' : 'UNEVALUATED';
       const identity = { runId, attemptId: 'attempt', shardId: 'shard', jobUid: 'job' };
       if (p === '/api/access/session') return send({ username: 'fixture', idleTimeoutSeconds: 3600 });
-      if (p === '/api/assistant/capabilities') return send({ providerAvailable: true, providerName: 'Google Gemini', storedInPlatform: true, analysisFields: [] });
+      if (p === '/api/assistant/capabilities') return send({ providerAvailable: true, providerName: 'AI Assistant', storedInPlatform: true, analysisFields: [] });
       if (p === '/api/assistant/conversations') return send({ items: [{ id: chatId, title: 'Assistant outcomes', turnCount: 4, updatedAt: now }], hasMore: false });
       if (p === '/api/assistant/conversations/' + chatId) return send({
         summary: { id: chatId, title: 'Assistant outcomes', turnCount: 4, updatedAt: now },
@@ -226,7 +226,7 @@ async function main() {
     status = 'FAILED';
     startDetail = 'ACTIVE_EGRESS_POLICY';
     await open();
-    await page.getByText(/active probe or egress policy in worker namespace/i).first().waitFor();
+    await page.getByText(/worker check is active/i).first().waitFor();
     await page.getByText(/Check readiness & retry run/).first().waitFor();
     startDetail = null;
     status = 'CANCELLED';
@@ -235,21 +235,21 @@ async function main() {
     await page.getByText(/Unavailable — run cancelled/).first().waitFor();
     assert.doesNotMatch(await page.locator('body').innerText(), /Awaiting p99|Complete or stop/);
     await page.goto(base + '/experiments/review/?snapshot=' + snapshotId, { waitUntil: 'networkidle' });
-    await page.getByText('Clone and review current inputs').waitFor();
+    await page.getByText('Clone and review updated inputs').waitFor();
     const review = await page.locator('body').innerText();
     assert.match(review, /old\.example\.test/);
     assert.match(review, /new\.example\.test/);
-    assert.match(review, /Status:\s*Stale/);
+    assert.match(review, /Stale/);
     assert.match(review, /fixture \/ catalog \(app\)/);
     reviewMode = 'SHORT_VALIDITY';
     await page.reload({ waitUntil: 'networkidle' });
-    await page.getByText('Signed runtime evidence has too little validity remaining').first().waitFor();
-    assert.match(await page.locator('body').innerText(), /Run budget deadline:/);
+    await page.getByText('Worker verification expires too soon').first().waitFor();
+    assert.match(await page.locator('body').innerText(), /deadline/i);
     reviewMode = 'RENEWAL';
     await page.reload({ waitUntil: 'networkidle' });
-    await page.getByText('Target resource metrics need attention for resource SLO').first().waitFor();
+    await page.getByText('Resource metrics need attention').first().waitFor();
     const renewalText = await page.locator('body').innerText();
-    assert.match(renewalText, /Windowed CPU\/memory SLO evaluation requires fresh target-cluster PodMetrics samples/);
+    assert.match(renewalText, /Fresh pod metrics are needed to evaluate CPU and memory SLOs/);
     assert.doesNotMatch(renewalText, /Insufficient data\.Recheck resources/);
     assert.doesNotMatch(renewalText, /Worker token expires:/);
     await page.getByText('Use a secure connection').first().waitFor();
@@ -265,7 +265,7 @@ async function main() {
     await page.getByText('Ready to start').first().waitFor();
     await page.locator('input[type="checkbox"]').check();
     await page.getByRole('button', { name: /Start experiment/i }).click();
-    await page.getByText('Cluster runtime state changed since signing').first().waitFor();
+    await page.getByText('Cluster state changed').first().waitFor();
     assert.equal(staleReadyChecks, 2);
     assert.equal(startPostCount, 0);
 
@@ -275,7 +275,7 @@ async function main() {
     autoVerifyPolls = 0;
     startPostCount = 0;
     await page.reload({ waitUntil: 'networkidle' });
-    await page.getByText(/Automatic signed runtime verification · Verifying/).first().waitFor();
+    await page.getByText(/Verifying worker readiness/).first().waitFor();
     await page.getByText('Ready to start').first().waitFor({ timeout: 8000 });
     assert.equal(autoVerifyPosts, 1);
     assert.equal(startPostCount, 0);
@@ -287,12 +287,12 @@ async function main() {
     assert.match(adaptiveText, /1 \/ 6/);
     assert.doesNotMatch(adaptiveText, /undefined/);
 
-    // Assistant outcomes UI: distinguish Built-in guidance, Gemini, Gemini timed out, and Response token limit with Retry.
+    // Assistant outcomes UI: distinguish Built-in guidance, AI Assistant, AI timed out, and Response limit reached with Retry.
     await page.goto(base + '/assistant/?chat=' + chatId, { waitUntil: 'networkidle' });
     await page.getByText('Built-in guidance').first().waitFor();
-    await page.getByText('Gemini', { exact: true }).first().waitFor();
-    await page.getByText('Gemini timed out').first().waitFor();
-    await page.getByText('Response token limit').first().waitFor();
+    await page.getByText('AI Assistant', { exact: true }).first().waitFor();
+    await page.getByText('AI timed out').first().waitFor();
+    await page.getByText('Response limit reached').first().waitFor();
     assert.equal(await page.getByRole('button', { name: 'Retry' }).count(), 2);
 
     // Desktop (1280px) Compare & Export: open Assistant side panel -> Shift+Tab -> Escape closes panel and returns focus to toggle.

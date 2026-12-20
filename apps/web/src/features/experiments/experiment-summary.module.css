@@ -156,8 +156,8 @@
 
 .rows dd {
   margin: 0;
-  font-size: var(--text-control);
-  font-weight: 500;
+  font-size: var(--text-body);
+  font-weight: 600;
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
   color: var(--ink);
@@ -241,6 +241,10 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
+}
+
+.disclosureActions {
+  margin-top: 10px;
 }
 
 .acknowledge {

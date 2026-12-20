@@ -49,6 +49,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [dynamicItems, setDynamicItems] = useState<CommandItem[]>([]);
@@ -153,6 +154,15 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     setSelectedIndex(0);
   }, [query]);
 
+  const activeItem = filtered[selectedIndex] ?? filtered[0];
+  const activeOptionId = activeItem ? `cmd-opt-${activeItem.id}` : undefined;
+
+  useEffect(() => {
+    if (!open || !activeOptionId) return;
+    const node = resultsRef.current?.querySelector<HTMLElement>(`#${CSS.escape(activeOptionId)}`);
+    node?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeOptionId]);
+
   function execute(item: CommandItem) {
     onClose();
     if (item.action) {
@@ -203,6 +213,11 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         <input
           ref={input}
           type="search"
+          role="combobox"
+          aria-expanded={open}
+          aria-autocomplete="list"
+          aria-controls="command-palette-results"
+          aria-activedescendant={activeOptionId}
           className={styles.input}
           placeholder="Search services, runs, scripts, pages, or commands…"
           aria-label="Search resources and commands"
@@ -220,7 +235,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         </button>
       </div>
 
-      <div className={styles.results} role="listbox" aria-label="Matching commands" aria-busy={loadingResources}>
+      <div id="command-palette-results" ref={resultsRef} className={styles.results} role="listbox" aria-label="Matching commands" aria-busy={loadingResources}>
         {grouped.length === 0 ? (
           <div className={styles.empty}>
             <p>No matching resources or commands for “{query}”.</p>
@@ -232,6 +247,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
               {entries.map(({ item, flatIndex }) => (
                 <button
                   key={item.id}
+                  id={`cmd-opt-${item.id}`}
                   type="button"
                   role="option"
                   aria-selected={flatIndex === selectedIndex}

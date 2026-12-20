@@ -54,7 +54,7 @@ public class AssistantApi {
     public record Sent(Summary summary, Turn turn) {}
     public record Capabilities(boolean providerAvailable, String providerName, boolean storedInPlatform, List<String> analysisFields) {
         public Capabilities(boolean providerAvailable) {
-            this(providerAvailable, providerAvailable ? "Google Gemini" : "Not configured", true,
+            this(providerAvailable, providerAvailable ? "AI Assistant" : "Not configured", true,
                     List.of("configured SLO percentile & threshold", "planned warm-up & measurement window",
                             "measurement-window / whole-run / partial HTTP counts", "p90/p95/p99 latency, error ratio & achieved RPS"));
         }
@@ -202,8 +202,8 @@ public class AssistantApi {
         UUID comparisonId = input.comparisonRunId();
         if (input.runId().equals(comparisonId)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose two different runs.");
         boolean comparing = comparisonId != null;
-        var request = new Message(input.requestId(), input.expectedTurns(), comparing ? "Compare saved run evidence with Gemini."
-                : "Analyze saved run evidence with Gemini.", Task.RESULT, input.runId());
+        var request = new Message(input.requestId(), input.expectedTurns(), comparing ? "Compare saved run evidence with AI assistant."
+                : "Analyze saved run evidence with AI assistant.", Task.RESULT, input.runId());
         var state = history.inspect(id, operator, request);
         if (state.replay() != null) return analysisReplay(state.replay(), comparisonId);
         var view = guide.ownedRunResult(input.runId(), operator);

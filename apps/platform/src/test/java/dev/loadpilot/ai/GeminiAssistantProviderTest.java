@@ -92,7 +92,7 @@ class GeminiAssistantProviderTest {
                 .require("Retry with a narrower question."))
                 .isInstanceOfSatisfying(ResponseStatusException.class, failure -> {
                     assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
-                    assertThat(failure.getReason()).isEqualTo("Gemini reached its response token limit before finishing. Retry with a narrower question.");
+                    assertThat(failure.getReason()).isEqualTo("The AI assistant reached its response limit before finishing. Retry with a narrower question.");
                 });
         assertThat(GeminiAssistantConfiguration.parseTimeoutSeconds(null)).isEqualTo(30);
         assertThat(GeminiAssistantConfiguration.parseTimeoutSeconds("2")).isEqualTo(5);
@@ -166,7 +166,7 @@ class GeminiAssistantProviderTest {
                 .require("Continue editing manually."))
                 .isInstanceOfSatisfying(ResponseStatusException.class, failure -> {
                     assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
-                    assertThat(failure.getReason()).isEqualTo("Gemini rejected the request. Continue editing manually.");
+                    assertThat(failure.getReason()).isEqualTo("The AI assistant rejected the request. Continue editing manually.");
                 });
     }
 

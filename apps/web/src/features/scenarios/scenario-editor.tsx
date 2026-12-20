@@ -218,7 +218,7 @@ export function ScenarioEditor() {
           <StatusBadge tone={badgeTone}>{badgeLabel}</StatusBadge>
           {isApproved && current && (
             <Link
-              className={`${controls.button} ${controls.secondary}`}
+              className={isApproved && !dirty ? controls.button : `${controls.button} ${controls.secondary}`}
               href={`/experiments/new/?scenario=${encodeURIComponent(current.scenarioId)}&version=${encodeURIComponent(String(current.version))}`}
             >
               Use in experiment <Icon name="arrow" width={14} height={14} />
@@ -232,15 +232,18 @@ export function ScenarioEditor() {
       <div className={styles.ideActionBar}>
         <div className={styles.ideIdentity}>
           {current ? (
-            current.createdAt && (
-              <time
-                className={styles.countNote}
-                dateTime={current.createdAt}
-                title={`Last edited ${new Date(current.createdAt).toLocaleString()}`}
-              >
-                Edited {formatRelativeTime(current.createdAt, '')}
-              </time>
-            )
+            <>
+              <span className={styles.versionPill}>v{current.version}</span>
+              {current.createdAt && (
+                <time
+                  className={styles.countNote}
+                  dateTime={current.createdAt}
+                  title={`Last edited ${new Date(current.createdAt).toLocaleString()}`}
+                >
+                  Edited {formatRelativeTime(current.createdAt, '')}
+                </time>
+              )}
+            </>
           ) : (
             <div className={styles.nameFieldWrap}>
               <label className={styles.srOnly} htmlFor="scenario-name">Script name</label>
@@ -433,6 +436,10 @@ export function ScenarioEditor() {
             </div>
             <div className={styles.drawerBody}>
               <dl className={styles.infoGrid}>
+                <div>
+                  <dt>Version</dt>
+                  <dd><code>v{current.version}</code></dd>
+                </div>
                 <div>
                   <dt>Approval</dt>
                   <dd>{current.approved ? 'Approved (runtime checks apply at start)' : 'Unapproved'}</dd>

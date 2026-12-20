@@ -90,7 +90,7 @@ test('isVerifiedForSnapshotProfile enforces exact profile match and presentation
   assert.equal(formatElapsedSince('2026-12-19T10:00:00Z', Date.parse('2026-12-19T10:02:09Z')), '2:09');
 });
 
-test('verificationFailureDiagnosis formats bounded phases, deduplicates codes, and scopes recovery guidance', () => {
+test('verificationFailureDiagnosis produces clean user-facing summaries without raw error codes', () => {
   const baseFailed = {
     id: 'req-fail', workerId: 'worker-one', runnerNamespace: 'loadpilot-worker',
     snapshotId: 'snap-1', targetId: 't-1', profileSha256: 'a'.repeat(64),
@@ -100,26 +100,27 @@ test('verificationFailureDiagnosis formats bounded phases, deduplicates codes, a
     resultCode: 'VERIFICATION_FAILED',
   };
 
-  // With worker-reported phase and reason
+  // With worker-reported phase and reason (strips raw phase/code prefix)
   const withPhase = verificationFailureDiagnosis({
     ...baseFailed,
     resultPhase: 'TARGET_REACHABILITY',
-    resultDetail: 'Worker verification failed during TARGET_REACHABILITY: Private target route timed out',
+    resultDetail: 'Worker verification failed during TARGET_REACHABILITY: Private target route timed out (VERIFICATION_FAILED)',
   }, true);
   assert.equal(withPhase?.phaseLabel, 'Target reachability');
-  assert.equal(withPhase?.code, 'VERIFICATION_FAILED');
-  assert.match(withPhase?.guidance ?? '', /private target route/i);
+  assert.equal(withPhase?.summary, 'Private target route timed out');
+  assert.doesNotMatch(withPhase?.summary ?? '', /VERIFICATION_FAILED|TARGET_REACHABILITY/);
+  assert.match(withPhase?.guidance ?? '', /target service/i);
 
-  // Deduplicates code when detail already embeds (VERIFICATION_FAILED)
-  const deduped = verificationFailureDiagnosis({
+  // Generic boilerplate detail is replaced with concise plain language
+  const generic = verificationFailureDiagnosis({
     ...baseFailed,
-    resultDetail: 'Worker runtime verification failed (VERIFICATION_FAILED).',
+    resultDetail: 'Worker runtime verification failed before producing a signed receipt. (VERIFICATION_FAILED)',
   }, true);
-  assert.equal(deduped?.code, null);
+  assert.doesNotMatch(generic?.summary ?? '', /VERIFICATION_FAILED|signed receipt/);
 
-  // Offline worker directs operator to worker reachability first
+  // Offline worker directs user to check the verifier service first
   const offline = verificationFailureDiagnosis(baseFailed, false);
-  assert.match(offline?.guidance ?? '', /has not polled recently/i);
+  assert.match(offline?.guidance ?? '', /not checked in recently/i);
 
   // Controller-side receipt validation phase
   const receipt = verificationFailureDiagnosis({
@@ -128,8 +129,8 @@ test('verificationFailureDiagnosis formats bounded phases, deduplicates codes, a
     resultPhase: 'RECEIPT_VALIDATION',
     resultDetail: 'Uploaded receipt signature did not verify.',
   }, true);
-  assert.equal(receipt?.phaseLabel, 'Receipt validation');
-  assert.match(receipt?.guidance ?? '', /public key/i);
+  assert.equal(receipt?.phaseLabel, 'Verification check');
+  assert.match(receipt?.guidance ?? '', /worker key/i);
 
   // Non-failure returns null
   assert.equal(verificationFailureDiagnosis({ ...baseFailed, status: 'SUCCEEDED' }, true), null);

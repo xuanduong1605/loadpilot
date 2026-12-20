@@ -31,8 +31,8 @@ export function extractGoalPaths(goal: string): string[] {
   return found;
 }
 
-export function ScriptDraftAssistant({ readSource, version, disabled, apply, providerName }: {
-  readSource: () => string; version: string; disabled: boolean; apply: (source: string) => void; providerName?: string;
+export function ScriptDraftAssistant({ readSource, version, disabled, apply }: {
+  readSource: () => string; version: string; disabled: boolean; apply: (source: string) => void;
 }) {
   const { scopedSystems, systems: allSystems, total: scopedTotal, loading: scopeLoading, selectedSystem } = useSystemScope();
   const [extraTargets, setExtraTargets] = useState<TargetPage>();
@@ -137,7 +137,7 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply, pro
           placeholder="Example: GET /products and check for HTTP 200." aria-describedby="script-draft-sharing"
           onChange={event => { setGoal(event.target.value); clearPreview(); }} />
         <span id="script-draft-sharing" className={controls.hint}>
-          Provider: {providerName ?? 'Google Gemini'} · Sends only your goal text and path count; selected service URL and paths stay local in Loadpilot. Preview is not saved to chat history.
+          AI Assistant · Uses only your goal and path count; your service URL and paths stay private in Loadpilot.
         </span>
       </div>
 
@@ -148,7 +148,7 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply, pro
           onChange={event => { setPathText(event.target.value); clearPreview(); }} />
         <span id="script-draft-paths-help" className={controls.hint}>{invalidPaths
           ? 'Up to 4 paths starting with /, no query strings, fragments, or dot segments.'
-          : 'One path per line. Loadpilot builds literal URLs locally from these paths; paths stay local and are never sent to Gemini.'}</span>
+          : 'One path per line. Loadpilot builds full URLs locally so your paths are never shared with the AI assistant.'}</span>
         {missingDetectedPaths.length > 0 && (
           <div className={styles.actions}>
             <Button

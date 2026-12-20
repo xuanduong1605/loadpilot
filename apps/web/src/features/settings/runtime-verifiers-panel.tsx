@@ -50,6 +50,7 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
   const [busy, setBusy] = useState(false);
   const [issuedToken, setIssuedToken] = useState<{ worker: RuntimeVerifierWorker; token: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [pendingAction, setPendingAction] = useState<{ kind: 'remove' | 'rotate'; worker: RuntimeVerifierWorker } | null>(null);
 
   const [workerId, setWorkerId] = useState('worker-one');
   const [displayName, setDisplayName] = useState('K3s Runtime Verifier');
@@ -125,6 +126,7 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
         'POST',
       );
       setIssuedToken({ worker: result.worker, token: result.bearerToken });
+      setPendingAction(null);
       await refresh();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not rotate worker bearer token.');
@@ -167,6 +169,7 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
     try {
       await mutate(`/api/integrations/runtime-verifiers/${encodeURIComponent(id)}`, 'DELETE');
       if (issuedToken?.worker.workerId === id) setIssuedToken(null);
+      setPendingAction(null);
       await refresh();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not remove runtime verifier.');
@@ -206,68 +209,89 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
 
       <div className={styles.rowList}>
         {!transport.canWriteCredentials && (
-          <Notice title="Secure transport required for verifier enrollment" tone="info">
-            {transport.warningMessage}
-          </Notice>
+          <div className={styles.verifierNoticeWrap}>
+            <Notice title="Secure transport required for verifier enrollment" tone="warning">
+              {transport.warningMessage}
+            </Notice>
+          </div>
         )}
 
-        {error && <Notice title="Verifier update failed" tone="error">{error}</Notice>}
+        {error && (
+          <div className={styles.verifierNoticeWrap}>
+            <Notice title="Verifier update failed" tone="error">{error}</Notice>
+          </div>
+        )}
 
         {issuedToken && (
-          <Notice title={`Worker bearer token issued for ${issuedToken.worker.workerId}`} tone="info">
-            <p>
-              Save this token once in <code>/etc/loadpilot-verifier/backend.token</code> (mode <code>0600</code>). It cannot be read again after leaving this page.
-            </p>
-            <p>
-              <code>{issuedToken.token}</code>{' '}
-              <Button variant="secondary" onClick={() => void copyToken(issuedToken.token)}>
-                {copied ? 'Copied' : 'Copy token'}
-              </Button>
-            </p>
-            <details>
-              <summary>Example <code>/etc/loadpilot-verifier/config.json</code></summary>
-              <pre>{JSON.stringify({
-                backendOrigin: typeof window !== 'undefined' ? window.location.origin : 'https://controller.example.com',
-                workerId: issuedToken.worker.workerId,
-                issuerKeyId: issuedToken.worker.issuerKeyId,
-                verifierSha256: issuedToken.worker.verifierSha256,
-                grants: [{ targetId: '<target-uuid>', connectionRevision: 1, baseUrl: '<reviewed-base-url>', destinationIp: '<pinned-ip>' }],
-              }, null, 2)}</pre>
-            </details>
-          </Notice>
+          <div className={styles.verifierNoticeWrap}>
+            <Notice title={`New bearer token issued for ${issuedToken.worker.displayName}`} tone="info">
+              <p>
+                Copy and store this token on your worker host now. Previous tokens for this worker are no longer valid, and this value will not be shown again.
+              </p>
+              <div className={styles.tokenRow}>
+                <code className={styles.tokenCode}>{issuedToken.token}</code>
+                <Button variant="secondary" onClick={() => void copyToken(issuedToken.token)}>
+                  {copied ? 'Copied' : 'Copy token'}
+                </Button>
+                <Button variant="secondary" onClick={() => setIssuedToken(null)}>
+                  Dismiss
+                </Button>
+              </div>
+              <details>
+                <summary>Example worker configuration JSON</summary>
+                <pre>{JSON.stringify({
+                  backendOrigin: typeof window !== 'undefined' ? window.location.origin : 'https://controller.example.com',
+                  workerId: issuedToken.worker.workerId,
+                  issuerKeyId: issuedToken.worker.issuerKeyId,
+                  verifierSha256: issuedToken.worker.verifierSha256,
+                  grants: [{ targetId: '<target-uuid>', connectionRevision: 1, baseUrl: '<reviewed-base-url>', destinationIp: '<pinned-ip>' }],
+                }, null, 2)}</pre>
+              </details>
+            </Notice>
+          </div>
         )}
 
         {showForm && (
-          <form onSubmit={enroll} className={controls.stack}>
-            <div className={controls.field}>
-              <label htmlFor="rv-worker-id">Worker ID</label>
-              <input id="rv-worker-id" value={workerId} onChange={e => setWorkerId(e.target.value)} required />
-            </div>
-            <div className={controls.field}>
-              <label htmlFor="rv-display-name">Display name</label>
-              <input id="rv-display-name" value={displayName} onChange={e => setDisplayName(e.target.value)} required />
-            </div>
-            <div className={controls.field}>
-              <label htmlFor="rv-runner-ns">Runner namespace</label>
-              <input id="rv-runner-ns" value={runnerNamespace} onChange={e => setRunnerNamespace(e.target.value)} required />
-            </div>
-            <div className={controls.field}>
-              <label htmlFor="rv-project-ns">Authorized project namespace</label>
-              <input id="rv-project-ns" value={projectNamespace} onChange={e => setProjectNamespace(e.target.value)} placeholder="demo" required />
-            </div>
-            <div className={controls.field}>
-              <label htmlFor="rv-key-id">Issuer key ID</label>
-              <input id="rv-key-id" value={issuerKeyId} onChange={e => setIssuerKeyId(e.target.value)} required />
-            </div>
-            <div className={controls.field}>
-              <label htmlFor="rv-pubkey">Ed25519 public key (Base64 X.509 SPKI)</label>
-              <input id="rv-pubkey" value={publicKeySpkiB64} onChange={e => setPublicKeySpkiB64(e.target.value)} placeholder="MCowBQYDK2VwAyEA…" required />
-            </div>
-            <div className={controls.field}>
-              <label htmlFor="rv-sha256">Approved verifier JAR SHA-256</label>
-              <input id="rv-sha256" value={verifierSha256} onChange={e => setVerifierSha256(e.target.value)} placeholder="64 lowercase hex characters" required />
-            </div>
-            <div className={controls.actions}>
+          <form onSubmit={enroll} className={styles.verifierForm}>
+            <fieldset className={styles.verifierGroup}>
+              <legend>Worker identity &amp; scope</legend>
+              <div className={styles.verifierGrid}>
+                <div className={controls.field}>
+                  <label htmlFor="rv-worker-id">Worker ID</label>
+                  <input id="rv-worker-id" className={controls.input} value={workerId} onChange={e => setWorkerId(e.target.value)} required />
+                </div>
+                <div className={controls.field}>
+                  <label htmlFor="rv-display-name">Display name</label>
+                  <input id="rv-display-name" className={controls.input} value={displayName} onChange={e => setDisplayName(e.target.value)} required />
+                </div>
+                <div className={controls.field}>
+                  <label htmlFor="rv-runner-ns">Runner namespace</label>
+                  <input id="rv-runner-ns" className={controls.input} value={runnerNamespace} onChange={e => setRunnerNamespace(e.target.value)} required />
+                </div>
+                <div className={controls.field}>
+                  <label htmlFor="rv-project-ns">Authorized project namespace</label>
+                  <input id="rv-project-ns" className={controls.input} value={projectNamespace} onChange={e => setProjectNamespace(e.target.value)} placeholder="demo" required />
+                </div>
+              </div>
+            </fieldset>
+            <fieldset className={styles.verifierGroup}>
+              <legend>Signing key &amp; approved artifact</legend>
+              <div className={styles.verifierGrid}>
+                <div className={controls.field}>
+                  <label htmlFor="rv-key-id">Issuer key ID</label>
+                  <input id="rv-key-id" className={controls.input} value={issuerKeyId} onChange={e => setIssuerKeyId(e.target.value)} required />
+                </div>
+                <div className={controls.field}>
+                  <label htmlFor="rv-sha256">Approved verifier JAR SHA-256</label>
+                  <input id="rv-sha256" className={controls.input} value={verifierSha256} onChange={e => setVerifierSha256(e.target.value)} placeholder="64 lowercase hex characters" required />
+                </div>
+              </div>
+              <div className={controls.field}>
+                <label htmlFor="rv-pubkey">Ed25519 public key (Base64 X.509 SPKI)</label>
+                <input id="rv-pubkey" className={controls.input} value={publicKeySpkiB64} onChange={e => setPublicKeySpkiB64(e.target.value)} placeholder="MCowBQYDK2VwAyEA…" required />
+              </div>
+            </fieldset>
+            <div className={styles.statusActions}>
               <Button type="submit" busy={busy} disabled={!transport.canWriteCredentials}>
                 Enroll and issue bearer token
               </Button>
@@ -275,54 +299,86 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
           </form>
         )}
 
-        {loading && workers.length === 0 && <p role="status">Loading enrolled verifiers…</p>}
+        {loading && workers.length === 0 && <p className={styles.verifierEmpty} role="status">Loading enrolled verifiers…</p>}
 
         {!loading && workers.length === 0 && !showForm && (
-          <p>No automatic runtime verifier workers enrolled yet. Manual signed probe upload remains available.</p>
+          <p className={styles.verifierEmpty}>No automatic runtime verifier workers enrolled yet. Manual verification remains available.</p>
         )}
 
-        {workers.map(worker => (
-          <div key={worker.workerId} className={styles.statusRow}>
-            <div className={styles.statusCopy}>
-              <strong>{worker.displayName} (<code>{worker.workerId}</code>)</strong>
-              <small>
-                Runner ns: <code>{worker.runnerNamespace}</code> · Scope:{' '}
-                {worker.targetIds.length > 0
-                  ? `${worker.targetIds.length} target(s)`
-                  : `project ${worker.projectNamespace ?? 'none'}`}
-                {' · '}Key: <code>{worker.issuerKeyId}</code> · Verifier:{' '}
-                <code>{worker.verifierSha256.slice(0, 12)}</code>
-                {worker.lastSeenAt ? ` · Last poll: ${formatUtcDateTime(worker.lastSeenAt)}` : ' · Never polled'}
-              </small>
+        {workers.map(worker => {
+          const confirming = pendingAction?.worker.workerId === worker.workerId ? pendingAction : null;
+          return (
+            <div key={worker.workerId} className={styles.verifierItem}>
+              <div className={styles.statusRow}>
+                <div className={styles.statusCopy}>
+                  <strong>{worker.displayName}</strong>
+                  <small>
+                    Namespace: <code>{worker.runnerNamespace}</code> · Scope:{' '}
+                    {worker.targetIds.length > 0
+                      ? `${worker.targetIds.length} ${worker.targetIds.length === 1 ? 'service' : 'services'}`
+                      : `project ${worker.projectNamespace ?? 'none'}`}
+                    {worker.lastSeenAt ? ` · Last check-in ${formatUtcDateTime(worker.lastSeenAt)}` : ' · Not connected yet'}
+                  </small>
+                </div>
+                <div className={styles.statusActions}>
+                  <StatusBadge tone={worker.enabled ? 'success' : 'neutral'}>
+                    {worker.enabled ? 'Enabled' : 'Disabled'}
+                  </StatusBadge>
+                  <Button
+                    variant="secondary"
+                    disabled={!transport.canWriteCredentials || busy}
+                    onClick={() => setPendingAction({ kind: 'rotate', worker })}
+                  >
+                    Rotate token
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    disabled={!transport.canWriteCredentials || busy}
+                    onClick={() => void toggleEnabled(worker)}
+                  >
+                    {worker.enabled ? 'Disable' : 'Enable'}
+                  </Button>
+                  <Button
+                    variant="danger"
+                    disabled={!transport.canWriteCredentials || busy}
+                    onClick={() => setPendingAction({ kind: 'remove', worker })}
+                  >
+                    Remove
+                  </Button>
+                </div>
+              </div>
+
+              {confirming && (
+                <div className={styles.confirmStrip} role="region" aria-label={`Confirm ${confirming.kind} for ${worker.displayName}`}>
+                  <Notice
+                    title={confirming.kind === 'remove'
+                      ? `Remove “${worker.displayName}”?`
+                      : `Rotate bearer token for “${worker.displayName}”?`}
+                    tone={confirming.kind === 'remove' ? 'error' : 'warning'}
+                  >
+                    <p>
+                      {confirming.kind === 'remove'
+                        ? 'Active polling credentials and automatic runtime verification for this worker will stop immediately.'
+                        : 'The current bearer token stops working immediately when rotated. You will need to update the worker host with the newly issued token.'}
+                    </p>
+                    <div className={styles.statusActions}>
+                      <Button variant="secondary" disabled={busy} onClick={() => setPendingAction(null)}>
+                        Cancel
+                      </Button>
+                      <Button
+                        variant={confirming.kind === 'remove' ? 'danger' : 'primary'}
+                        busy={busy}
+                        onClick={() => void (confirming.kind === 'remove' ? removeWorker(worker.workerId) : rotateToken(worker.workerId))}
+                      >
+                        {confirming.kind === 'remove' ? 'Confirm remove' : 'Confirm rotate token'}
+                      </Button>
+                    </div>
+                  </Notice>
+                </div>
+              )}
             </div>
-            <div className={controls.actions}>
-              <StatusBadge tone={worker.enabled ? 'success' : 'neutral'}>
-                {worker.enabled ? 'Enabled' : 'Disabled'}
-              </StatusBadge>
-              <Button
-                variant="secondary"
-                disabled={!transport.canWriteCredentials || busy}
-                onClick={() => void rotateToken(worker.workerId)}
-              >
-                Rotate token
-              </Button>
-              <Button
-                variant="secondary"
-                disabled={!transport.canWriteCredentials || busy}
-                onClick={() => void toggleEnabled(worker)}
-              >
-                {worker.enabled ? 'Disable' : 'Enable'}
-              </Button>
-              <Button
-                variant="secondary"
-                disabled={!transport.canWriteCredentials || busy}
-                onClick={() => void removeWorker(worker.workerId)}
-              >
-                Remove
-              </Button>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </section>
   );

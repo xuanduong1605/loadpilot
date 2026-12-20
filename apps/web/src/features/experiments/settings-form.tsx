@@ -28,7 +28,7 @@ const fields = [
   ['durationSeconds', 'Total duration (s)', 1, 3600, 1],
   ['warmupSeconds', 'Warm-up excluded (s)', 0, 3599, 1],
   ['p95LatencyMs', 'Max latency (ms)', 1, 600000, 1],
-  ['maximumErrorRatio', 'Max error ratio (0–1)', 0, 1, 0.001],
+  ['maximumErrorRatio', 'Max error rate (%)', 0, 1, 0.001],
   ['repetitions', 'Repetitions per load', 1, 20, 1],
   ['maximumRuns', 'Max total attempts', 1, 100, 1],
   ['totalBudgetSeconds', 'Total time budget (s)', 1, 86400, 1],
@@ -167,7 +167,6 @@ export function ExperimentSettingsForm({
   } = useSystemScope();
   const savedNames = useExperimentNames();
   const [step, setStep] = useState(0);
-  const [visitedSteps, setVisitedSteps] = useState<Set<number>>(() => new Set([0]));
   const [experimentName, setExperimentName] = useState('');
   const stepHeading = useRef<HTMLHeadingElement>(null);
   const form = useRef<HTMLFormElement>(null);
@@ -175,7 +174,6 @@ export function ExperimentSettingsForm({
 
   function goToStep(next: number) {
     setStep(next);
-    setVisitedSteps(prev => (prev.has(next) ? prev : new Set(prev).add(next)));
     requestAnimationFrame(() => { stepHeading.current?.focus(); stepHeading.current?.scrollIntoView({ block: 'nearest' }); });
   }
 
@@ -271,7 +269,7 @@ export function ExperimentSettingsForm({
 
   const stepDone = [
     Boolean(targetId && scenarioId && scenarioVersion),
-    Boolean(sloDone && loadDone && executionDone && (visitedSteps.has(1) || draft)),
+    Boolean(sloDone && loadDone && executionDone),
     Boolean(draft && !dirty),
   ];
 
@@ -343,7 +341,7 @@ export function ExperimentSettingsForm({
         const resolvedName = value.displayName?.trim() || savedNames[value.id] || '';
         if (clone) {
           setDraft(undefined);
-          setClonedFromName(resolvedName || `Draft ${value.id.slice(0, 8)}`);
+          setClonedFromName(resolvedName || 'previous draft');
           setExperimentName(resolvedName ? `${resolvedName} (copy)` : '');
           setDirty(true);
         } else {
@@ -634,7 +632,7 @@ export function ExperimentSettingsForm({
                     }}>
                       <option value="">Choose a script (required to finalize)</option>
                       {scenarioId && !listedScript && <option value={scenarioId}>{scriptName ?? 'Selected script'}</option>}
-                      {scenarios?.items.map(item => <option key={item.id} value={item.id}>{item.name} · v{item.latestVersion} · {item.id.slice(0, 8)}</option>)}
+                      {scenarios?.items.map(item => <option key={item.id} value={item.id}>{item.name} · v{item.latestVersion}</option>)}
                     </select>
                   </div>
                   {!scenarios && !scenarioError && <p role="status">Loading scripts…</p>}
@@ -658,7 +656,7 @@ export function ExperimentSettingsForm({
                           {latestApproved.version !== script.version && (
                             <details>
                               <summary>Review source changes from v{script.version} to v{latestApproved.version}</summary>
-                              <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                              <pre className={styles.diffPre}>
                                 {changedScriptLines(script.source, latestApproved.source)}
                               </pre>
                             </details>
@@ -786,8 +784,16 @@ export function ExperimentSettingsForm({
                           value={values[key] ?? ''} onChange={event => setValues(previous => ({ ...previous, [key]: event.target.value }))} />
                       ))}
                       {advancedExecutionFields.map(([key, label, min, max]) => (
-                        <TextField key={key} id={key} name={key} label={label} type="number" required min={min} max={max} step={1}
-                          value={executionValues[key] ?? ''} onChange={event => setExecutionValues(previous => ({ ...previous, [key]: event.target.value }))} />
+                        key === 'workerCount' ? (
+                          <div key={key} className={styles.readonlyField}>
+                            <span className={styles.readonlyLabel}>Worker topology</span>
+                            <strong className={styles.readonlyValue}>1 worker (single-worker mode)</strong>
+                            <input type="hidden" name="workerCount" value={executionValues[key] || '1'} />
+                          </div>
+                        ) : (
+                          <TextField key={key} id={key} name={key} label={label} type="number" required min={min} max={max} step={1}
+                            value={executionValues[key] ?? ''} onChange={event => setExecutionValues(previous => ({ ...previous, [key]: event.target.value }))} />
+                        )
                       ))}
                     </div>
                   </div>
@@ -881,9 +887,11 @@ export function ExperimentSettingsForm({
           </div>
 
           <div className={styles.stepActions}>
-            <Button variant="secondary" disabled={step === 0 || busy || reviewBusy} onClick={() => goToStep(step - 1)}>
-              <Icon name="arrowLeft" width={14} height={14} />Back
-            </Button>
+            {step > 0 ? (
+              <Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(step - 1)}>
+                <Icon name="arrowLeft" width={14} height={14} />Back
+              </Button>
+            ) : <span />}
             <div className={styles.stepActionRight}>
               {draft && <a className={styles.inlineLink} href={`/experiments/new/?draft=${encodeURIComponent(draft.id)}`}>Reload saved draft</a>}
               {step < 2 && (
@@ -916,7 +924,7 @@ export function ExperimentSettingsForm({
                 <Icon name="fileText" width={15} height={15} />
                 <h3>Summary</h3>
               </div>
-              <StatusBadge tone={readyCount === 2 ? 'success' : 'info'}>{readyCount}/2 ready</StatusBadge>
+              <StatusBadge tone={readyCount === 2 ? 'success' : 'warning'}>{readyCount}/2 ready</StatusBadge>
             </div>
             <div className={styles.blueprintList}>
               <button type="button" className={styles.blueprintItem} onClick={() => goToStep(0)}>
@@ -949,9 +957,19 @@ export function ExperimentSettingsForm({
             </div>
 
             <div className={styles.blueprintActions}>
-              <Button variant={readyCount === 2 ? 'primary' : 'secondary'} disabled={busy || reviewBusy} onClick={() => goToStep(2)}>
-                Review &amp; save
+              <Button
+                variant={readyCount === 2 ? 'primary' : 'secondary'}
+                disabled={busy || reviewBusy || !targetId}
+                onClick={() => goToStep(2)}
+              >
+                {readyCount === 2 ? 'Review & create snapshot' : 'Continue to review'}
               </Button>
+              {!targetId && (
+                <span className={styles.blueprintHint}>Select a service to continue.</span>
+              )}
+              {targetId && !scenarioId && (
+                <span className={styles.blueprintHint}>Choose an approved script before creating a snapshot.</span>
+              )}
             </div>
           </section>
 

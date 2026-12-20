@@ -19,7 +19,6 @@
 
 .dialog::backdrop {
   background: var(--scrim-strong);
-  backdrop-filter: blur(2px);
 }
 
 .searchHeader {

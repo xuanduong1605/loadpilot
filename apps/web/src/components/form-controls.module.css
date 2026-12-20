@@ -119,33 +119,77 @@
 }
 
 .notice {
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-md);
+  display: grid;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
   background: var(--surface-subtle);
-  padding: 12px 14px;
+  padding: 10px 14px;
 }
 
-.notice strong {
+.noticeTitle {
   display: block;
   font-size: var(--text-control);
   font-weight: 600;
   color: var(--ink);
+  line-height: 1.4;
 }
 
-.notice p {
-  margin: 4px 0 0;
+.noticeBody {
+  display: grid;
+  gap: 8px;
   font-size: var(--text-control);
   line-height: 1.55;
   color: var(--muted);
   overflow-wrap: anywhere;
 }
 
+.noticeBody p {
+  margin: 0;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+
+.noticeBody strong {
+  display: inline;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.noticeBody ul,
+.noticeBody ol {
+  margin: 0;
+  padding-inline-start: 18px;
+  display: grid;
+  gap: 4px;
+}
+
+.noticeWarning {
+  background: var(--warning-soft);
+}
+
+.noticeWarning .noticeTitle {
+  color: var(--warning);
+}
+
+.noticeWarning .noticeBody {
+  color: var(--ink);
+}
+
 .noticeError {
-  border-color: var(--danger-border);
   background: var(--danger-soft);
 }
 
-.noticeError strong, .noticeError p {
+.noticeError .noticeTitle {
+  color: var(--danger);
+}
+
+.noticeError .noticeBody {
+  color: var(--ink);
+}
+
+.noticeError .noticeBody strong {
   color: var(--danger);
 }
 
@@ -160,6 +204,14 @@
 
 @keyframes spin {
   to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+    border-style: dotted;
+    border-right-color: currentColor;
+  }
 }
 
 .textLink {

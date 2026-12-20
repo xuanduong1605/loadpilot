@@ -122,23 +122,22 @@ export interface VerificationFailureDiagnosis {
   phaseLabel: string | null;
   summary: string;
   guidance: string;
-  code: string | null;
 }
 
 function formatPhaseLabel(phase: string | null | undefined): string | null {
   if (!phase || !phase.trim()) return null;
   const normalized = phase.trim().toUpperCase();
   const known: Record<string, string> = {
-    CLUSTER_ADMISSION: 'Cluster admission',
-    RECEIPT_VALIDATION: 'Receipt validation',
-    PREPARE: 'Probe preparation',
-    CANARY: 'Canary reachability',
+    CLUSTER_ADMISSION: 'Cluster readiness',
+    RECEIPT_VALIDATION: 'Verification check',
+    PREPARE: 'Setup',
+    CANARY: 'Worker reachability',
     TARGET_REACHABILITY: 'Target reachability',
-    PROBE_EXECUTION: 'Runtime probes',
-    CAPTURE: 'Evidence capture',
-    SIGN: 'Receipt signing',
-    PUBLISH: 'Receipt publication',
-    CLEANUP: 'Probe cleanup',
+    PROBE_EXECUTION: 'Cluster checks',
+    CAPTURE: 'Result capture',
+    SIGN: 'Signing',
+    PUBLISH: 'Publishing',
+    CLEANUP: 'Cleanup',
   };
   if (known[normalized]) return known[normalized];
   return normalized
@@ -147,6 +146,15 @@ function formatPhaseLabel(phase: string | null | undefined): string | null {
     .filter(Boolean)
     .map(word => word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ');
+}
+
+function stripTechnicalNoise(detail: string): string {
+  return detail
+    .replace(/\s*\([A-Z][A-Z0-9_]{2,}\)/g, '')
+    .replace(/\b(?:Worker\s+)?(?:runtime\s+)?verification\s+failed\s+during\s+[A-Z0-9_]+\s*:\s*/i, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([.,;:!?])/g, '$1')
+    .trim();
 }
 
 export function verificationFailureDiagnosis(
@@ -159,31 +167,36 @@ export function verificationFailureDiagnosis(
   const code = request.resultCode?.trim() || null;
   const phaseLabel = formatPhaseLabel(request.resultPhase);
   const rawDetail = request.resultDetail?.trim() || '';
-  const summary = rawDetail || (
-    request.status === 'EXPIRED'
-      ? 'Verification lease expired before the worker reported a signed receipt.'
+  const cleanedDetail = rawDetail ? stripTechnicalNoise(rawDetail) : '';
+
+  // Avoid generic repetitive backend boilerplate when we have a cleaner explanation below.
+  const isGenericBoilerplate = /failed before producing a signed receipt/i.test(cleanedDetail)
+    || /check worker cluster reachability.*active egress policies/i.test(cleanedDetail);
+
+  const summary = cleanedDetail && !isGenericBoilerplate
+    ? cleanedDetail
+    : request.status === 'EXPIRED'
+      ? 'Verification timed out before the worker finished checking the cluster.'
       : request.status === 'INTERRUPTED'
-        ? 'Automatic verification was interrupted before completing all probes.'
-        : 'Automatic verification did not produce a valid signed receipt.'
-  );
+        ? 'Verification was interrupted before finishing.'
+        : 'Could not verify the worker cluster for this experiment.';
 
   let guidance: string;
   if (!workerOnline) {
-    guidance = 'The enrolled verifier worker has not polled recently. Check worker reachability, the verifier service/timer on the worker host, and HTTPS connectivity to LoadPilot, then retry.';
+    guidance = 'The worker verifier has not checked in recently. Make sure it is running and connected to Loadpilot, then try again.';
   } else if (request.status === 'EXPIRED' || code === 'LEASE_EXPIRED') {
-    guidance = 'Confirm the verifier worker finished cleanup in the worker namespace and has low-latency cluster API access, then retry automatic verification.';
+    guidance = 'Make sure the worker cluster is reachable and idle, then retry verification.';
   } else if (code === 'ACTIVE_EGRESS_POLICY' || code === 'RUNTIME_STATE_CHANGED' || request.resultPhase === 'CLUSTER_ADMISSION') {
-    guidance = 'Wait for any active probe NetworkPolicy cleanup in the worker namespace, confirm cluster nodes and CNI state are stable, and retry.';
+    guidance = 'Wait for any active checks on the worker cluster to finish, then try again.';
   } else if (code === 'SIGNATURE_INVALID' || code === 'PROFILE_MISMATCH' || code === 'RECEIPT_DIGEST_MISMATCH' || request.resultPhase === 'RECEIPT_VALIDATION') {
-    guidance = 'Confirm the enrolled worker public key matches the worker signing key and that the target/runtime policy did not change mid-verification, then retry.';
+    guidance = 'Check that the enrolled worker key matches the worker host and that target settings have not changed, then try again.';
   } else {
-    guidance = 'Verify worker cluster reachability, private target route availability from the worker cluster, and verifier logs on the worker host. Read-only inspection tokens expire separately and do not block worker verification.';
+    guidance = 'Check that the worker cluster can reach your target service and Loadpilot, then try again.';
   }
 
   return {
     phaseLabel,
     summary,
     guidance,
-    code: code && !summary.includes(`(${code})`) ? code : null,
   };
 }

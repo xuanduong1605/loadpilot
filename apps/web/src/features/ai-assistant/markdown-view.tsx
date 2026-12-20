@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, type ReactNode } from 'react';
+import styles from './assistant.module.css';
 
 type Block =
   | { kind: 'code'; lang: string; content: string }
@@ -106,47 +107,18 @@ function CodeBlock({ lang, content }: { lang: string; content: string }) {
   }
 
   return (
-    <div style={{
-      border: '1px solid var(--line)',
-      borderRadius: 'var(--radius-md)',
-      background: 'var(--surface-subtle)',
-      margin: '8px 0',
-      overflow: 'hidden',
-    }}>
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        padding: '4px 10px',
-        borderBottom: '1px solid var(--line-subtle)',
-        fontSize: 'var(--text-metadata)',
-        color: 'var(--muted)',
-      }}>
+    <div className={styles.mdCodeBlock}>
+      <div className={styles.mdCodeHead}>
         <span>{lang || 'code'}</span>
         <button
           type="button"
+          className={styles.mdCopyBtn}
           onClick={() => void copy()}
-          style={{
-            border: '1px solid var(--line-control)',
-            borderRadius: 'var(--radius-sm)',
-            background: 'var(--surface)',
-            color: 'var(--ink)',
-            fontSize: 'var(--text-metadata)',
-            padding: '2px 8px',
-            cursor: 'pointer',
-          }}
         >
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <pre style={{
-        margin: 0,
-        padding: '10px 12px',
-        overflowX: 'auto',
-        fontFamily: 'var(--font-mono)',
-        fontSize: '12px',
-        lineHeight: 1.5,
-      }}>
+      <pre className={styles.mdCodePre}>
         <code>{content}</code>
       </pre>
     </div>
@@ -165,7 +137,7 @@ export function SanitizedMarkdown({ text, className }: { text: string; className
         if (block.kind === 'list') {
           const Tag = block.ordered ? 'ol' : 'ul';
           return (
-            <Tag key={index} style={{ margin: '6px 0', paddingInlineStart: '20px' }}>
+            <Tag key={index} className={styles.mdList}>
               {block.items.map((item, itemIdx) => (
                 <li key={itemIdx}>{renderInline(item)}</li>
               ))}
@@ -173,7 +145,7 @@ export function SanitizedMarkdown({ text, className }: { text: string; className
           );
         }
         return (
-          <p key={index} style={{ margin: index === 0 ? '0 0 6px' : '6px 0', whiteSpace: 'pre-wrap' }}>
+          <p key={index} className={index === 0 ? `${styles.mdParagraph} ${styles.mdParagraphFirst}` : styles.mdParagraph}>
             {renderInline(block.text)}
           </p>
         );

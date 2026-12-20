@@ -43,9 +43,13 @@ export function SloPolicyEditor({ value, onChange, latencyThreshold, errorRatio,
   onLatency: (value: string) => void;
   onError: (value: string) => void;
 }) {
-  const numericError = errorRatio !== '' && Number.isFinite(Number(errorRatio)) && Number(errorRatio) >= 0 && Number(errorRatio) <= 1
-    ? `${Number((Number(errorRatio) * 100).toPrecision(12))}% max failed requests`
-    : 'Decimal 0–1 (e.g. 0.01 = 1%)';
+  const errorPercentValue = errorRatio !== '' && Number.isFinite(Number(errorRatio))
+    ? String(Number((Number(errorRatio) * 100).toPrecision(12)))
+    : '';
+
+  const errorHint = errorRatio !== '' && Number.isFinite(Number(errorRatio)) && Number(errorRatio) >= 0 && Number(errorRatio) <= 1
+    ? `Allows up to ${errorPercentValue}% failed HTTP requests`
+    : 'Enter a percentage from 0 to 100 (e.g. 1 for 1%)';
 
   const hasOptional = (value.throughputChoice !== 'NONE' && Boolean(value.throughputChoice))
     || value.resourceChoice === 'CUSTOM'
@@ -70,10 +74,21 @@ export function SloPolicyEditor({ value, onChange, latencyThreshold, errorRatio,
           <TextField id="p95LatencyMs" name="p95LatencyMs" label="Max latency (ms)"
             type="number" min={1} max={600000} step={1} required value={latencyThreshold}
             onChange={event => onLatency(event.target.value)} />
-          <TextField id="maximumErrorRatio" name="maximumErrorRatio" label="Max error ratio (0–1)"
-            type="number" min={0} max={1} step="any" required value={errorRatio}
-            onChange={event => onError(event.target.value)}
-            hint={numericError} />
+          <div>
+            <TextField id="maximumErrorPercent" label="Max error rate (%)"
+              type="number" min={0} max={100} step="any" required value={errorPercentValue}
+              onChange={event => {
+                const raw = event.target.value;
+                if (raw === '') {
+                  onError('');
+                  return;
+                }
+                const pct = Number(raw);
+                onError(Number.isFinite(pct) ? String(Number((pct / 100).toPrecision(12))) : '');
+              }}
+              hint={errorHint} />
+            <input type="hidden" name="maximumErrorRatio" value={errorRatio} />
+          </div>
         </div>
       </div>
 

@@ -98,10 +98,10 @@ export function EnginesOverview() {
                   </tr>
                 </thead>
                 <tbody>
-                  {adaptive.map(s => (
+                  {adaptive.map((s, index) => (
                     <tr key={s.id}>
-                      <td className={runStyles.contextMono}>
-                        <Link href={`/experiments/monitor/?adaptive=${encodeURIComponent(s.id)}`}>{s.id.slice(0, 8)}</Link>
+                      <td>
+                        <Link href={`/experiments/monitor/?adaptive=${encodeURIComponent(s.id)}`}>Session #{adaptive.length - index}</Link>
                       </td>
                       <td className={runStyles.contextMono}>
                         {s.highestValidPassRate != null && s.lowestValidFailRate != null
@@ -146,10 +146,10 @@ export function EnginesOverview() {
                   </tr>
                 </thead>
                 <tbody>
-                  {optimizations.map(o => (
+                  {optimizations.map((o, index) => (
                     <tr key={o.id}>
-                      <td className={runStyles.contextMono}>
-                        <Link href={`/experiments/monitor/?optimization=${encodeURIComponent(o.id)}`}>{o.id.slice(0, 8)}</Link>
+                      <td>
+                        <Link href={`/experiments/monitor/?optimization=${encodeURIComponent(o.id)}`}>Session #{optimizations.length - index}</Link>
                       </td>
                       <td className={runStyles.contextMono}>
                         {o.recommendedReplicas != null && o.recommendedCpuMillicores != null

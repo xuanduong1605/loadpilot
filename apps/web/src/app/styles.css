@@ -15,42 +15,42 @@
   --topbar-height: 48px;
 
   --canvas: #0d1117;
-  --chrome: #090d13;
-  --surface: #141b24;
-  --surface-subtle: #192230;
-  --surface-hover: #1f2b3d;
+  --chrome: #080b10;
+  --surface: #151d28;
+  --surface-subtle: #1b2534;
+  --surface-hover: #223044;
   --surface-active: #172b44;
 
-  --ink: #e6edf6;
-  --muted: #94a3b8;
+  --ink: #f1f5f9;
+  --muted: #9fb0c7;
 
-  --line: #2d3a4d;
-  --line-subtle: #212c3c;
-  --line-control: #3b4c65;
-  --line-strong: #4b6180;
+  --line: #304056;
+  --line-subtle: #243144;
+  --line-control: #425673;
+  --line-strong: #546c8f;
 
-  --primary: #3898ff;
-  --primary-hover: #5eb0ff;
-  --primary-soft: rgba(56, 152, 255, 0.14);
-  --info-ink: #6bb3ff;
+  --primary: #4da3ff;
+  --primary-hover: #73b7ff;
+  --primary-soft: rgba(77, 163, 255, 0.16);
+  --info-ink: #7ec0ff;
 
   --action: #1a73e8;
   --action-hover: #1557b0;
   --action-ink: #ffffff;
   --accent-brand: #ff7a3d;
 
-  --success: #34d399;
-  --success-soft: rgba(52, 211, 153, 0.14);
-  --success-border: rgba(52, 211, 153, 0.42);
-  --warning: #fbbf24;
-  --warning-soft: rgba(251, 191, 36, 0.14);
-  --warning-border: rgba(251, 191, 36, 0.42);
-  --danger: #f87171;
-  --danger-soft: rgba(248, 113, 113, 0.14);
-  --danger-border: rgba(248, 113, 113, 0.45);
+  --success: #4ade80;
+  --success-soft: rgba(74, 222, 128, 0.14);
+  --success-border: rgba(74, 222, 128, 0.45);
+  --warning: #fcd34d;
+  --warning-soft: rgba(252, 211, 77, 0.14);
+  --warning-border: rgba(252, 211, 77, 0.45);
+  --danger: #ff8585;
+  --danger-soft: rgba(255, 133, 133, 0.14);
+  --danger-border: rgba(255, 133, 133, 0.48);
 
-  --disabled-bg: #171f2a;
-  --disabled-ink: #7b8da6;
+  --disabled-bg: #161e29;
+  --disabled-ink: #889ab3;
 
   --syntax-keyword: #79b8ff;
   --syntax-string: #56d364;
@@ -80,24 +80,24 @@
 
 :root[data-theme='light'] {
   color-scheme: light;
-  --canvas: #f3f5f8;
+  --canvas: #edf1f6;
   --chrome: #ffffff;
   --surface: #ffffff;
-  --surface-subtle: #f8fafc;
-  --surface-hover: #eef3f9;
-  --surface-active: #e8f0fe;
+  --surface-subtle: #f1f5f9;
+  --surface-hover: #e8eef6;
+  --surface-active: #e0ecff;
 
-  --ink: #111827;
+  --ink: #0f172a;
   --muted: #475569;
 
-  --line: #d0d7e2;
-  --line-subtle: #e2e8f0;
+  --line: #cbd5e1;
+  --line-subtle: #dde4ee;
   --line-control: #94a3b8;
   --line-strong: #64748b;
 
   --primary: #1557b0;
   --primary-hover: #0f4490;
-  --primary-soft: #e8f0fe;
+  --primary-soft: #e6f0ff;
   --info-ink: #1557b0;
 
   --action: #1a73e8;

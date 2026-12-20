@@ -31,6 +31,11 @@ export type Entry = {
   listedAt: string;
   draftId?: string | null;
   draftRevision?: number | null;
+  verdict?: string | null;
+  latencyMs?: number | null;
+  latencyPercentile?: string | null;
+  throughputRps?: number | null;
+  cleanupVerified?: boolean | null;
 };
 type Page = { items: Entry[]; hasMore: boolean };
 
@@ -106,8 +111,18 @@ function useRecordPages(path: string, limit: number) {
 }
 
 function humanStatus(status: string, kind?: Kind) {
-  if (kind === 'SNAPSHOTS' && status === 'FINALIZED') return 'Ready to run';
+  if (kind === 'SNAPSHOTS' && status === 'FINALIZED') return 'Snapshot';
   return humanize(status);
+}
+
+function verdictTone(verdict?: string | null): 'neutral' | 'info' | 'success' | 'warning' | 'danger' {
+  if (!verdict) return 'neutral';
+  const upper = verdict.toUpperCase();
+  if (upper === 'PASS' || upper === 'PASSED') return 'success';
+  if (upper === 'FAIL' || upper === 'FAILED') return 'danger';
+  if (upper === 'EVALUATING') return 'info';
+  if (upper.includes('INSUFFICIENT')) return 'warning';
+  return 'neutral';
 }
 
 function matchDraftForRun(run: Entry, drafts: Entry[]): Entry | undefined {
@@ -204,16 +219,40 @@ function RecordRow({
           )}
 
           {kind === 'RUNS' ? (
-            <span className={styles.subline}>
-              From{' '}
-              {draftIdForLink ? (
-                <Link href={`/experiments/new/?draft=${encodeURIComponent(draftIdForLink)}`} className={styles.draftRefLink}>
-                  {runDisplay!.sourceName}
-                </Link>
-              ) : (
-                runDisplay!.sourceName
-              )}
-            </span>
+            (() => {
+              const titleRepeatsSource = experimentTitle.toLowerCase().includes(runDisplay!.sourceName.toLowerCase());
+              const metricBits: string[] = [];
+              if (entry.latencyMs != null && Number.isFinite(entry.latencyMs)) {
+                metricBits.push(`${(entry.latencyPercentile ?? 'p95').toLowerCase()} ${entry.latencyMs.toLocaleString('en', { maximumFractionDigits: 1 })} ms`);
+              }
+              if (entry.throughputRps != null && Number.isFinite(entry.throughputRps)) {
+                metricBits.push(`${entry.throughputRps.toLocaleString('en', { maximumFractionDigits: 1 })} req/s`);
+              }
+              if (entry.cleanupVerified) {
+                metricBits.push('Cleanup verified');
+              }
+              const showDraftLink = Boolean(draftIdForLink || !titleRepeatsSource);
+              if (!showDraftLink && metricBits.length === 0) return null;
+              return (
+                <span className={styles.subline}>
+                  {metricBits.length > 0 && (
+                    <span className={styles.metricSummary}>{metricBits.join(' · ')}</span>
+                  )}
+                  {showDraftLink && (
+                    <span>
+                      {metricBits.length > 0 ? '· ' : ''}
+                      {draftIdForLink ? (
+                        <Link href={`/experiments/new/?draft=${encodeURIComponent(draftIdForLink)}`} className={styles.draftRefLink}>
+                          {titleRepeatsSource ? 'Open draft' : `From ${runDisplay!.sourceName}`}
+                        </Link>
+                      ) : (
+                        `From ${runDisplay!.sourceName}`
+                      )}
+                    </span>
+                  )}
+                </span>
+              );
+            })()
           ) : hasCustomDraftTitle ? (
             <span className={styles.subline}>{defaultTitle}</span>
           ) : null}
@@ -221,6 +260,11 @@ function RecordRow({
       </div>
 
       <span className={styles.meta}>
+        {kind === 'RUNS' && entry.verdict && entry.verdict !== 'UNEVALUATED' && (
+          <StatusBadge tone={verdictTone(entry.verdict)}>
+            SLO {humanize(entry.verdict)}
+          </StatusBadge>
+        )}
         <StatusBadge tone={statusTones[entry.status]}>{humanStatus(entry.status, kind)}</StatusBadge>
         <time dateTime={entry.listedAt} title={formatUtcDateTime(entry.listedAt)}>
           {formatRelativeTime(entry.listedAt)}
@@ -309,7 +353,7 @@ export function ExperimentRecords({ kind, title, searchable = false }: {
       )}
       {!scopedItems.length && !records.loading && !records.error && (
         <div className={styles.emptyBox}>
-          <strong>{kind === 'RUNS' ? 'No run results yet' : 'No saved inputs yet'}</strong>
+          <strong>{kind === 'RUNS' ? 'No runs yet' : 'No snapshots yet'}</strong>
           <Link className={controls.button} href="/experiments/new/">New experiment</Link>
         </div>
       )}
@@ -421,7 +465,7 @@ export function ExperimentHub() {
             className={styles.segment}
             onClick={() => selectTab('RESULTS')}
           >
-            <span>Run results</span>
+            <span>Runs</span>
             <span className={styles.segmentCount}>
               {runs.loading && scopedRuns.length === 0 ? '…' : `${scopedRuns.length}${!selectedProject && runs.hasMore ? '+' : ''}`}
             </span>
@@ -468,7 +512,7 @@ export function ExperimentHub() {
               <select value={draftTypeFilter} onChange={event => setDraftTypeFilter(event.target.value as 'ALL' | 'DRAFTS' | 'SNAPSHOTS')}>
                 <option value="ALL">All</option>
                 <option value="DRAFTS">Drafts</option>
-                <option value="SNAPSHOTS">Ready to run</option>
+                <option value="SNAPSHOTS">Snapshots</option>
               </select>
             </label>
           )}

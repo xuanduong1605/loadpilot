@@ -52,19 +52,20 @@ async (page) => {
     assert(await page.getByRole('menu').count() === 0, 'Settings navigation left menu open');
 
     const originalPadding = await page.locator('main').evaluate(node => getComputedStyle(node).paddingTop);
-    await page.getByRole('checkbox', { name: /Compact layout/ }).check();
+    const densityGroup = page.getByRole('group', { name: /Compact layout/ });
+    await densityGroup.getByRole('button', { name: 'Compact', exact: true }).click();
     const compactPadding = await page.locator('main').evaluate(node => getComputedStyle(node).paddingTop);
     assert(parseFloat(compactPadding) < parseFloat(originalPadding), 'Compact preference did not change the layout');
     await page.reload(); await avatar().waitFor();
     assert(await page.evaluate(() => document.documentElement.dataset.compactLayout) === 'true', 'Preference did not survive reload');
 
     await page.evaluate(() => { window.__loadpilotTestSet = Storage.prototype.setItem; Storage.prototype.setItem = function() { throw new DOMException('Storage disabled for test', 'QuotaExceededError'); }; });
-    await page.getByRole('checkbox', { name: /Compact layout/ }).uncheck();
+    await page.getByRole('group', { name: /Compact layout/ }).getByRole('button', { name: 'Standard', exact: true }).click();
     await page.getByText('Browser storage is unavailable. Changes apply for this visit only.', { exact: true }).waitFor();
     assert(await page.evaluate(() => document.documentElement.dataset.compactLayout) === 'false', 'Storage failure blocked current-visit preferences');
     await page.evaluate(() => { Storage.prototype.setItem = window.__loadpilotTestSet; delete window.__loadpilotTestSet; });
-    await page.getByRole('checkbox', { name: /Compact layout/ }).check();
-    await page.getByRole('checkbox', { name: /Compact layout/ }).uncheck();
+    await page.getByRole('group', { name: /Compact layout/ }).getByRole('button', { name: 'Compact', exact: true }).click();
+    await page.getByRole('group', { name: /Compact layout/ }).getByRole('button', { name: 'Standard', exact: true }).click();
 
     for (const path of ['/', '/projects/', '/targets/', '/targets/detail/?new=1', '/scenarios/', '/experiments/', '/comparisons/', '/settings/']) {
       await page.goto(base + path); await avatar().waitFor(); await cleanShell();

@@ -28,11 +28,17 @@ export function Notice({ id, title, children, tone = 'info' }: {
   id?: string;
   title: string;
   children: React.ReactNode;
-  tone?: 'info' | 'error';
+  tone?: 'info' | 'warning' | 'error';
 }) {
+  const toneClass = tone === 'error'
+    ? styles.noticeError
+    : tone === 'warning'
+      ? styles.noticeWarning
+      : '';
   return (
-    <div id={id} className={`${styles.notice} ${tone === 'error' ? styles.noticeError : ''}`} role={tone === 'error' ? 'alert' : 'status'}>
-      <strong>{title}</strong><p>{children}</p>
+    <div id={id} className={`${styles.notice} ${toneClass}`} role={tone === 'error' ? 'alert' : 'status'}>
+      <strong className={styles.noticeTitle}>{title}</strong>
+      <div className={styles.noticeBody}>{children}</div>
     </div>
   );
 }

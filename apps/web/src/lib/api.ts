@@ -1,3 +1,5 @@
+import { cleanUserMessage } from './user-errors';
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -22,10 +24,13 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
       ? Math.max(1, Math.min(60, Number.parseInt(retryHeader.trim(), 10)))
       : undefined;
     if (response.status === 401 && !path.endsWith('/login')) window.dispatchEvent(new Event('loadpilot:unauthenticated'));
+    const fallbackMessage = response.status === 413
+      ? 'The request is too large. Reduce the submitted data.'
+      : 'The platform is unavailable. Try again later.';
     throw new ApiError(
       response.status,
       error.code ?? 'REQUEST_FAILED',
-      error.message ?? (response.status === 413 ? 'The request is too large. Reduce the submitted data.' : 'The platform is unavailable. Try again later.'),
+      cleanUserMessage(typeof error.message === 'string' ? error.message : '', fallbackMessage),
       parsedRetry,
     );
   }

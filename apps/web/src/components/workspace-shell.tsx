@@ -1,16 +1,24 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AssistantDockProvider, useAssistantDock } from './assistant-dock';
-import { AssistantDockPanel } from './assistant-dock-panel';
 import { BrandLink } from './brand-link';
-import { CommandPalette } from './command-palette';
 import { Icon, type IconName } from './icon';
 import { SystemScopeProvider, useSystemScope } from './system-scope';
 import { ThemeToggle } from './theme-toggle';
 import styles from './workspace.module.css';
+
+const AssistantDockPanel = dynamic(
+  () => import('./assistant-dock-panel').then(mod => mod.AssistantDockPanel),
+  { ssr: false },
+);
+const CommandPalette = dynamic(
+  () => import('./command-palette').then(mod => mod.CommandPalette),
+  { ssr: false },
+);
 
 type Destination = { href: string; label: string; icon: IconName };
 type NavGroup = { heading: string; items: Destination[] };
@@ -125,8 +133,11 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
     };
   }, [pickerOpen]);
 
+  const wideRef = useRef(wide);
+  wideRef.current = wide;
+
   const collapseSidebar = useCallback(() => {
-    setPreference(false);
+    if (!wideRef.current) setPreference(false);
   }, []);
 
   function handleNavigate() {
@@ -203,8 +214,8 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
             </button>
 
             {pickerOpen && (
-              <div className={styles.systemMenu} role="listbox" aria-label="Projects">
-                <div className={styles.systemMenuList}>
+              <div className={styles.systemMenu} aria-label="Projects">
+                <div className={styles.systemMenuList} role="listbox" aria-label="Projects">
                   {projects.map(project => {
                     const selected = selectedProjectNamespace === project.namespace;
                     const count = project.services.length;
@@ -285,6 +296,7 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
         >
           <Icon name="search" width={15} height={15} />
           <span className={styles.searchLabel}>Search resources, runs, pages…</span>
+          <kbd className={styles.shortcutHint} aria-hidden="true">Ctrl+K</kbd>
         </button>
 
         <div className={styles.accountArea}>
@@ -301,6 +313,7 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
             >
               <Icon name="panelRight" width={15} height={15} />
               <span className={styles.assistantToggleLabel}>Assistant</span>
+              <kbd className={styles.shortcutHint} aria-hidden="true">Ctrl+I</kbd>
             </button>
           )}
           <ThemeToggle className={styles.themeToggle} />
@@ -338,13 +351,13 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
           </div>
         </aside>
         <main id="main-content" className={styles.content} tabIndex={-1}>{children}</main>
-        <AssistantDockPanel />
+        {dock.visible && <AssistantDockPanel />}
       </div>
 
       <Suspense fallback={null}>
         <NavigationCollapseObserver onNavigated={collapseSidebar} />
       </Suspense>
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      {paletteOpen && <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />}
     </div>
   );
 }

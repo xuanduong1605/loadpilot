@@ -18,16 +18,32 @@ public class ExperimentLibrary {
                    s.inputs_json::jsonb #>> '{scenario,script,name}' AS script_name,
                    (s.inputs_json::jsonb #>> '{scenario,script,version}')::integer AS script_version,
                    r.revision, r.status, r.created_at AS listed_at,
-                   COALESCE(r.display_name, s.display_name) AS display_name
+                   COALESCE(r.display_name, s.display_name) AS display_name,
+                   COALESCE(v.outcome, r.verdict) AS verdict,
+                   CASE WHEN v.verdict_json IS NOT NULL THEN NULLIF(v.verdict_json::jsonb ->> 'selectedLatencyMs', '')::double precision END AS latency_ms,
+                   CASE WHEN v.verdict_json IS NOT NULL THEN v.verdict_json::jsonb ->> 'selectedLatencyPercentile' END AS latency_percentile,
+                   CASE WHEN v.verdict_json IS NOT NULL THEN NULLIF(v.verdict_json::jsonb ->> 'totalThroughputRps', '')::double precision END AS throughput_rps,
+                   (COALESCE(m.finished, FALSE)
+                    AND EXISTS (SELECT 1 FROM experiment_resource_recovery c WHERE c.run_id = r.id AND c.absence_verified_at IS NOT NULL)
+                    AND NOT %s) AS cleanup_verified
             FROM experiment_run r
             JOIN experiment_input_snapshot s ON s.id = r.snapshot_id
+            LEFT JOIN experiment_measurement_verdict v ON v.run_id = r.id
+            LEFT JOIN experiment_run_monitor m ON m.run_id = r.id
             WHERE r.created_by = ?
-            """;
+            """.formatted(WorkerRecoveryStore.UNVERIFIED_RESOURCES);
     private static final String RUN_ORDER = "ORDER BY r.created_at DESC, r.id DESC LIMIT ? OFFSET ?";
     public enum Kind { DRAFTS, SNAPSHOTS, RUNS }
 
     public record Entry(UUID id, String targetName, String scriptName, Integer scriptVersion,
-                        long revision, String status, OffsetDateTime listedAt, String displayName) {
+                        long revision, String status, OffsetDateTime listedAt, String displayName,
+                        String verdict, Double latencyMs, String latencyPercentile,
+                        Double throughputRps, Boolean cleanupVerified) {
+        public Entry(UUID id, String targetName, String scriptName, Integer scriptVersion,
+                     long revision, String status, OffsetDateTime listedAt, String displayName) {
+            this(id, targetName, scriptName, scriptVersion, revision, status, listedAt, displayName,
+                    null, null, null, null, null);
+        }
         public Entry(UUID id, String targetName, String scriptName, Integer scriptVersion,
                      long revision, String status, OffsetDateTime listedAt) {
             this(id, targetName, scriptName, scriptVersion, revision, status, listedAt, null);
@@ -56,7 +72,10 @@ public class ExperimentLibrary {
             String query = switch (kind) {
                 case DRAFTS -> """
                     SELECT d.id, t.name AS target_name, sc.name AS script_name, d.scenario_version AS script_version,
-                           d.revision, 'DRAFT' AS status, d.updated_at AS listed_at, d.display_name
+                           d.revision, 'DRAFT' AS status, d.updated_at AS listed_at, d.display_name,
+                           NULL::text AS verdict, NULL::double precision AS latency_ms,
+                           NULL::text AS latency_percentile, NULL::double precision AS throughput_rps,
+                           NULL::boolean AS cleanup_verified
                     FROM experiment_draft d
                     JOIN registered_target t ON t.id = d.target_id
                     LEFT JOIN scenario sc ON sc.id = d.scenario_id
@@ -68,7 +87,10 @@ public class ExperimentLibrary {
                     SELECT s.id, s.inputs_json::jsonb #>> '{target,name}' AS target_name,
                            s.inputs_json::jsonb #>> '{scenario,script,name}' AS script_name,
                            (s.inputs_json::jsonb #>> '{scenario,script,version}')::integer AS script_version,
-                           s.draft_revision AS revision, 'FINALIZED' AS status, s.created_at AS listed_at, s.display_name
+                           s.draft_revision AS revision, 'FINALIZED' AS status, s.created_at AS listed_at, s.display_name,
+                           NULL::text AS verdict, NULL::double precision AS latency_ms,
+                           NULL::text AS latency_percentile, NULL::double precision AS throughput_rps,
+                           NULL::boolean AS cleanup_verified
                     FROM experiment_input_snapshot s
                     WHERE s.created_by = ? AND s.derived_from_snapshot_id IS NULL
                     ORDER BY s.created_at DESC, s.id DESC
@@ -87,7 +109,10 @@ public class ExperimentLibrary {
         String query = switch (kind) {
             case DRAFTS -> """
                 SELECT d.id, t.name AS target_name, sc.name AS script_name, d.scenario_version AS script_version,
-                       d.revision, 'DRAFT' AS status, d.updated_at AS listed_at, d.display_name
+                       d.revision, 'DRAFT' AS status, d.updated_at AS listed_at, d.display_name,
+                       NULL::text AS verdict, NULL::double precision AS latency_ms,
+                       NULL::text AS latency_percentile, NULL::double precision AS throughput_rps,
+                       NULL::boolean AS cleanup_verified
                 FROM experiment_draft d
                 JOIN registered_target t ON t.id = d.target_id
                 LEFT JOIN scenario sc ON sc.id = d.scenario_id
@@ -99,7 +124,10 @@ public class ExperimentLibrary {
                 SELECT s.id, s.inputs_json::jsonb #>> '{target,name}' AS target_name,
                        s.inputs_json::jsonb #>> '{scenario,script,name}' AS script_name,
                        (s.inputs_json::jsonb #>> '{scenario,script,version}')::integer AS script_version,
-                       s.draft_revision AS revision, 'FINALIZED' AS status, s.created_at AS listed_at, s.display_name
+                       s.draft_revision AS revision, 'FINALIZED' AS status, s.created_at AS listed_at, s.display_name,
+                       NULL::text AS verdict, NULL::double precision AS latency_ms,
+                       NULL::text AS latency_percentile, NULL::double precision AS throughput_rps,
+                       NULL::boolean AS cleanup_verified
                 FROM experiment_input_snapshot s
                 WHERE s.created_by = ? AND s.derived_from_snapshot_id IS NULL AND s.inputs_json::jsonb #>> '{target,namespace}' = ?
                 ORDER BY s.created_at DESC, s.id DESC
@@ -177,7 +205,9 @@ public class ExperimentLibrary {
         var entries = db.query(query, (row, index) -> new Entry(row.getObject("id", UUID.class),
                 row.getString("target_name"), row.getString("script_name"), row.getObject("script_version", Integer.class),
                 row.getLong("revision"), row.getString("status"), row.getObject("listed_at", OffsetDateTime.class),
-                row.getString("display_name")),
+                row.getString("display_name"), row.getString("verdict"), row.getObject("latency_ms", Double.class),
+                row.getString("latency_percentile"), row.getObject("throughput_rps", Double.class),
+                row.getObject("cleanup_verified", Boolean.class)),
                 parameters);
         return new Page(entries.subList(0, Math.min(limit, entries.size())), entries.size() > limit, total);
     }

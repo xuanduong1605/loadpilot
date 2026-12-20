@@ -44,31 +44,32 @@ export type SuggestedRunChange = 'CAPTURE_POST_WARMUP_WINDOW' | 'CHECK_MEASUREME
 export type ProviderIssue = 'BUSY' | 'TIMEOUT' | 'TOKEN_LIMIT' | 'REQUEST_REJECTED' | 'INVALID_RESPONSE' | 'UNAVAILABLE';
 export type ResponseSource = 'BUILT_IN_ONLY' | 'GEMINI' | 'FALLBACK_AFTER_PROVIDER_ISSUE';
 
-export function providerIssueMessage(issue?: ProviderIssue) {
+export function providerIssueMessage(issue?: ProviderIssue, includeFallbackHint = true) {
+  const fallback = includeFallbackHint ? ' Built-in guidance remains available.' : '';
   switch (issue) {
-    case 'BUSY': return 'The AI assistant is handling too many requests. Wait a moment and try again.';
-    case 'TIMEOUT': return 'The AI assistant took too long to reply. Built-in guidance remains available; try again.';
-    case 'TOKEN_LIMIT': return 'The AI assistant reached its response token limit before finishing. Retry or ask a narrower question.';
-    case 'REQUEST_REJECTED': return 'The AI assistant rejected the request. You can continue with built-in guidance.';
-    case 'INVALID_RESPONSE': return 'The AI assistant returned an unusable response. Built-in guidance remains available; try again.';
-    default: return 'The AI assistant is temporarily unavailable. Built-in guidance remains available; try again later.';
+    case 'BUSY': return 'The AI assistant is handling too many requests. Wait a moment and retry.';
+    case 'TIMEOUT': return `The AI assistant took too long to reply.${fallback}`;
+    case 'TOKEN_LIMIT': return 'The AI assistant reached its response limit before finishing. Retry or ask a narrower question.';
+    case 'REQUEST_REJECTED': return `The AI assistant could not process this request.${fallback}`;
+    case 'INVALID_RESPONSE': return `The AI assistant returned an unusable response.${fallback}`;
+    default: return `The AI assistant is temporarily unavailable.${fallback}`;
   }
 }
 
 export function providerIssueBadge(issue?: ProviderIssue): { tone: 'warning' | 'danger'; label: string } {
   switch (issue) {
-    case 'TIMEOUT': return { tone: 'warning', label: 'Gemini timed out' };
-    case 'TOKEN_LIMIT': return { tone: 'warning', label: 'Response token limit' };
-    case 'BUSY': return { tone: 'warning', label: 'Gemini busy' };
-    case 'REQUEST_REJECTED': return { tone: 'warning', label: 'AI request rejected' };
-    case 'INVALID_RESPONSE': return { tone: 'warning', label: 'Invalid AI response' };
-    default: return { tone: 'warning', label: 'Gemini unavailable' };
+    case 'TIMEOUT': return { tone: 'warning', label: 'AI timed out' };
+    case 'TOKEN_LIMIT': return { tone: 'warning', label: 'Response limit reached' };
+    case 'BUSY': return { tone: 'warning', label: 'AI busy' };
+    case 'REQUEST_REJECTED': return { tone: 'warning', label: 'Request rejected' };
+    case 'INVALID_RESPONSE': return { tone: 'warning', label: 'Response unusable' };
+    default: return { tone: 'warning', label: 'AI unavailable' };
   }
 }
 
 export function replyOutcomeBadge(reply: Turn['reply']): { tone: 'neutral' | 'success' | 'warning' | 'danger'; label: string } {
   if (reply.analysis) {
-    if (reply.analysis.status === 'READY') return { tone: 'success', label: 'Gemini findings' };
+    if (reply.analysis.status === 'READY') return { tone: 'success', label: 'AI findings' };
     if (reply.analysis.status === 'PROVIDER_UNAVAILABLE') {
       return providerIssueBadge(reply.analysis.providerIssue ?? reply.providerIssue);
     }
@@ -78,7 +79,7 @@ export function replyOutcomeBadge(reply: Turn['reply']): { tone: 'neutral' | 'su
     return providerIssueBadge(reply.providerIssue);
   }
   if (reply.responseSource === 'GEMINI' || Boolean(reply.suggestion)) {
-    return { tone: 'success', label: 'Gemini' };
+    return { tone: 'success', label: 'AI Assistant' };
   }
   return { tone: 'neutral', label: 'Built-in guidance' };
 }

@@ -90,6 +90,8 @@ export function SloVerdictCard({
   warmupSeconds,
   measurementSeconds,
   cleanupVerified,
+  initialView,
+  initialError,
   onVerdict,
 }: {
   runId: string;
@@ -99,10 +101,12 @@ export function SloVerdictCard({
   warmupSeconds?: number | null;
   measurementSeconds?: number | null;
   cleanupVerified?: boolean;
+  initialView?: VerdictView;
+  initialError?: string;
   onVerdict?: (verdict: VerdictView | undefined) => void;
 }) {
-  const [view, setView] = useState<VerdictView>();
-  const [loadError, setLoadError] = useState('');
+  const [view, setView] = useState<VerdictView | undefined>(initialView);
+  const [loadError, setLoadError] = useState(initialError ?? '');
   const [loadRetry, setLoadRetry] = useState(0);
   const [busy, setBusy] = useState(false);
   const [evalError, setEvalError] = useState('');
@@ -152,6 +156,11 @@ export function SloVerdictCard({
   }
 
   useEffect(() => {
+    if (loadRetry === 0 && (initialView !== undefined || initialError)) {
+      setView(initialView);
+      setLoadError(initialError ?? '');
+      return;
+    }
     let active = true;
     const controller = new AbortController();
     setLoadError('');
@@ -171,7 +180,7 @@ export function SloVerdictCard({
         }
       });
     return () => { active = false; controller.abort(); };
-  }, [runId, refreshKey, loadRetry, onVerdict]);
+  }, [runId, refreshKey, loadRetry, initialView, initialError, onVerdict]);
 
   async function runEvaluate() {
     if (busy) return;
@@ -198,7 +207,7 @@ export function SloVerdictCard({
         <div className={runStyles.cardHead}>
           <div className={runStyles.cardTitleRow}>
             <Icon name="shield" width={15} height={15} />
-            <h2 id="slo-verdict-title">Deterministic SLO verdict</h2>
+            <h2 id="slo-verdict-title">SLO verdict</h2>
           </div>
           <Button variant="secondary" onClick={() => setLoadRetry(n => n + 1)}>
             <Icon name="refresh" width={14} height={14} />Retry verdict
@@ -213,7 +222,22 @@ export function SloVerdictCard({
     );
   }
 
-  if (!view) return null;
+  if (!view) {
+    return (
+      <section className={`${runStyles.card} ${runStyles.verdictPlaceholder}`} aria-labelledby="slo-verdict-title" aria-busy="true">
+        <div className={runStyles.cardHead}>
+          <div className={runStyles.cardTitleRow}>
+            <Icon name="shield" width={15} height={15} />
+            <h2 id="slo-verdict-title">SLO verdict</h2>
+          </div>
+          <StatusBadge tone="neutral">Loading</StatusBadge>
+        </div>
+        <div className={runStyles.cardBody}>
+          <p role="status" className={runStyles.cardNote}>Loading SLO verdict details…</p>
+        </div>
+      </section>
+    );
+  }
 
   const evalData = view.evaluation;
   const ev = view.evidence;
@@ -223,7 +247,8 @@ export function SloVerdictCard({
       <div className={runStyles.cardHead}>
         <div className={runStyles.cardTitleRow}>
           <Icon name="shield" width={15} height={15} />
-          <h2 id="slo-verdict-title">Deterministic SLO verdict</h2>
+          <h2 id="slo-verdict-title">SLO verdict</h2>
+          <StatusBadge tone={outcomeTone(view.outcome)}>{humanize(view.outcome)}</StatusBadge>
         </div>
         <div className={runStyles.aiBarActions}>
           {view.grafanaUrl && (
@@ -231,16 +256,20 @@ export function SloVerdictCard({
               Open Grafana
             </a>
           )}
-          <Button variant="secondary" busy={exporting === 'html'} disabled={Boolean(exporting)} onClick={() => void exportReport('html')}>
-            {view.outcome === 'EVALUATING' ? 'Interim HTML' : 'HTML'}
-          </Button>
-          <Button variant="secondary" busy={exporting === 'json'} disabled={Boolean(exporting)} onClick={() => void exportReport('json')}>
-            {view.outcome === 'EVALUATING' ? 'Interim JSON' : 'JSON'}
-          </Button>
-          <Button variant="secondary" busy={exporting === 'csv'} disabled={Boolean(exporting)} onClick={() => void exportReport('csv')}>
-            {view.outcome === 'EVALUATING' ? 'Interim CSV' : 'CSV'}
-          </Button>
-          <StatusBadge tone={outcomeTone(view.outcome)}>{humanize(view.outcome)}</StatusBadge>
+          <div className={runStyles.exportGroup} role="group" aria-label="Export report">
+            <span className={runStyles.exportLabel}>
+              <Icon name="download" width={13} height={13} />Export:
+            </span>
+            <Button variant="secondary" busy={exporting === 'html'} disabled={Boolean(exporting)} onClick={() => void exportReport('html')}>
+              {view.outcome === 'EVALUATING' ? 'Interim HTML' : 'HTML'}
+            </Button>
+            <Button variant="secondary" busy={exporting === 'json'} disabled={Boolean(exporting)} onClick={() => void exportReport('json')}>
+              {view.outcome === 'EVALUATING' ? 'Interim JSON' : 'JSON'}
+            </Button>
+            <Button variant="secondary" busy={exporting === 'csv'} disabled={Boolean(exporting)} onClick={() => void exportReport('csv')}>
+              {view.outcome === 'EVALUATING' ? 'Interim CSV' : 'CSV'}
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -251,7 +280,7 @@ export function SloVerdictCard({
         {reportError && <Button variant="secondary" onClick={() => setReportRevision(value => value + 1)}>Retry report history</Button>}
         {reports.some(item => item.runId === runId) && (
           <details open={reports.some(item => item.captureState === 'INTERIM')}>
-            <summary>Saved reports ({reports.length} · final reports listed first)</summary>
+            <summary>Saved reports ({reports.length})</summary>
             <ul>
               {reports.filter(item => item.runId === runId).map(item => (
                 <li key={item.id}>

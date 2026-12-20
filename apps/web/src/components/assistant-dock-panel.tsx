@@ -1,5 +1,6 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { AssistantChat } from '../features/ai-assistant/assistant-chat';
 import {
@@ -9,12 +10,19 @@ import {
   type History,
   type Summary,
 } from '../features/ai-assistant/assistant-data';
-import { SettingsAssistant } from '../features/experiments/settings-assistant';
-import { ScriptDraftAssistant } from '../features/scenarios/script-draft-assistant';
 import { api } from '../lib/api';
 import { MAX_DOCK_WIDTH, MIN_DOCK_WIDTH, useAssistantDock } from './assistant-dock';
 import { Icon } from './icon';
 import styles from './assistant-dock.module.css';
+
+const SettingsAssistant = dynamic(
+  () => import('../features/experiments/settings-assistant').then(mod => mod.SettingsAssistant),
+  { ssr: false },
+);
+const ScriptDraftAssistant = dynamic(
+  () => import('../features/scenarios/script-draft-assistant').then(mod => mod.ScriptDraftAssistant),
+  { ssr: false },
+);
 
 export function AssistantDockPanel() {
   const {
@@ -49,6 +57,12 @@ export function AssistantDockPanel() {
   const threadsOpenRef = useRef(false);
   threadsOpenRef.current = threadsOpen;
   const didMountRef = useRef(false);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => {
+    resizeCleanupRef.current?.();
+    resizeCleanupRef.current = null;
+  }, []);
 
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 999px)');
@@ -198,6 +212,12 @@ export function AssistantDockPanel() {
 
   function beginResize(event: React.PointerEvent<HTMLDivElement>) {
     event.preventDefault();
+    resizeCleanupRef.current?.();
+    const handle = event.currentTarget;
+    const pointerId = event.pointerId;
+    try {
+      handle.setPointerCapture(pointerId);
+    } catch { /* Synthetic pointer events without an active pointer ID */ }
     const startX = event.clientX;
     const startWidth = width;
     setDragging(true);
@@ -206,17 +226,22 @@ export function AssistantDockPanel() {
       const delta = startX - moveEvent.clientX;
       setWidth(Math.max(MIN_DOCK_WIDTH, Math.min(MAX_DOCK_WIDTH, startWidth + delta)));
     };
-    const onUp = () => {
+    const cleanup = () => {
       setDragging(false);
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      window.removeEventListener('blur', onUp);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      window.removeEventListener('blur', cleanup);
+      try {
+        if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+      } catch { /* Ignore release errors after unmount */ }
+      if (resizeCleanupRef.current === cleanup) resizeCleanupRef.current = null;
     };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-    window.addEventListener('blur', onUp);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+    window.addEventListener('blur', cleanup);
   }
 
   function handleResizeKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
@@ -385,15 +410,14 @@ export function AssistantDockPanel() {
         </header>
 
         <div className={styles.paneBody}>
-          {pageBridge && (
-            <div className={styles.pageToolScroll} hidden={activeMode !== 'page'}>
+          {pageBridge && activeMode === 'page' && (
+            <div className={styles.pageToolScroll}>
               {pageBridge.kind === 'script' ? (
                 <ScriptDraftAssistant
                   readSource={pageBridge.readSource}
                   version={pageBridge.version}
                   disabled={pageBridge.disabled}
                   apply={pageBridge.apply}
-                  providerName={capabilities?.providerName}
                 />
               ) : (
                 <SettingsAssistant
@@ -401,7 +425,6 @@ export function AssistantDockPanel() {
                   apply={pageBridge.apply}
                   labels={pageBridge.labels}
                   disabled={pageBridge.disabled}
-                  providerName={capabilities?.providerName}
                 />
               )}
             </div>

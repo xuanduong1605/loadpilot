@@ -884,3 +884,74 @@
     grid-row: 2;
   }
 }
+
+/* Sanitized Markdown Blocks */
+.mdCodeBlock {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  margin: 8px 0;
+  overflow: hidden;
+}
+
+.mdCodeHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line-subtle);
+  font-size: var(--text-metadata);
+  color: var(--muted);
+}
+
+.mdCopyBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-metadata);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.mdCopyBtn:hover {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+}
+
+.mdCodePre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: var(--text-code);
+  line-height: 1.5;
+}
+
+.mdList {
+  margin: 6px 0;
+  padding-inline-start: 20px;
+}
+
+.mdParagraph {
+  margin: 6px 0;
+  white-space: pre-wrap;
+}
+
+.mdParagraphFirst {
+  margin-top: 0;
+}
+
+@media (pointer: coarse), (max-width: 760px) {
+  .mdCopyBtn {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 8px 12px;
+  }
+}

@@ -103,10 +103,11 @@ export function AssistantChat({
     scrollToLatest.current = false;
   }, [busy, loading, turns.length]);
 
-  async function send() {
-    if (sending.current || blocked || sendError?.conflict || !text.trim()) return;
-    const messageText = text.trim();
-    const reportId = report?.requestId ?? null;
+  async function send(overrideText?: string, overrideReportId?: string | null) {
+    const rawText = overrideText ?? text;
+    if (sending.current || blocked || sendError?.conflict || !rawText.trim()) return;
+    const messageText = rawText.trim();
+    const reportId = overrideReportId !== undefined ? overrideReportId : (report?.requestId ?? null);
     const request = pending?.message.text === messageText && pending.message.recordId === reportId ? pending : {
       id: id ?? pending?.id ?? requestId(),
       message: { requestId: requestId(), expectedTurns: turns.length, text: messageText, task: reportId ? 'REPORT' : 'ASK', recordId: reportId },
@@ -122,12 +123,13 @@ export function AssistantChat({
       if (!active.current) { onSaved(next, false); return; }
       scrollToLatest.current = true;
       setConversation(next);
-      setText('');
+      if (overrideText === undefined) setText('');
       setPending(undefined);
       onSaved(next, id === null);
       if (id && saved.summary.turnCount !== next.turns.length) setReload(value => value + 1);
     } catch (reason) {
       if (active.current) {
+        if (overrideText !== undefined) setText(overrideText);
         setSendError({
           message: reason instanceof Error ? reason.message : 'Could not send the message.',
           conflict: Boolean(id && reason instanceof ApiError && reason.status === 409),
@@ -217,7 +219,7 @@ export function AssistantChat({
         </div>
       </div>
       <p id={hintId} className={styles.hint}>
-        {capabilities?.providerName ? `Provider: ${capabilities.providerName} · ` : ''}Advisory only · Saved in Loadpilot history · Keep secrets out of chat.
+        AI Assistant · Advisory only · Saved in history · Keep secrets out of chat.
       </p>
       <BrowserTransportNotice className={styles.transport} />
     </form>
@@ -252,7 +254,7 @@ export function AssistantChat({
             <div className={styles.welcomeHead}>
               {compact ? <h2>Assistant</h2> : <h1>Assistant</h1>}
               {(capabilities?.enabled === false || capabilities?.providerAvailable === false) && (
-                <p className={styles.offlineNotice}>Provider offline — check AI settings or retry later.</p>
+                <p className={styles.offlineNotice}>AI Assistant is currently offline. Built-in guidance is still available.</p>
               )}
             </div>
 
@@ -298,9 +300,9 @@ export function AssistantChat({
                     disabled={busy || full}
                     onAsk={() => { setReportSelection(turn.requestId); textarea.current?.focus({ preventScroll: true }); }}
                     onRetry={() => {
-                      setText(turn.text);
-                      setReportSelection(turn.task === 'REPORT' ? turn.recordId : null);
-                      textarea.current?.focus({ preventScroll: true });
+                      const retryReportId = turn.task === 'REPORT' ? turn.recordId : null;
+                      setReportSelection(retryReportId);
+                      void send(turn.text, retryReportId);
                     }}
                   />
                 ))}
@@ -350,7 +352,7 @@ function Exchange({ turn, onAsk, onRetry, disabled }: { turn: Turn; onAsk: () =>
           <>
             <SanitizedMarkdown text={turn.reply.text} className={styles.copy} />
             <details className={styles.guidance}>
-              <summary>Gemini suggestions</summary>
+              <summary>AI Assistant suggestions</summary>
               <SanitizedMarkdown text={turn.reply.suggestion} className={styles.copy} />
             </details>
           </>
@@ -370,7 +372,12 @@ function Exchange({ turn, onAsk, onRetry, disabled }: { turn: Turn; onAsk: () =>
         )}
         {turn.reply.providerUnavailable && !turn.reply.analysis && (
           <div className={styles.replyActions}>
-            <p className={styles.waiting}>{providerIssueMessage(turn.reply.providerIssue)}</p>
+            <p className={styles.waiting}>
+              {providerIssueMessage(
+                turn.reply.providerIssue,
+                !/built-in guidance/i.test(turn.reply.text ?? ''),
+              )}
+            </p>
             <button type="button" disabled={disabled} onClick={onRetry}>Retry</button>
           </div>
         )}

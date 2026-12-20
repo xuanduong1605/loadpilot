@@ -8,6 +8,7 @@ import { Icon } from '../../components/icon';
 import controls from '../../components/form-controls.module.css';
 import { api, mutate } from '../../lib/api';
 import { formatUtcDateTime, humanize } from '../../lib/format';
+import { cleanUserMessage } from '../../lib/user-errors';
 import runStyles from './run-monitor.module.css';
 
 type AdaptiveTrial = {
@@ -140,8 +141,8 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
   return (
     <div className={runStyles.resultsStack}>
       <PageHeading
-        title={`Adaptive capacity · ${sessionId.slice(0, 8)}`}
-        description={cfg ? `Range ${cfg.minimumRate}–${cfg.maximumRate} iter/s · precision ${cfg.precisionStep} iter/s · max ${cfg.maximumTrials} trials` : undefined}
+        title="Adaptive capacity"
+        description={cfg ? `Range ${cfg.minimumRate}–${cfg.maximumRate} iter/s · step ${cfg.precisionStep} iter/s · max ${cfg.maximumTrials} trials` : undefined}
         breadcrumbs={[
           { label: 'Experiments', href: '/experiments/' },
           { label: 'Adaptive monitor' },
@@ -176,7 +177,7 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
                 <h2 id="adaptive-summary-title">Capacity bounds &amp; budget</h2>
               </div>
               <StatusBadge tone={session.replayVerified ? 'success' : 'warning'}>
-                {session.replayVerified ? 'Deterministic replay verified' : 'Replay check pending'}
+                {session.replayVerified ? 'Verified' : 'Check pending'}
               </StatusBadge>
             </div>
             <div className={runStyles.cardBody}>
@@ -198,13 +199,12 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
                 </Notice>
               )}
               {s.waitingReason && (
-                <Notice title={`Waiting to schedule trial at ${s.nextProposedRate ?? '?'} iter/s (${humanize(s.waitingReason)})`} tone="error">
-                  <p>{s.waitingDetail}</p>
-                  {s.waitingProfileSha256 && <p>Trial profile hash: <code>{s.waitingProfileSha256.slice(0, 16)}</code></p>}
+                <Notice title={`Waiting to run trial at ${s.nextProposedRate ?? '?'} iter/s`} tone="warning">
+                  <p>{cleanUserMessage(s.waitingDetail, 'Worker readiness check is required before the next trial can start.')}</p>
                   {s.activeTrialSnapshotId && (
                     <p>
                       <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/review/?snapshot=${encodeURIComponent(s.activeTrialSnapshotId)}`}>
-                        Open trial snapshot to export probe scope &amp; check readiness
+                        Check trial readiness
                       </Link>
                     </p>
                   )}
@@ -254,7 +254,7 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
                             <td>
                               {runId ? (
                                 <Link href={`/experiments/monitor/?run=${encodeURIComponent(runId)}`}>
-                                  Open run {runId.slice(0, 8)} →
+                                  View run →
                                 </Link>
                               ) : '—'}
                             </td>

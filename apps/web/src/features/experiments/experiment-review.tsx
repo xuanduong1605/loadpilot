@@ -1,18 +1,24 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { ApiError, api, mutate } from '../../lib/api';
 import { formatLoadUnit, formatUtcDateTime, humanize, UUID_PATTERN } from '../../lib/format';
 import { requestId } from '../../lib/request-id';
+import { cleanUserMessage } from '../../lib/user-errors';
 import { Button, Notice } from '../../components/form-controls';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
 import { Icon } from '../../components/icon';
 import controls from '../../components/form-controls.module.css';
-import { ExecutionCredentialForm } from '../targets/execution-credential-form';
 import type { ConnectionPolicy, ConnectionView } from '../targets/connection-types';
 import type { Target } from '../targets/types';
+
+const ExecutionCredentialForm = dynamic(
+  () => import('../targets/execution-credential-form').then(mod => mod.ExecutionCredentialForm),
+  { ssr: false },
+);
 import styles from './settings.module.css';
 import type { LoadProfile } from './load-profile';
 import type { SloPolicy } from './slo-policy';
@@ -24,7 +30,6 @@ import {
   isVerifiedForSnapshotProfile,
   shouldAutoTriggerVerification,
   verificationFailureDiagnosis,
-  verificationStatusPresentation,
   type SnapshotRuntimeVerificationStatus,
 } from './runtime-verification';
 import summary from './experiment-summary.module.css';
@@ -348,6 +353,9 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
 
   const needsReview = checkError instanceof ApiError && [400, 409].includes(checkError.status) && checkError.code !== 'MODE_MISMATCH';
   const startReady = readiness?.gate === 'READY' && (repeatMode || !readiness.existingRunId);
+  const autoVerifierControlsRetry = readiness?.gate === 'RUNTIME_EVIDENCE_MISSING'
+    && (repeatMode || !readiness.existingRunId)
+    && Boolean(verification?.enrolled);
 
   const badgeTone = !readiness && !checkError
     ? 'neutral'
@@ -376,7 +384,7 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
           <h2 id="start-experiment-title">Execution readiness</h2>
           <StatusBadge tone={badgeTone}>{badgeLabel}</StatusBadge>
         </div>
-        {((checkError && !needsReview) || (readiness && !startReady && !readiness.existingRunId)) && (
+        {((checkError && !needsReview) || (readiness && !startReady && !readiness.existingRunId && !autoVerifierControlsRetry)) && (
           <Button variant="secondary" onClick={recheck}>
             <Icon name="refresh" width={14} height={14} />Check again
           </Button>
@@ -387,56 +395,62 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
         {!readiness && !checkError && <p role="status">Checking whether this snapshot can start…</p>}
 
         {needsResources && (
-          <Notice
-            title={resourceCheck?.state === 'FRESH'
-              ? 'Windowed target resource SLO collection ready'
-              : 'Target resource metrics need attention for resource SLO'}
-            tone={resourceCheck && resourceCheck.state !== 'FRESH' ? 'error' : 'info'}
-          >
-            {resourceCheck ? (
-              <>
-                <p>
-                  Live preflight point check: <strong>{humanize(resourceCheck.state)}</strong>
-                  {' · '}Scope:{' '}
-                  <code>
-                    {resourceCheck.namespace ?? snapshot.inputs.target.namespace} / {resourceCheck.deployment ?? snapshot.inputs.target.deployment} ({resourceCheck.container ?? snapshot.inputs.target.container})
-                  </code>
-                  {' · '}Source: {resourceCheck.source || 'Kubernetes Metrics API (PodMetrics)'}
-                  {resourceCheck.sampleAt
-                    ? <> · Oldest sample: {formatUtcDateTime(resourceCheck.sampleAt)}</>
-                    : ' · No sample timestamp'}
-                  {resourceCheck.checkedAt && <> · Checked: {formatUtcDateTime(resourceCheck.checkedAt)}</>}.
-                  {resourceCheck.reason && <> {resourceCheck.reason}</>}
-                </p>
-                <p>
-                  {resourceCheck.state === 'FRESH'
-                    ? 'During the active run, LoadPilot samples owned target Pods via target-cluster PodMetrics and saves the authoritative MAXIMUM_OF_POD_SUM_OVER_MEASUREMENT_WINDOW after warm-up. A single point sample never substitutes for a window maximum; insufficient window samples, staleness, or Deployment UID drift will still yield Insufficient data.'
-                    : 'Windowed CPU/memory SLO evaluation requires fresh target-cluster PodMetrics samples across the post-warm-up measurement window. Without valid window samples, required resource SLO conditions will yield Insufficient data.'}
-                </p>
-                <div className={summary.actions}>
-                  <Button variant="secondary" disabled={starting} onClick={recheck}>Recheck resources</Button>
-                </div>
-              </>
-            ) : 'Checking PodMetrics access and sample freshness…'}
-          </Notice>
+          resourceCheck?.state === 'FRESH' ? (
+            <p className={summary.inlineNote}>
+              Resource metrics ready for{' '}
+              <code>
+                {resourceCheck.namespace ?? snapshot.inputs.target.namespace} / {resourceCheck.deployment ?? snapshot.inputs.target.deployment} ({resourceCheck.container ?? snapshot.inputs.target.container})
+              </code>
+              {resourceCheck.sampleAt && <> · Last sample {formatUtcDateTime(resourceCheck.sampleAt)}</>}.
+            </p>
+          ) : (
+            <Notice
+              title="Resource metrics need attention"
+              tone={resourceCheck ? 'warning' : 'info'}
+            >
+              {resourceCheck ? (
+                <>
+                  <p>
+                    <strong>{humanize(resourceCheck.state)}</strong> for{' '}
+                    <code>
+                      {resourceCheck.namespace ?? snapshot.inputs.target.namespace} / {resourceCheck.deployment ?? snapshot.inputs.target.deployment} ({resourceCheck.container ?? snapshot.inputs.target.container})
+                    </code>
+                    {resourceCheck.sampleAt && <> · Last sample {formatUtcDateTime(resourceCheck.sampleAt)}</>}.
+                  </p>
+                  <p>
+                    {cleanUserMessage(
+                      resourceCheck.reason,
+                      'Fresh pod metrics are needed to evaluate CPU and memory SLOs. Without them, resource SLOs will report Insufficient data.',
+                    )}
+                  </p>
+                  <div className={summary.actions}>
+                    <Button variant="secondary" disabled={starting} onClick={recheck}>Recheck resources</Button>
+                  </div>
+                </>
+              ) : 'Checking target resource metrics…'}
+            </Notice>
+          )
         )}
 
         {checkError && (
-          <Notice title={needsReview ? 'Fresh input review required' : 'Cannot check execution readiness'} tone="error">
+          <Notice title={needsReview ? 'Fresh review required' : 'Cannot check execution readiness'} tone="error">
             {needsReview && (
               <p>
-                Pinned v{snapshot.inputs.scenario.script.version} · target r{snapshot.inputs.target.revision} <code>{snapshot.inputs.target.baseUrl}</code>
-                <br />Current destination: {currentTarget ? <>r{currentTarget.revision} <code>{currentTarget.baseUrl}</code></> : 'Unverified'}
+                Saved URL: <code>{snapshot.inputs.target.baseUrl}</code>
+                <br />Current URL: {currentTarget ? <code>{currentTarget.baseUrl}</code> : 'Unavailable'}
               </p>
             )}
-            {checkError.message}{needsReview && ' Check the saved endpoint against the current service route. If it changed, approve a script for the new destination, save the draft and finalize a new revision.'}
+            <p>
+              {cleanUserMessage(checkError.message, 'Unable to check whether this experiment is ready to start.')}
+              {needsReview && ' Clone this draft to review and finalize with the updated service settings.'}
+            </p>
           </Notice>
         )}
 
         {needsReview && (
           <div className={summary.actions}>
-            <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
-              Clone and review current inputs
+            <Link className={controls.button} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
+              Clone and review updated inputs
             </Link>
           </div>
         )}
@@ -450,198 +464,192 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
               <Icon name="refresh" width={14} height={14} />Run again
             </Button>
             <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
-              Use as starting point
+              Clone as new draft
             </Link>
           </div>
         )}
 
-        {readiness && (repeatMode || !readiness.existingRunId) && !startReady && (
-          <>
-            <Notice title={readiness.gate === 'MONITOR_DISABLED' ? 'Execution monitoring is disabled'
-              : readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Worker connection needs attention'
-              : readiness.gate === 'INVALID_SCRIPT_POLICY' ? 'Approved script violates experiment execution bounds'
-              : readiness.gate === 'INVALID_WORKER_BINDING' ? 'Execution cluster grant or destination binding needs attention'
-              : readiness.runtimeEvidenceFailureKind === 'TRUST_CONFIG_INVALID' ? 'Runtime evidence trust configuration is invalid'
-              : readiness.gate === 'RUNTIME_EVIDENCE_MISSING'
-                ? (readiness.runtimeEvidenceFailureKind === 'VERIFICATION_IN_PROGRESS' ? 'Automatic runtime verification in progress'
-                  : readiness.runtimeEvidenceFailureKind === 'EXPIRED' ? 'Signed runtime evidence expired'
-                  : readiness.runtimeEvidenceFailureKind === 'VALIDITY_TOO_SHORT' ? 'Signed runtime evidence has too little validity remaining'
-                  : readiness.runtimeEvidenceFailureKind === 'ACTIVE_EGRESS_POLICY' ? 'Active probe or unexpected egress policy in worker namespace'
-                  : readiness.runtimeEvidenceFailureKind === 'RUNTIME_STATE_CHANGED' ? 'Cluster runtime state changed since signing'
-                  : readiness.runtimeEvidenceFailureKind === 'RUNTIME_UNAVAILABLE' ? 'Cannot verify current cluster runtime state'
-                  : readiness.runtimeEvidenceFailureKind === 'SIGNATURE_INVALID' ? 'Signed runtime evidence signature invalid'
-                  : readiness.runtimeEvidenceFailureKind === 'POLICY_MISMATCH' ? 'Signed runtime evidence policy mismatch'
-                  : 'Signed runtime evidence missing')
-              : 'Runtime admission is unavailable'}
-              tone={readiness.gate === 'INVALID_SCRIPT_POLICY' || readiness.gate === 'INVALID_WORKER_BINDING' || readiness.runtimeEvidenceFailureKind === 'TRUST_CONFIG_INVALID' ? 'error' : 'info'}>
-              {readiness.message}
-              {readiness.scriptFindings && readiness.scriptFindings.length > 0 && (
-                <ul>
-                  {readiness.scriptFindings.map((finding, index) => (
-                    <li key={`${finding.code}-${finding.line}-${index}`}>
-                      <code>{finding.code}</code> (line {finding.line}, col {finding.column}): {finding.message}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {readiness.runtimeProfileSha256 && (
-                <> Profile hash: <code>{readiness.runtimeProfileSha256.slice(0, 16)}</code>.</>
-              )}
-              {readiness.runtimeEvidenceValidUntil && (
-                <> Receipt valid until: {formatUtcDateTime(readiness.runtimeEvidenceValidUntil)}.</>
-              )}
-              {readiness.runtimeRunBudgetDeadline && (
-                <> Run budget deadline: {formatUtcDateTime(readiness.runtimeRunBudgetDeadline)}.</>
-              )}
-              {readiness.workerTokenExpiresAt && !/\bexpir(?:ed|es)\b/i.test(readiness.message) && (
-                <> Worker token expires: {formatUtcDateTime(readiness.workerTokenExpiresAt)}.</>
-              )}
-            </Notice>
-            {readiness.gate === 'INVALID_SCRIPT_POLICY' && (
-              <div className={summary.actions}>
-                <Link className={controls.button} href={`/scenarios/editor/?id=${encodeURIComponent(snapshot.inputs.scenario.script.scenarioId)}`}>
-                  Edit and approve new script version <Icon name="arrow" width={14} height={14} />
-                </Link>
-                <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
-                  Clone draft to adjust experiment bounds
-                </Link>
-              </div>
-            )}
-            {readiness.gate === 'RUNTIME_EVIDENCE_MISSING' && (
-              <>
-                {verification?.enrolled && (() => {
-                  const req = verification.request ?? null;
-                  const presentation = verificationStatusPresentation(req, false);
-                  const startRef = req?.claimedAt ?? req?.createdAt ?? null;
-                  return (
-                    <Notice
-                      title={`Automatic signed runtime verification · ${presentation.label}`}
-                      tone={presentation.tone === 'danger' ? 'error' : 'info'}
-                    >
+        {readiness && (repeatMode || !readiness.existingRunId) && !startReady && (() => {
+          const isRuntimeGate = readiness.gate === 'RUNTIME_EVIDENCE_MISSING';
+          const hasAutoVerifier = isRuntimeGate && Boolean(verification?.enrolled);
+          const req = verification?.request ?? null;
+          const workerLabel = verification?.workerDisplayName || 'Enrolled worker';
+          const diagnosis = hasAutoVerifier ? verificationFailureDiagnosis(req, Boolean(verification?.workerOnline)) : null;
+          const startRef = req?.claimedAt ?? req?.createdAt ?? null;
+
+          const gateTitle = readiness.gate === 'MONITOR_DISABLED'
+            ? 'Execution monitoring is disabled'
+            : readiness.gate === 'WORKER_CONNECTION_NOT_READY'
+              ? 'Worker connection needs attention'
+              : readiness.gate === 'INVALID_SCRIPT_POLICY'
+                ? 'Script exceeds experiment limits'
+                : readiness.gate === 'INVALID_WORKER_BINDING'
+                  ? 'Worker configuration needs attention'
+                  : readiness.runtimeEvidenceFailureKind === 'TRUST_CONFIG_INVALID'
+                    ? 'Worker verification settings need attention'
+                    : isRuntimeGate
+                      ? (readiness.runtimeEvidenceFailureKind === 'VERIFICATION_IN_PROGRESS' ? 'Verifying worker readiness'
+                        : readiness.runtimeEvidenceFailureKind === 'EXPIRED' ? 'Worker verification expired'
+                        : readiness.runtimeEvidenceFailureKind === 'VALIDITY_TOO_SHORT' ? 'Worker verification expires too soon'
+                        : readiness.runtimeEvidenceFailureKind === 'ACTIVE_EGRESS_POLICY' ? 'Another worker check is in progress'
+                        : readiness.runtimeEvidenceFailureKind === 'RUNTIME_STATE_CHANGED' ? 'Cluster state changed'
+                        : readiness.runtimeEvidenceFailureKind === 'RUNTIME_UNAVAILABLE' ? 'Cannot reach worker cluster'
+                        : readiness.runtimeEvidenceFailureKind === 'SIGNATURE_INVALID' ? 'Worker verification signature invalid'
+                        : readiness.runtimeEvidenceFailureKind === 'POLICY_MISMATCH' ? 'Cluster configuration changed'
+                        : 'Worker verification required')
+                      : 'Execution is not ready';
+
+          const manualExplanation = readiness.runtimeEvidenceFailureKind === 'VERIFICATION_IN_PROGRESS'
+            ? 'A verification check is currently running on the worker cluster. Wait for it to finish, then check again.'
+            : readiness.runtimeEvidenceFailureKind === 'ACTIVE_EGRESS_POLICY'
+              ? 'Wait for the active verification check on the worker cluster to finish, then click Check again.'
+              : readiness.runtimeEvidenceFailureKind === 'RUNTIME_STATE_CHANGED'
+                ? 'Cluster state changed since the last verification. Confirm no other checks are active, then verify again.'
+                : readiness.runtimeEvidenceFailureKind === 'RUNTIME_UNAVAILABLE'
+                  ? 'Could not read current cluster state. Check the worker connection, then click Check again.'
+                  : readiness.runtimeEvidenceFailureKind === 'VALIDITY_TOO_SHORT'
+                    ? `Current verification expires${readiness.runtimeEvidenceValidUntil ? ` at ${formatUtcDateTime(readiness.runtimeEvidenceValidUntil)}` : ' soon'}, before this run’s deadline${readiness.runtimeRunBudgetDeadline ? ` (${formatUtcDateTime(readiness.runtimeRunBudgetDeadline)})` : ''}. Run a fresh verification to extend it.`
+                    : readiness.runtimeEvidenceFailureKind === 'EXPIRED'
+                      ? `The previous worker verification expired${readiness.runtimeEvidenceValidUntil ? ` on ${formatUtcDateTime(readiness.runtimeEvidenceValidUntil)}` : ''}. Run a fresh verification before starting.`
+                      : readiness.runtimeEvidenceFailureKind === 'SIGNATURE_INVALID'
+                        ? 'The verification signature does not match the trusted worker key. Check your worker key configuration and verify again.'
+                        : readiness.runtimeEvidenceFailureKind === 'POLICY_MISMATCH'
+                          ? 'Cluster or target settings changed since the last verification. Run a fresh verification before starting.'
+                          : cleanUserMessage(readiness.message, 'Verify the worker cluster before starting this experiment.');
+
+          const autoNoticeTitle = verificationActive
+            ? 'Verifying worker readiness'
+            : diagnosis
+              ? (req?.status === 'EXPIRED' ? 'Worker verification timed out' : 'Worker verification failed')
+              : gateTitle;
+
+          const autoNoticeTone: 'info' | 'warning' | 'error' = verificationActive
+            ? 'info'
+            : diagnosis
+              ? 'error'
+              : 'warning';
+
+          const nonAutoTone: 'info' | 'warning' | 'error' = readiness.gate === 'INVALID_SCRIPT_POLICY'
+            || readiness.gate === 'INVALID_WORKER_BINDING'
+            || readiness.gate === 'WORKER_CONNECTION_NOT_READY'
+            || readiness.runtimeEvidenceFailureKind === 'TRUST_CONFIG_INVALID'
+            ? 'error'
+            : 'warning';
+
+          return (
+            <>
+              {hasAutoVerifier ? (
+                <>
+                  <Notice title={autoNoticeTitle} tone={autoNoticeTone}>
+                    {verificationActive ? (
                       <p>
-                        Worker <strong>{verification.workerDisplayName ?? verification.workerId}</strong>{' '}
-                        (<code>{verification.workerId}</code> · {verification.workerOnline ? 'polling' : 'awaiting next poll'})
-                        {verification.profileSha256 && (
-                          <> · Profile <code>{verification.profileSha256.slice(0, 16)}</code></>
-                        )}
-                        {req && isVerificationActive(req) && (
-                          <> · Elapsed <strong>{formatElapsedSince(startRef, elapsedNow)}</strong></>
-                        )}
-                        {req?.leaseExpiresAt && req.status === 'VERIFYING' && (
-                          <> · Lease until {formatUtcDateTime(req.leaseExpiresAt)}</>
-                        )}
+                        {req?.status === 'VERIFYING'
+                          ? `${workerLabel} is verifying the worker cluster (${formatElapsedSince(startRef, elapsedNow)}). Readiness refreshes automatically when finished.`
+                          : `Waiting for ${workerLabel} to start checking the cluster (${formatElapsedSince(startRef, elapsedNow)}). Readiness refreshes automatically when finished.`}
                       </p>
-                      {req?.status === 'QUEUED' && (
-                        <p>Waiting for the enrolled worker to claim the verification lease (polls every ~30 s when the worker namespace is idle).</p>
-                      )}
-                      {req?.status === 'VERIFYING' && (
-                        <p>The enrolled worker is running all 10 signed runtime probes locally on K3s. Readiness will refresh automatically once the signed receipt is validated; load tests will not start automatically.</p>
-                      )}
-                      {(() => {
-                        const diagnosis = verificationFailureDiagnosis(req, verification.workerOnline);
-                        if (!diagnosis) return null;
-                        return (
-                          <>
-                            <p>
-                              {diagnosis.phaseLabel && <><strong>Phase:</strong> {diagnosis.phaseLabel} · </>}
-                              {diagnosis.summary}
-                              {diagnosis.code && <> (<code>{diagnosis.code}</code>)</>}
-                            </p>
-                            <p>{diagnosis.guidance}</p>
-                          </>
-                        );
-                      })()}
-                      {verificationError && <p role="alert">{verificationError}</p>}
-                      <div className={summary.actions}>
-                        <Button
-                          variant="secondary"
-                          busy={verificationBusy}
-                          disabled={verificationActive}
-                          onClick={() => void triggerAutoVerification(false, true)}
-                        >
-                          <Icon name="refresh" width={14} height={14} />
-                          {verificationActive
-                            ? (req?.status === 'VERIFYING' ? 'Verifying worker…' : 'Verification queued…')
-                            : req && (req.status === 'FAILED' || req.status === 'INTERRUPTED' || req.status === 'EXPIRED')
-                              ? 'Retry automatic verification'
-                              : 'Verify worker automatically'}
-                        </Button>
-                      </div>
-                    </Notice>
-                  );
-                })()}
-                <p className={summary.inlineNote}>
-                  <strong>Recovery summary:</strong>{' '}
-                  {readiness.runtimeEvidenceFailureKind === 'VERIFICATION_IN_PROGRESS'
-                    ? 'An enrolled worker is currently probing the worker namespace. Wait for the active verification lease to finish, then readiness will update automatically.'
-                    : readiness.runtimeEvidenceFailureKind === 'ACTIVE_EGRESS_POLICY'
-                    ? 'Wait for any concurrent runtime-probe-tool probes in the worker namespace to finish and delete their temporary NetworkPolicy, then click Check again. No re-signing is needed if cluster state has not otherwise changed.'
-                    : readiness.runtimeEvidenceFailureKind === 'RUNTIME_STATE_CHANGED'
-                      ? 'Confirm no probes are active in the worker namespace. If nodes, CNI, or namespace policies changed, export the current scope and publish fresh signed probes.'
-                      : readiness.runtimeEvidenceFailureKind === 'RUNTIME_UNAVAILABLE'
-                        ? 'The platform could not read current Kubernetes runtime state. Verify the worker connection and cluster API reachability, then click Check again.'
-                        : readiness.runtimeEvidenceFailureKind === 'VALIDITY_TOO_SHORT'
-                          ? 'The current signed receipt has not expired yet, but its remaining validity ends before this run’s budget deadline. Export the current scope and publish fresh signed probes with a later validity window.'
-                          : readiness.runtimeEvidenceFailureKind === 'SIGNATURE_INVALID'
-                            ? 'Confirm the platform EXECUTION_RUNTIME_EVIDENCE_KEYS_JSON (or configured public key file) matches the Ed25519 issuer public key, then re-sign and publish a fresh receipt.'
-                            : readiness.runtimeEvidenceFailureKind === 'POLICY_MISMATCH'
-                              ? 'The cluster state, node set, or runtime policy changed since signing. Export a fresh scope and publish updated signed probes.'
-                              : readiness.runtimeEvidenceFailureKind === 'EXPIRED'
-                                ? 'The previous signed receipt has passed its expiry time. Export the current scope and publish a fresh receipt.'
-                                : 'Publish a signed runtime probe receipt for this execution profile before starting.'}
-                </p>
-                <div className={summary.actions}>
-                  <Button variant="secondary" busy={scopeBusy} onClick={() => void downloadScope()}>
-                    <Icon name="download" width={14} height={14} />{scopeBusy ? 'Downloading scope…' : 'Download probe scope JSON'}
-                  </Button>
-                  <Button variant="secondary" disabled={scopeBusy} onClick={() => void downloadScope(true)}>
-                    Download operator template
-                  </Button>
-                  <Button variant="secondary" onClick={() => void copyScopeUrl()}>
-                    {copiedScope ? 'Copied scope URL' : 'Copy scope URL'}
-                  </Button>
-                </div>
-                {scopeFeedback && <p className={summary.inlineNote} role="status">{scopeFeedback}</p>}
-                <details className={summary.disclosure} open={!verification?.enrolled}>
-                  <summary>Manual operator procedure: sign, apply, publish, and clean up probes</summary>
+                    ) : diagnosis ? (
+                      <>
+                        <p className={summary.inlineNote}>
+                          Worker: <strong>{workerLabel}</strong>
+                          {' · '}
+                          {verification?.workerLastSeenAt
+                            ? `Last check-in ${formatUtcDateTime(verification.workerLastSeenAt)}`
+                            : 'No check-in recorded yet'}
+                          {verification?.workerOnline === false ? ' (offline)' : ''}
+                        </p>
+                        <p>
+                          {diagnosis.phaseLabel ? <><strong>{diagnosis.phaseLabel}:</strong> {diagnosis.summary}</> : diagnosis.summary}
+                        </p>
+                        <p>{diagnosis.guidance}</p>
+                      </>
+                    ) : (
+                      <p>{manualExplanation}</p>
+                    )}
+                    {verificationError && <p role="alert">{cleanUserMessage(verificationError)}</p>}
+                  </Notice>
+                  <div className={summary.actions}>
+                    <Button
+                      variant={verificationActive ? 'secondary' : 'primary'}
+                      busy={verificationBusy}
+                      disabled={verificationActive}
+                      onClick={() => void triggerAutoVerification(false, true)}
+                    >
+                      <Icon name="refresh" width={14} height={14} />
+                      {verificationActive
+                        ? (req?.status === 'VERIFYING' ? 'Verifying…' : 'Queued…')
+                        : diagnosis
+                          ? 'Retry verification'
+                          : 'Verify worker'}
+                    </Button>
+                    <Link className={`${controls.button} ${controls.secondary}`} href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
+                      Worker settings <Icon name="arrow" width={14} height={14} />
+                    </Link>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <Notice title={gateTitle} tone={nonAutoTone}>
+                    <p>{isRuntimeGate ? manualExplanation : cleanUserMessage(readiness.message)}</p>
+                    {readiness.scriptFindings && readiness.scriptFindings.length > 0 && (
+                      <ul>
+                        {readiness.scriptFindings.map((finding, index) => (
+                          <li key={`${finding.code}-${finding.line}-${index}`}>
+                            <strong>Line {finding.line}:</strong> {cleanUserMessage(finding.message)}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {readiness.workerTokenExpiresAt && !/\bexpir(?:ed|es)\b/i.test(readiness.message) && (
+                      <p>Worker token expires {formatUtcDateTime(readiness.workerTokenExpiresAt)}.</p>
+                    )}
+                  </Notice>
+                  <div className={summary.actions}>
+                    {readiness.gate === 'INVALID_SCRIPT_POLICY' && (
+                      <>
+                        <Link className={controls.button} href={`/scenarios/editor/?id=${encodeURIComponent(snapshot.inputs.scenario.script.scenarioId)}`}>
+                          Edit and approve script <Icon name="arrow" width={14} height={14} />
+                        </Link>
+                        <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
+                          Clone draft to adjust limits
+                        </Link>
+                      </>
+                    )}
+                    {readiness.gate !== 'INVALID_SCRIPT_POLICY' && (
+                      <Link className={`${controls.button} ${controls.secondary}`} href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
+                        {readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Renew worker credential' : 'Worker settings'}{' '}
+                        <Icon name="arrow" width={14} height={14} />
+                      </Link>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {isRuntimeGate && (
+                <details className={summary.disclosure} open={!hasAutoVerifier}>
+                  <summary>{hasAutoVerifier ? 'Manual verification options' : 'Manual verification steps & scope files'}</summary>
+                  <div className={`${summary.actions} ${summary.disclosureActions}`}>
+                    <Button variant="secondary" busy={scopeBusy} onClick={() => void downloadScope()}>
+                      <Icon name="download" width={14} height={14} />{scopeBusy ? 'Downloading…' : 'Download scope JSON'}
+                    </Button>
+                    <Button variant="secondary" disabled={scopeBusy} onClick={() => void downloadScope(true)}>
+                      Download operator template
+                    </Button>
+                    <Button variant="secondary" onClick={() => void copyScopeUrl()}>
+                      {copiedScope ? 'Copied scope URL' : 'Copy scope URL'}
+                    </Button>
+                  </div>
+                  {scopeFeedback && <p className={summary.inlineNote} role="status">{scopeFeedback}</p>}
                   <ol>
-                    <li>
-                      Download the operator template for{' '}
-                      <code>{probeScopePath}</code> (profile{' '}
-                      <code>{readiness.runtimeProfileSha256 ? readiness.runtimeProfileSha256.slice(0, 16) : 'current'}</code>).
-                    </li>
-                    <li>
-                      The operator template includes a fresh probe ID and the exact <code>review</code> object.
-                      On the signing host, keep both unchanged and fill in verified nodes and canary, archive and report directories,
-                      trusted public keys, issuer ID, CNI identity, validity deadline and current receipt hash.
-                      Keep the private connection file and signing key on that host.
-                    </li>
-                    <li>
-                      Run <code>runtime-probe-tool begin</code> and <code>prepare</code> with the scope, private connection file and key. For each node and phase, review and apply the generated probe
-                      manifests to the worker cluster and wait for each node probe Pod to complete.
-                    </li>
-                    <li>
-                      Run <code>runtime-probe-tool capture</code> over a low-latency route to the cluster API (required for the
-                      signed clock-skew check), verify per-node pass status, and delete/clean up the temporary probe manifests.
-                    </li>
-                    <li>
-                      Run <code>runtime-probe-tool publish</code> with the same scope, connection and key. Verify the signed receipt (
-                      <code>{readiness.runtimeProfileSha256 ? `${readiness.runtimeProfileSha256}.json` : '<profile>.json'}</code>
-                      ) in <code>EXECUTION_RUNTIME_EVIDENCE_DIRECTORY</code> on the LoadPilot host (signed with a key trusted in{' '}
-                      <code>EXECUTION_RUNTIME_EVIDENCE_KEYS_JSON</code> or the configured public key file), then click <strong>Check again</strong>.
-                    </li>
+                    <li>Download the scope or operator template and keep its review object unchanged on your signing host.</li>
+                    <li>Fill in your verified cluster nodes, canary target, directories, and signing key details on the signing host.</li>
+                    <li>Run the probe tool to prepare, apply, capture, and clean up the temporary cluster probes.</li>
+                    <li>Publish the signed receipt to the Loadpilot server, then click <strong>Check again</strong>.</li>
                   </ol>
                 </details>
-              </>
-            )}
-            <div className={summary.actions}>
-              <Link className={`${controls.button} ${controls.secondary}`} href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
-                {readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Renew worker credential' : 'Manage worker credential'}{' '}
-                <Icon name="arrow" width={14} height={14} />
-              </Link>
-            </div>
-          </>
-        )}
+              )}
+            </>
+          );
+        })()}
 
         {(readiness?.gate === 'WORKER_CONNECTION_NOT_READY' || readiness?.workerTokenExpiringSoon) && (
           <WorkerRenewal key={snapshot.id} target={snapshot.inputs.target} onRenewed={() => {
@@ -653,36 +661,31 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
         {startReady && (
           <>
             {readiness?.workerTokenExpiringSoon && readiness.workerTokenExpiresAt && (
-              <Notice title="Worker token expires soon">
-                The saved worker token expires at {formatUtcDateTime(readiness.workerTokenExpiresAt)}.{' '}
+              <Notice title="Worker token expires soon" tone="warning">
+                The worker token expires at {formatUtcDateTime(readiness.workerTokenExpiresAt)}.{' '}
                 <Link href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
-                  Renew in service worker settings
+                  Renew in worker settings
                 </Link>{' '}
                 before starting a longer run.
               </Notice>
             )}
-            {(readiness?.workerTokenExpiresAt || readiness?.runtimeProfileSha256 || readiness?.runtimeEvidenceValidUntil) && (
+            {(readiness?.workerTokenExpiresAt || readiness?.runtimeEvidenceValidUntil) && (
               <p className={summary.inlineNote}>
                 {readiness.workerTokenExpiresAt && (
                   <>
-                    Worker credential verified · expires {formatUtcDateTime(readiness.workerTokenExpiresAt)} ·{' '}
-                    <Link href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
-                      Manage worker credential
-                    </Link>
+                    Worker ready · token expires {formatUtcDateTime(readiness.workerTokenExpiresAt)}
                   </>
                 )}
-                {readiness.runtimeProfileSha256 && (
-                  <>{readiness.workerTokenExpiresAt ? ' · ' : ''}Profile <code>{readiness.runtimeProfileSha256.slice(0, 12)}</code></>
-                )}
                 {readiness.runtimeEvidenceValidUntil && (
-                  <> · Signed receipt valid until {formatUtcDateTime(readiness.runtimeEvidenceValidUntil)}</>
-                )}
-                {readiness.runtimeRunBudgetDeadline && (
-                  <> · Run budget deadline {formatUtcDateTime(readiness.runtimeRunBudgetDeadline)}</>
+                  <>{readiness.workerTokenExpiresAt ? ' · ' : ''}Verified until {formatUtcDateTime(readiness.runtimeEvidenceValidUntil)}</>
                 )}
                 {readiness.runtimeEvidenceVerifiedNodes != null && readiness.runtimeEvidenceVerifiedNodes > 0 && (
-                  <> · Verified across {readiness.runtimeEvidenceVerifiedNodes} node{readiness.runtimeEvidenceVerifiedNodes === 1 ? '' : 's'}</>
+                  <> · {readiness.runtimeEvidenceVerifiedNodes} node{readiness.runtimeEvidenceVerifiedNodes === 1 ? '' : 's'}</>
                 )}
+                {' · '}
+                <Link href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
+                  Worker settings
+                </Link>
               </p>
             )}
             {repeatMode && (
@@ -821,29 +824,62 @@ export function ExperimentReview({
   const [preview, setPreview] = useState<Preview>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [acknowledged, setAcknowledged] = useState(false);
-  useEffect(() => { setPreview(undefined); setAcknowledged(false); setError(''); }, [draft.id, draft.revision, dirty]);
+
+  useEffect(() => {
+    setPreview(undefined);
+    setError('');
+    if (dirty || !draft.scenarioId) return;
+    let active = true;
+    const controller = new AbortController();
+    setBusy(true);
+    onBusyChange(true);
+    void api<Preview>(`/api/experiments/drafts/${draft.id}/review`, { signal: controller.signal })
+      .then(value => {
+        if (!active) return;
+        if (value.inputs.draftRevision !== draft.revision) {
+          throw new Error('This draft changed. Reload the saved draft before creating a snapshot.');
+        }
+        setPreview(value);
+      })
+      .catch(reason => {
+        if (active && !controller.signal.aborted) {
+          setError(reason instanceof Error ? reason.message : 'Cannot verify saved draft for snapshot.');
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setBusy(false);
+          onBusyChange(false);
+        }
+      });
+    return () => { active = false; controller.abort(); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft.id, draft.revision, draft.scenarioId, dirty]);
+
   useEffect(() => { onPreviewChange?.(Boolean(preview)); }, [preview, onPreviewChange]);
 
-  async function review() {
-    setBusy(true); onBusyChange(true); setError(''); setPreview(undefined); setAcknowledged(false);
+  async function refreshReview() {
+    setBusy(true); onBusyChange(true); setError(''); setPreview(undefined);
     try {
       const value = await api<Preview>(`/api/experiments/drafts/${draft.id}/review`);
-      if (value.inputs.draftRevision !== draft.revision) throw new Error('This draft changed. Reload the saved draft before reviewing inputs.');
+      if (value.inputs.draftRevision !== draft.revision) throw new Error('This draft changed. Reload the saved draft before creating a snapshot.');
       setPreview(value);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Cannot review inputs.'); }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Cannot review snapshot inputs.'); }
     finally { setBusy(false); onBusyChange(false); }
   }
 
   async function finalize() {
-    if (!preview || !acknowledged || dirty) return;
+    if (!preview || dirty) return;
     setBusy(true); onBusyChange(true); setError('');
     try {
-      const value = await mutate<Snapshot>(`/api/experiments/drafts/${draft.id}/finalize`, 'POST', { revision: preview.inputs.draftRevision, reviewHash: preview.sha256, acknowledged });
+      const value = await mutate<Snapshot>(`/api/experiments/drafts/${draft.id}/finalize`, 'POST', {
+        revision: preview.inputs.draftRevision,
+        reviewHash: preview.sha256,
+        acknowledged: true,
+      });
       onFinalized(value.id);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Cannot finalize inputs.');
-      setAcknowledged(false);
+      setError(reason instanceof Error ? reason.message : 'Cannot create snapshot.');
       if (reason instanceof ApiError && reason.status === 409) setPreview(undefined);
     } finally { setBusy(false); onBusyChange(false); }
   }
@@ -853,29 +889,38 @@ export function ExperimentReview({
       <div className={summary.sectionHead}>
         <div className={summary.sectionTitleRow}>
           <Icon name="lock" width={16} height={16} />
-          <h2 id="review-inputs-title">Finalize input snapshot</h2>
+          <h2 id="review-inputs-title">Create snapshot</h2>
         </div>
-        <Button variant="secondary" busy={busy && !preview} disabled={busy || dirty || !draft.scenarioId} onClick={() => void review()}>
-          Review saved inputs
-        </Button>
+        {!dirty && draft.scenarioId && (
+          <Button variant="secondary" busy={busy && !preview} disabled={busy} onClick={() => void refreshReview()}>
+            <Icon name="refresh" width={14} height={14} />Refresh preview
+          </Button>
+        )}
       </div>
       <div className={summary.sectionBody}>
         {dirty && (
           <p className={summary.inlineNote} role="status">
-            Save your draft edits above before reviewing or finalizing.
+            Save your draft edits above to lock them into an immutable snapshot.
           </p>
         )}
-        {error && <Notice title="Input review unavailable" tone="error">{error}</Notice>}
+        {!dirty && !draft.scenarioId && (
+          <p className={summary.inlineNote} role="status">
+            Choose an approved k6 script in Step 1 and save the draft before creating a snapshot.
+          </p>
+        )}
+        {busy && !preview && !dirty && draft.scenarioId && (
+          <p className={summary.inlineNote} role="status">Preparing immutable snapshot preview…</p>
+        )}
+        {error && <Notice title="Snapshot preview unavailable" tone="error">{error}</Notice>}
         {preview && (
           <>
             <InputDetails {...preview} />
-            <label className={summary.acknowledge}>
-              <input type="checkbox" disabled={busy || dirty} checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} />
-              <span>I reviewed this exact service, script, and effective settings.</span>
-            </label>
+            <p className={summary.inlineNote}>
+              Creating a snapshot locks this service, script version, load profile, and SLO. You will review execution readiness and give final launch approval on the next screen.
+            </p>
             <div className={summary.actions}>
-              <Button busy={busy} disabled={dirty || !acknowledged} onClick={() => void finalize()}>
-                Finalize input snapshot
+              <Button busy={busy} disabled={dirty} onClick={() => void finalize()}>
+                Create snapshot &amp; continue <Icon name="arrow" width={14} height={14} />
               </Button>
             </div>
           </>
@@ -976,16 +1021,16 @@ function StartAdaptiveExperiment({ snapshot }: { snapshot: Snapshot }) {
         )}
         {readiness && !startReady && (
           <>
-            <Notice title={readiness.gate === 'INVALID_SCRIPT_POLICY' ? 'Approved script violates experiment execution bounds'
+            <Notice title={readiness.gate === 'INVALID_SCRIPT_POLICY' ? 'Script exceeds experiment limits'
               : readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Worker connection needs attention'
               : readiness.gate === 'MONITOR_DISABLED' ? 'Execution monitoring is disabled'
               : 'Adaptive execution blocked'} tone="error">
-              {readiness.message}
+              <p>{cleanUserMessage(readiness.message)}</p>
               {readiness.scriptFindings && readiness.scriptFindings.length > 0 && (
                 <ul>
                   {readiness.scriptFindings.map((f, i) => (
                     <li key={`${f.code}-${f.line}-${i}`}>
-                      <code>{f.code}</code> (line {f.line}): {f.message}
+                      <strong>Line {f.line}:</strong> {cleanUserMessage(f.message)}
                     </li>
                   ))}
                 </ul>
@@ -1121,14 +1166,13 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
             <>
               <SummaryRows rows={[
                 ['Target workload', `${readiness.namespace} / ${readiness.deployment} (${readiness.container})`],
-                ['Deployment UID', readiness.workloadUid ?? 'Unavailable'],
                 ['Current allocation', readiness.currentReplicas != null && readiness.currentCpuMillicores != null ? `${readiness.currentReplicas}× ${readiness.currentCpuMillicores} mCPU (memory fixed)` : 'Unavailable'],
-                ['Common required load', readiness.requiredLoadRate != null ? `${readiness.requiredLoadRate} iter/s` : '—'],
-                ['Target mutation grant', readiness.mutationGrantConfigured ? 'Configured (scoped)' : 'Not configured (read-only inspection only)'],
+                ['Required load', readiness.requiredLoadRate != null ? `${readiness.requiredLoadRate} iter/s` : '—'],
+                ['Cluster tuning permission', readiness.mutationGrantConfigured ? 'Enabled' : 'Not enabled (read-only)'],
               ]} />
               {!readiness.ready && (
-                <Notice title={readiness.gate === 'MUTATION_GRANT_REQUIRED' ? 'Target-cluster mutation grant required' : 'Optimization preflight blocked'}>
-                  {readiness.message}
+                <Notice title={readiness.gate === 'MUTATION_GRANT_REQUIRED' ? 'Cluster tuning permission required' : 'Optimization not ready'} tone="warning">
+                  {cleanUserMessage(readiness.message)}
                 </Notice>
               )}
               {readiness.ready && (
@@ -1144,7 +1188,7 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
                   <label className={summary.acknowledge}>
                     <input type="checkbox" disabled={starting} checked={authorized} onChange={e => setAuthorized(e.target.checked)} />
                     <span>
-                      Authorize bounded CPU and replica mutations on Deployment UID <code>{readiness.workloadUid}</code> container <code>{readiness.container}</code> (memory fixed; automatic restoration on every exit).
+                      Authorize bounded CPU and replica tests on <strong>{readiness.namespace}/{readiness.deployment}</strong> ({readiness.container}). Memory stays fixed and original settings are restored automatically when finished.
                     </span>
                   </label>
                   <div className={summary.actions}>
@@ -1191,7 +1235,7 @@ export function SavedExperimentInputs({ id }: { id: string }) {
         },
         names,
       )
-    : 'Saved inputs';
+    : 'Snapshot';
 
   return <>
     <PageHeading
@@ -1199,14 +1243,14 @@ export function SavedExperimentInputs({ id }: { id: string }) {
       description={snapshot ? `${snapshot.inputs.target.name} · ${humanize(snapshot.inputs.target.environment)}` : undefined}
       breadcrumbs={[
         { label: 'Experiments', href: '/experiments/' },
-        { label: 'Saved inputs', href: '/experiments/review/' },
+        { label: 'Snapshots', href: '/experiments/review/' },
         { label: snapshot ? title : 'Snapshot' },
       ]}
       actions={snapshot && (
         <>
-          <StatusBadge tone="success">Finalized</StatusBadge>
+          <StatusBadge tone="success">Snapshot</StatusBadge>
           <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
-            Use as starting point
+            Clone as new draft
           </Link>
           <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}`}>
             Edit draft
@@ -1225,14 +1269,17 @@ export function SavedExperimentInputs({ id }: { id: string }) {
       {snapshot?.id === id && (
         <>
           {snapshot.inputs.mode === 'ADAPTIVE_LOAD' ? (
-            <StartAdaptiveExperiment key={`${snapshot.id}:${snapshot.sha256}:adaptive`} snapshot={snapshot} />
+            <>
+              <StartAdaptiveExperiment key={`${snapshot.id}:${snapshot.sha256}:adaptive`} snapshot={snapshot} />
+              <InputDetails {...snapshot} />
+            </>
           ) : (
             <>
               <StartExperiment key={`${snapshot.id}:${snapshot.sha256}:${repeatRequested ? 'repeat' : 'single'}`} snapshot={snapshot} initialRepeat={repeatRequested} />
+              <InputDetails {...snapshot} />
               {snapshot.inputs.sloPolicy && <OptimizationPreflightSection snapshot={snapshot} />}
             </>
           )}
-          <InputDetails {...snapshot} />
         </>
       )}
     </section>

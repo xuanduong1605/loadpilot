@@ -6,6 +6,7 @@ import { Button, Notice } from '../../components/form-controls';
 import { StatusBadge } from '../../components/console-ui';
 import { api } from '../../lib/api';
 import { formatUtcDateTime, humanize } from '../../lib/format';
+import { cleanUserMessage } from '../../lib/user-errors';
 import { ConnectionForm } from './connection-form';
 import { ExecutionCredentialForm } from './execution-credential-form';
 import { useConnectionChecks } from './connection-checks';
@@ -174,21 +175,21 @@ export function ConnectionPanel(props: PanelProps) {
           {connection.kubernetesTokenExpiresAt && (Date.parse(connection.kubernetesTokenExpiresAt) <= now || connection.kubernetesTokenExpiringSoon) && (
             <Notice
               title={Date.parse(connection.kubernetesTokenExpiresAt) <= now
-                ? 'Read-only Kubernetes inspection token expired'
-                : 'Read-only Kubernetes inspection token expires soon'}
-              tone={Date.parse(connection.kubernetesTokenExpiresAt) <= now ? 'error' : 'info'}
+                ? 'Cluster inspection token expired'
+                : 'Cluster inspection token expires soon'}
+              tone={Date.parse(connection.kubernetesTokenExpiresAt) <= now ? 'error' : 'warning'}
             >
-              Inspection tokens expire independently of k6 worker token auto-renewal. HTTP-only k6 jobs are not blocked, but live workload views and windowed resource SLOs require refreshing this read-only ServiceAccount token via Edit connection.
+              Refresh the read-only token via Edit connection to restore live workload metrics and resource SLO checks. HTTP-only load tests are not affected.
             </Notice>
           )}
           {connection.prometheusTokenExpiresAt && (Date.parse(connection.prometheusTokenExpiresAt) <= now || connection.prometheusTokenExpiringSoon) && (
             <Notice
               title={Date.parse(connection.prometheusTokenExpiresAt) <= now
-                ? 'Prometheus inspection token expired'
-                : 'Prometheus inspection token expires soon'}
-              tone={Date.parse(connection.prometheusTokenExpiresAt) <= now ? 'error' : 'info'}
+                ? 'Prometheus token expired'
+                : 'Prometheus token expires soon'}
+              tone={Date.parse(connection.prometheusTokenExpiresAt) <= now ? 'error' : 'warning'}
             >
-              This Prometheus bearer token expires independently of both Kubernetes PodMetrics inspection and k6 worker credentials. Refresh it via Edit connection to restore Prometheus readiness and disk/network telemetry.
+              Refresh the Prometheus token via Edit connection to restore disk and network metrics.
             </Notice>
           )}
           </>
@@ -226,32 +227,32 @@ export function ConnectionPanel(props: PanelProps) {
     {pending && <p role="status" className={styles.checked}>Inspecting endpoints from the platform…</p>}
     {stale && <Notice title="Snapshot is stale">These values are more than 30 seconds old. Refresh to get a current observation.</Notice>}
     {readiness.backendDestinationPolicyDenied && (
-      <Notice title="Platform API probe blocked by backend destination policy" tone="info">
-        Direct HTTP probing from the LoadPilot host is denied by destination policy (<code>DESTINATION_DENIED</code>). This is expected for worker-only private targets reached solely from the k6 worker cluster; Kubernetes inspection, PodMetrics, and k6 execution remain independent.
+      <Notice title="Direct API check skipped" tone="info">
+        This private service is reached from the worker cluster rather than directly from the Loadpilot host. Cluster metrics and load tests continue normally.
       </Notice>
     )}
     {readiness.expiredInspectionScopes.length > 0 && (
-      <Notice title="Read-only inspection credential expired" tone="error">
-        Expired scope: {readiness.expiredInspectionScopes.join(' & ')}. Read-only inspection tokens expire independently of k6 worker token auto-renewal; HTTP-only k6 jobs are not blocked, while live metrics and windowed resource SLOs require refreshing the inspection token in{' '}
-        <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Settings</Link>.
+      <Notice title="Cluster inspection token expired" tone="error">
+        {readiness.expiredInspectionScopes.join(' and ')} inspection access expired. Refresh it in{' '}
+        <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Settings</Link> to restore live metrics. HTTP-only load tests are not affected.
       </Notice>
     )}
     {(readiness.workerCredential.state === 'EXPIRED' || readiness.workerCredential.state === 'EXPIRING_SOON') && (
       <Notice
-        title={readiness.workerCredential.state === 'EXPIRED' ? 'Worker execution credential expired' : 'Worker execution credential expires soon'}
-        tone={readiness.workerCredential.state === 'EXPIRED' ? 'error' : 'info'}
+        title={readiness.workerCredential.state === 'EXPIRED' ? 'Worker token expired' : 'Worker token expires soon'}
+        tone={readiness.workerCredential.state === 'EXPIRED' ? 'error' : 'warning'}
       >
-        The k6 worker execution token {readiness.workerCredential.state === 'EXPIRED' ? 'expired' : 'expires'}
-        {readiness.workerCredential.expiresAt ? ` at ${formatUtcDateTime(readiness.workerCredential.expiresAt)}` : ''}. Renew it separately from read-only inspection in{' '}
-        <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Settings</Link> (or verify automatic worker token renewal).
+        The worker execution token {readiness.workerCredential.state === 'EXPIRED' ? 'expired' : 'expires'}
+        {readiness.workerCredential.expiresAt ? ` at ${formatUtcDateTime(readiness.workerCredential.expiresAt)}` : ''}. Renew it in{' '}
+        <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Settings</Link>.
       </Notice>
     )}
     {readiness.otherProblems.length > 0 && (
-      <Notice title="Some inspection endpoints need attention" tone={readiness.otherProblems.some(item => tone(item.state, item.name) === 'danger') ? 'error' : 'info'}>
+      <Notice title="Connection checks need attention" tone={readiness.otherProblems.some(item => tone(item.state, item.name) === 'danger') ? 'error' : 'warning'}>
         {readiness.otherProblems.map(item => `${item.name}: ${label(item.state)}`).join(' · ')}.{' '}
         {snapshot?.kubernetes.state !== 'READY'
           ? <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Review connection settings</Link>
-          : 'Open connection diagnostics below for source details.'}
+          : 'Open connection diagnostics below for details.'}
       </Notice>
     )}
     <dl className={styles.metrics} data-stale={stale} aria-label="Current selected-container resources">
@@ -285,7 +286,7 @@ export function ConnectionPanel(props: PanelProps) {
       <summary>Connection diagnostics</summary>
       {!snapshot && <p className={styles.checked}>No inspection run yet.</p>}
       {!!connection?.revision && <p className={styles.chartScope}>Kubernetes endpoint: {connection.kubernetesUrl}</p>}
-      <div className={styles.diagnostics}>{checks.map(([name, check]) => check && <article key={name} data-tone={tone(check.state, name)}><h3>{name === 'API' ? 'Platform API probe' : name}: {label(check.state)}</h3><p>{check.message}{name === 'API' && ['DESTINATION_DENIED', 'OFFLINE', 'TIMEOUT'].includes(check.state) ? ' (Note: this probes the target URL from the LoadPilot host; worker-only private targets are reached from the k6 worker cluster separately.)' : ''}</p><small>Source: {check.source} · <time dateTime={check.checkedAt}>{new Date(check.checkedAt).toLocaleString('en-GB', { timeZone: 'UTC' })}</time></small></article>)}</div>
+      <div className={styles.diagnostics}>{checks.map(([name, check]) => check && <article key={name} data-tone={tone(check.state, name)}><h3>{name === 'API' ? 'Platform API probe' : name}: {label(check.state)}</h3><p>{cleanUserMessage(check.message)}</p><small>Source: {check.source} · <time dateTime={check.checkedAt}>{new Date(check.checkedAt).toLocaleString('en-GB', { timeZone: 'UTC' })}</time></small></article>)}</div>
       {snapshot?.telemetry?.detail && <p className={styles.chartScope}>{snapshot.telemetry.detail}</p>}
       {snapshot?.workload && <div className={styles.rollout}><span>Replicas: {number(snapshot.workload.readyReplicas)} ready / {number(snapshot.workload.desiredReplicas)} desired / {number(snapshot.workload.availableReplicas)} available</span><span>Updated replicas: {number(snapshot.workload.updatedReplicas)}</span><span>Generation: {number(snapshot.workload.observedGeneration)} observed / {number(snapshot.workload.generation)} desired</span></div>}
     </details>

@@ -229,6 +229,6 @@ class AssistantSettingsDraft {
     }
 
     private static ResponseStatusException malformed() {
-        return new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Gemini returned an unsupported settings proposal.");
+        return new ResponseStatusException(HttpStatus.BAD_GATEWAY, "The AI assistant returned an unsupported settings proposal.");
     }
 }

@@ -71,6 +71,8 @@ export type SavedResultSnapshot = {
   verdictErrorRatio?: number | null;
   verdictWarmupExcluded?: boolean | null;
   verdictScope?: string | null;
+  verdictCpuMillicores?: number | null;
+  verdictMemoryMiB?: number | null;
 };
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
@@ -89,6 +91,7 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
   const dock = useAssistantDock();
   const [result, setResult] = useState<Result>();
   const [verdict, setVerdict] = useState<VerdictView>();
+  const [verdictError, setVerdictError] = useState('');
   const [capabilities, setCapabilities] = useState<AssistantCapabilities>();
   const [error, setError] = useState('');
   const [analysisError, setAnalysisError] = useState<{ comparisonRunId?: string; message: string }>();
@@ -117,24 +120,38 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
   useEffect(() => {
     setResult(undefined);
     setVerdict(undefined);
+    setVerdictError('');
   }, [runId]);
 
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
     setError('');
-    void api<Result>(`/api/experiments/runs/${runId}/result`, { signal: controller.signal })
-      .then(value => {
-        if (value.runId !== runId) throw new Error('The saved result could not be matched to this run.');
-        if (!active) return;
-        setResult(value);
-      })
-      .catch(reason => {
-        if (active && !controller.signal.aborted) {
-          setError(reason.message);
+    setVerdictError('');
+    void Promise.allSettled([
+      api<Result>(`/api/experiments/runs/${runId}/result`, { signal: controller.signal }),
+      api<VerdictView>(`/api/experiments/runs/${runId}/verdict`, { signal: controller.signal }),
+    ]).then(([resOutcome, verdictOutcome]) => {
+      if (!active || controller.signal.aborted) return;
+      if (verdictOutcome.status === 'fulfilled' && verdictOutcome.value.runId === runId) {
+        setVerdict(verdictOutcome.value);
+        setVerdictError('');
+      } else if (verdictOutcome.status === 'rejected') {
+        setVerdict(undefined);
+        setVerdictError(verdictOutcome.reason instanceof Error ? verdictOutcome.reason.message : 'Could not load the SLO verdict details.');
+      }
+      if (resOutcome.status === 'fulfilled') {
+        if (resOutcome.value.runId !== runId) {
+          setError('The saved result could not be matched to this run.');
           onSnapshot?.(undefined);
+          return;
         }
-      });
+        setResult(resOutcome.value);
+      } else {
+        setError(resOutcome.reason instanceof Error ? resOutcome.reason.message : 'Cannot load saved results.');
+        onSnapshot?.(undefined);
+      }
+    });
     return () => { active = false; controller.abort(); };
   }, [runId, refreshKey, onSnapshot]);
 
@@ -167,6 +184,8 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
       verdictErrorRatio: verdict?.evaluation?.errorRatio ?? null,
       verdictWarmupExcluded: verdict?.evidence?.warmupExcluded ?? null,
       verdictScope: verdict?.evidence?.scope ?? null,
+      verdictCpuMillicores: verdict?.evaluation?.conditions.find(c => c.metric === 'CPU_USAGE_MILLICORES')?.actualValue ?? null,
+      verdictMemoryMiB: verdict?.evaluation?.conditions.find(c => c.metric === 'MEMORY_WORKING_SET_MIB')?.actualValue ?? null,
     });
   }, [result, verdict, onSnapshot]);
 
@@ -233,13 +252,25 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
   const wholeRps = wholeSummary && wholeSummary.durationMs && wholeSummary.durationMs > 0
     ? wholeSummary.httpRequests / (wholeSummary.durationMs / 1000)
     : null;
-  const providerName = capabilities?.providerName ?? 'Configured AI provider';
   const analysisFields = capabilities?.analysisFields?.length
     ? capabilities.analysisFields.join(', ')
-    : 'configured SLO thresholds, planned warm-up/measurement window, HTTP counts, p90/p95/p99 latency, error ratio, and achieved req/s';
+    : 'configured SLO thresholds, measurement window, HTTP counts, latency percentiles, error rate, and throughput';
 
   return (
     <div className={runStyles.resultsStack}>
+      <SloVerdictCard
+        runId={runId}
+        refreshKey={refreshKey}
+        canEvaluate={completed && Boolean(wholeSummary)}
+        snapshotId={snapshotId}
+        warmupSeconds={warmupSeconds}
+        measurementSeconds={measurementSeconds}
+        cleanupVerified={cleanupVerified}
+        initialView={verdict}
+        initialError={verdictError}
+        onVerdict={handleVerdict}
+      />
+
       <div className={partial ? runStyles.resultsGrid : runStyles.resultsSingle}>
         <section className={runStyles.card} aria-labelledby="saved-run-result-title">
           <div className={runStyles.cardHead}>
@@ -299,7 +330,7 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
                           </button>
                           {showDroppedNote && (
                             <p id="whole-run-dropped-help" className={runStyles.inlineHelpNote}>
-                              k6 omits the whole-run <code>dropped_iterations</code> counter when zero iterations were dropped or when the summary did not emit it. Check the SLO verdict card below for the verified post-warm-up dropped count.
+                              k6 omits this count when no iterations were dropped or when the summary did not emit it. Check the SLO verdict above for the post-warm-up dropped count.
                             </p>
                           )}
                         </>
@@ -307,7 +338,7 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
                   </dd>
                 </div>
               </dl>
-              <p className={runStyles.cardNote}>Includes warm-up; measurement window owns the SLO verdict.</p>
+              <p className={runStyles.cardNote}>Includes warm-up; the measurement window owns the SLO verdict.</p>
             </> : (
               <p className={runStyles.cardNote}>
                 Whole-run evidence is currently <strong>{result.resultState.toLowerCase().replaceAll('_', ' ')}</strong>.
@@ -351,17 +382,6 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
         )}
       </div>
 
-      <SloVerdictCard
-        runId={runId}
-        refreshKey={refreshKey}
-        canEvaluate={completed && Boolean(wholeSummary)}
-        snapshotId={snapshotId}
-        warmupSeconds={warmupSeconds}
-        measurementSeconds={measurementSeconds}
-        cleanupVerified={cleanupVerified}
-        onVerdict={handleVerdict}
-      />
-
       {canAnalyze && result.verdict !== 'EVALUATING' && (
         <section className={runStyles.card} aria-labelledby="ai-analysis-title">
           <div className={runStyles.aiBar}>
@@ -385,13 +405,13 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
 
           <div className={runStyles.cardBody}>
             <p id="run-analysis-disclosure" className={runStyles.cardNote}>
-              Provider: <strong>{providerName}</strong>. Sends redacted run evidence ({analysisFields}) — no tokens, credentials, or raw request payloads. Results are saved in Loadpilot conversation history.
+              Uses redacted run evidence ({analysisFields}) — no tokens, credentials, or raw request payloads. Results are saved in assistant history.
             </p>
             {analysisError && !analysisError.comparisonRunId && (
               <Notice title="Cannot open run analysis" tone="error">{analysisError.message}</Notice>
             )}
             {showCompare && completed && (wholeSummary?.httpRequests ?? 0) > 0 && (
-              <RunComparisonPicker key={runId} baseline={runId} providerName={providerName} busy={analyzing === 'comparison'}
+              <RunComparisonPicker key={runId} baseline={runId} busy={analyzing === 'comparison'}
                 disabled={Boolean(analyzing)} error={analysisError?.comparisonRunId ? analysisError : undefined}
                 analyze={id => void analyze(id)} />
             )}
@@ -402,8 +422,8 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
   );
 }
 
-function RunComparisonPicker({ baseline, providerName, busy, disabled, error, analyze }: {
-  baseline: string; providerName: string; busy: boolean; disabled: boolean; error?: { comparisonRunId?: string; message: string }; analyze: (id: string) => void;
+function RunComparisonPicker({ baseline, busy, disabled, error, analyze }: {
+  baseline: string; busy: boolean; disabled: boolean; error?: { comparisonRunId?: string; message: string }; analyze: (id: string) => void;
 }) {
   const runs = useRunComparisonRecords(baseline);
   const [selected, setSelected] = useState('');
@@ -458,7 +478,7 @@ function RunComparisonPicker({ baseline, providerName, busy, disabled, error, an
         </p>
       </>
     )}
-    <p id="run-comparison-disclosure">Sends both redacted whole-run HTTP summaries and shared requested load to {providerName} and saves the comparison in Loadpilot history.</p>
+    <p id="run-comparison-disclosure">Sends redacted summary metrics and shared requested load to our AI assistant and saves the comparison in history.</p>
     {runs.items.length > 0 && (
       <div>
         <Button variant="secondary" busy={busy} disabled={!selected || disabled} aria-describedby="run-comparison-disclosure"

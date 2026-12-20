@@ -8,6 +8,7 @@ import { Icon } from '../../components/icon';
 import controls from '../../components/form-controls.module.css';
 import { api, mutate } from '../../lib/api';
 import { formatUtcDateTime, humanize } from '../../lib/format';
+import { cleanUserMessage } from '../../lib/user-errors';
 import runStyles from './run-monitor.module.css';
 
 type OptimizationView = {
@@ -127,8 +128,8 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
   return (
     <div className={runStyles.resultsStack}>
       <PageHeading
-        title={`CPU & replica optimization · ${sessionId.slice(0, 8)}`}
-        description={session ? `Common load ${session.policy.requiredLoadRate} iter/s · CPU ${session.policy.minCpuMillicores}–${session.policy.maxCpuMillicores} mCPU · Replicas ${session.policy.minReplicas}–${session.policy.maxReplicas} (memory fixed)` : undefined}
+        title="CPU & replica optimization"
+        description={session ? `Required load ${session.policy.requiredLoadRate} iter/s · CPU ${session.policy.minCpuMillicores}–${session.policy.maxCpuMillicores} mCPU · Replicas ${session.policy.minReplicas}–${session.policy.maxReplicas} (memory fixed)` : undefined}
         breadcrumbs={[
           { label: 'Experiments', href: '/experiments/' },
           { label: 'Optimization monitor' },
@@ -183,7 +184,7 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
                 </div>
               </dl>
               {s.stopReason && <p className={runStyles.note}><strong>Summary:</strong> {s.stopReason}</p>}
-              {wk?.conflictReason && <Notice title="Workload control diagnostic" tone="error">{wk.conflictReason}</Notice>}
+              {wk?.conflictReason && <Notice title="Workload control issue" tone="error">{cleanUserMessage(wk.conflictReason)}</Notice>}
             </div>
           </section>
 

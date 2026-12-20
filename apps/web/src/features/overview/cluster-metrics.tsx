@@ -223,21 +223,21 @@ function MetricGraph({
     <div className={styles.graphPane}>
       <div className={styles.graphHeader}>
         <div className={styles.graphTitleRow}>
-          {!secondary && <span className={styles.graphSwatch} data-tone={tone} aria-hidden="true" />}
+          {!secondary && hasAnyValid && <span className={styles.graphSwatch} data-tone={tone} aria-hidden="true" />}
           <h3>{title}</h3>
         </div>
         <div className={styles.graphReading}>
           {secondary ? (
             <>
               <span className={styles.seriesItem}>
-                <span className={styles.graphSwatch} data-tone={tone} aria-hidden="true" />
+                {hasAnyValid && <span className={styles.graphSwatch} data-tone={tone} aria-hidden="true" />}
                 {primaryLabel && <span className={styles.seriesLabel}>{primaryLabel}</span>}
                 <strong className={styles.graphValue}>
                   {displayValue !== null ? formatTick(displayValue) : '—'}
                 </strong>
               </span>
               <span className={styles.seriesItem}>
-                <span className={styles.graphSwatch} data-tone={secondary.tone} aria-hidden="true" />
+                {hasAnyValid && <span className={styles.graphSwatch} data-tone={secondary.tone} aria-hidden="true" />}
                 <span className={styles.seriesLabel}>{secondary.label}</span>
                 <strong className={styles.graphValue}>
                   {displaySecondaryValue !== null ? formatTick(displaySecondaryValue) : '—'}
@@ -411,7 +411,7 @@ function MetricGraph({
 }
 
 export function ClusterMetrics() {
-  const { scopedSystems: targets, selectedProject } = useSystemScope();
+  const { scopedSystems: targets, selectedProject, loading: targetsLoading } = useSystemScope();
   const { checks, inspect } = useConnectionChecks();
 
   const [selectedServiceId, setSelectedServiceId] = useState<string>('all');
@@ -551,24 +551,16 @@ export function ClusterMetrics() {
     : onlyUnconfigured || aggregate?.telemetryState === 'NOT_CONFIGURED'
       ? 'Requires Prometheus'
       : aggregate?.telemetryState === 'NO_DATA'
-        ? 'Prometheus Ready · No cAdvisor series'
+        ? 'No container data yet'
         : 'Prometheus unavailable';
 
   const telemetryEmptyDetail = anyPending
-    ? 'Querying container disk and network metrics from Prometheus.'
+    ? 'Querying container network metrics from Prometheus.'
     : onlyUnconfigured || aggregate?.telemetryState === 'NOT_CONFIGURED'
-      ? 'Configure a Prometheus URL in connection settings to plot disk and network.'
+      ? 'Add a Prometheus URL in connection settings to monitor network I/O.'
       : aggregate?.telemetryState === 'NO_DATA'
-        ? 'Prometheus API is Ready, but kubelet/cAdvisor series (container_fs_usage_bytes, container_network_receive/transmit_bytes_total) are absent for the scoped pods.'
-        : 'Check Prometheus connection diagnostics for this service.';
-
-  const maxDiskBytes = Math.max(
-    aggregate?.diskBytes ?? 0,
-    ...history.map(p => p.diskBytes ?? 0),
-  );
-  const diskInGiB = maxDiskBytes >= 1024 * 1048576;
-  const diskDivisor = diskInGiB ? 1024 * 1048576 : 1048576;
-  const diskUnit = diskInGiB ? 'GiB' : 'MiB';
+        ? 'Prometheus is connected, but container network metrics are not available for these pods yet.'
+        : 'Check Prometheus connection settings for this service.';
 
   const maxNetBytes = Math.max(
     aggregate?.networkRxBytesPerSec ?? 0,
@@ -578,6 +570,18 @@ export function ClusterMetrics() {
   const netInMiB = maxNetBytes >= 1048576;
   const netDivisor = netInMiB ? 1048576 : 1024;
   const netUnit = netInMiB ? 'MiB/s' : 'KiB/s';
+
+  const hasAnyLiveSample = Boolean(
+    aggregate?.cpuMillicores != null
+    || aggregate?.memoryBytes != null
+    || aggregate?.networkRxBytesPerSec != null
+    || aggregate?.networkTxBytesPerSec != null
+    || history.some(p =>
+      p.cpuMillicores != null
+      || p.memoryBytes != null
+      || p.networkRxBytesPerSec != null
+      || p.networkTxBytesPerSec != null),
+  );
 
   const addServiceHref = selectedProject
     ? `/targets/detail/?new=1&project=${encodeURIComponent(selectedProject.namespace)}`
@@ -639,79 +643,94 @@ export function ClusterMetrics() {
         )}
       </div>
 
-      {activeTargets.length === 0 ? (
+      {targetsLoading && activeTargets.length === 0 ? (
+        <div className={styles.compactStatusRow} role="status">
+          <div className={styles.emptyText}>
+            <strong>Checking cluster telemetry…</strong>
+            <p>Loading services and connection status.</p>
+          </div>
+        </div>
+      ) : activeTargets.length === 0 ? (
         <div className={styles.emptyPanel}>
           <div className={styles.emptyText}>
             <strong>{selectedProject ? `No services in ${selectedProject.name}` : 'No services registered yet'}</strong>
-            <p>Add a service with a Kubernetes connection to monitor live CPU, memory, hard drive, and network graphs here.</p>
+            <p>Add a service with a Kubernetes connection to stream live container CPU, memory, and network usage.</p>
           </div>
           <Link className={styles.actionLink} href={addServiceHref}>
             <Icon name="plus" width={14} height={14} />
             <span>Add service</span>
           </Link>
         </div>
-      ) : (
-        <>
-          <div className={styles.graphsGrid} data-stale={stale ? 'true' : undefined}>
-            <MetricGraph
-              title="CPU usage"
-              icon="chart"
-              unit="mCPU"
-              tone="primary"
-              history={history}
-              metric="cpuMillicores"
-              currentValue={aggregate?.cpuMillicores ?? null}
-              requestValue={aggregate?.cpuRequestMillicores ?? null}
-              emptyTitle={coreEmptyTitle}
-              emptyDetail={coreEmptyDetail}
-            />
-            <MetricGraph
-              title="Memory usage"
-              icon="memory"
-              unit="MiB"
-              tone="success"
-              history={history}
-              metric="memoryBytes"
-              divisor={1048576}
-              currentValue={aggregate?.memoryBytes ?? null}
-              requestValue={aggregate?.memoryRequestBytes ?? null}
-              emptyTitle={coreEmptyTitle}
-              emptyDetail={coreEmptyDetail}
-            />
-            <MetricGraph
-              title="Hard drive"
-              icon="server"
-              unit={diskUnit}
-              tone="warning"
-              history={history}
-              metric="diskBytes"
-              divisor={diskDivisor}
-              currentValue={aggregate?.diskBytes ?? null}
-              emptyTitle={telemetryEmptyTitle}
-              emptyDetail={telemetryEmptyDetail}
-            />
-            <MetricGraph
-              title="Network I/O"
-              icon="activity"
-              unit={netUnit}
-              tone="network"
-              history={history}
-              metric="networkRxBytesPerSec"
-              primaryLabel="In"
-              currentValue={aggregate?.networkRxBytesPerSec ?? null}
-              secondary={{
-                metric: 'networkTxBytesPerSec',
-                label: 'Out',
-                tone: 'networkOut',
-                currentValue: aggregate?.networkTxBytesPerSec ?? null,
-                dashed: true,
-              }}
-              divisor={netDivisor}
-              emptyTitle={telemetryEmptyTitle}
-              emptyDetail={telemetryEmptyDetail}
-            />
+      ) : !hasAnyLiveSample ? (
+        <div className={styles.compactStatusRow}>
+          <div className={styles.emptyText}>
+            <strong>{coreEmptyTitle}</strong>
+            <p>{coreEmptyDetail}</p>
           </div>
-        </>
+          <div className={styles.compactStatusActions}>
+            <button
+              type="button"
+              className={styles.refreshBtn}
+              disabled={anyPending}
+              onClick={() => void refreshAll()}
+            >
+              <Icon name="refresh" width={13} height={13} />
+              <span>{anyPending ? 'Checking…' : 'Refresh'}</span>
+            </button>
+            <Link className={styles.headLink} href={settingsHref}>
+              <span>{onlyUnconfigured ? 'Connect cluster' : 'Connection settings'}</span>
+              <Icon name="arrow" width={12} height={12} />
+            </Link>
+          </div>
+        </div>
+      ) : (
+        <div className={styles.graphsGrid} data-stale={stale ? 'true' : undefined}>
+          <MetricGraph
+            title="CPU usage"
+            icon="chart"
+            unit="mCPU"
+            tone="primary"
+            history={history}
+            metric="cpuMillicores"
+            currentValue={aggregate?.cpuMillicores ?? null}
+            requestValue={aggregate?.cpuRequestMillicores ?? null}
+            emptyTitle={coreEmptyTitle}
+            emptyDetail={coreEmptyDetail}
+          />
+          <MetricGraph
+            title="Memory usage"
+            icon="memory"
+            unit="MiB"
+            tone="success"
+            history={history}
+            metric="memoryBytes"
+            divisor={1048576}
+            currentValue={aggregate?.memoryBytes ?? null}
+            requestValue={aggregate?.memoryRequestBytes ?? null}
+            emptyTitle={coreEmptyTitle}
+            emptyDetail={coreEmptyDetail}
+          />
+          <MetricGraph
+            title="Network I/O"
+            icon="activity"
+            unit={netUnit}
+            tone="network"
+            history={history}
+            metric="networkRxBytesPerSec"
+            primaryLabel="In"
+            currentValue={aggregate?.networkRxBytesPerSec ?? null}
+            secondary={{
+              metric: 'networkTxBytesPerSec',
+              label: 'Out',
+              tone: 'networkOut',
+              currentValue: aggregate?.networkTxBytesPerSec ?? null,
+              dashed: true,
+            }}
+            divisor={netDivisor}
+            emptyTitle={telemetryEmptyTitle}
+            emptyDetail={telemetryEmptyDetail}
+          />
+        </div>
       )}
     </section>
   );
