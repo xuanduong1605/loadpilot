@@ -170,6 +170,21 @@ async function main() {
         source: 'Kubernetes PodMetrics', namespace: 'fixture', deployment: 'catalog', container: 'app',
         reason: 'Latest resource sample is older than the 120 s freshness bound.',
       });
+      if (p === '/api/experiments/adaptive/0000000a-0000-4000-8000-00000000000a') return send({
+        summary: {
+          id: '0000000a-0000-4000-8000-00000000000a', snapshotId, targetId: target.id, status: 'COMPLETED',
+          algorithmVersion: 'adaptive-bracket-v1', conclusion: 'ALL_PASS_LOWER_BOUND',
+          highestValidPassRate: 5, lowestValidFailRate: null, nextProposedRate: null,
+          stopReason: 'All tested loads passed.', usedTrials: 1, elapsedSeconds: 30,
+          createdBy: 'fixture', createdAt: now, updatedAt: now,
+        },
+        config: {
+          minimumRate: 1, maximumRate: 5, precisionStep: 1, repetitions: 1,
+          maximumTrials: 6, totalBudgetSeconds: 300, trialDurationSeconds: 40, maxInsufficientRetriesPerLoad: 1,
+        },
+        trials: [{ trialIndex: 1, requestedRate: 5, achievedRate: 5, outcome: 'PASS', evidenceId: null, elapsedSeconds: 30, generatorSaturated: false, note: null }],
+        replayVerified: true, trialRunIds: { '1': runId },
+      });
       if (p.endsWith('/snapshots/' + snapshotId)) return send(snapshot);
       if (p.endsWith('/start-workflow')) return send({ runId, state: 'FAILED', reason: 'START_REJECTED', detail: startDetail });
       if (p.endsWith('/runs/' + runId)) return send({ ...identity, id: runId, snapshotId, targetId: target.id,
@@ -264,6 +279,13 @@ async function main() {
     await page.getByText('Ready to start').first().waitFor({ timeout: 8000 });
     assert.equal(autoVerifyPosts, 1);
     assert.equal(startPostCount, 0);
+
+    // Adaptive monitor: renders backend maximumTrials (never undefined).
+    await page.goto(base + '/experiments/monitor/?adaptive=0000000a-0000-4000-8000-00000000000a', { waitUntil: 'networkidle' });
+    await page.getByText(/max 6 trials/).first().waitFor();
+    const adaptiveText = await page.locator('body').innerText();
+    assert.match(adaptiveText, /1 \/ 6/);
+    assert.doesNotMatch(adaptiveText, /undefined/);
 
     // Assistant outcomes UI: distinguish Built-in guidance, Gemini, Gemini timed out, and Response token limit with Retry.
     await page.goto(base + '/assistant/?chat=' + chatId, { waitUntil: 'networkidle' });

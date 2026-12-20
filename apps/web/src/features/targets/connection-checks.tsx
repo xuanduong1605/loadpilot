@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
 import { ApiError, api } from '../../lib/api';
 import type { ConnectionView, Inspection } from './connection-types';
+import { InspectionQueue } from './inspection-queue';
 import type { Target } from './types';
 
 export const MAX_CONCURRENT_INSPECTIONS = 2;
@@ -17,12 +18,6 @@ export type Check = {
   snapshot?: Inspection;
 };
 
-type QueuedTask = {
-  key: string;
-  run: () => Promise<void>;
-  resolve: () => void;
-};
-
 const CheckContext = createContext<{
   checks: Readonly<Record<string, Check | undefined>>;
   inspect: (target: Target, connectionRevision?: number) => Promise<void>;
@@ -33,27 +28,14 @@ export function ConnectionChecks({ children }: { children: ReactNode }) {
   const [checks, setChecks] = useState<Record<string, Check | undefined>>({});
   const requests = useRef(new Map<string, { revision: number; promise: Promise<void> }>());
   const backoff = useRef(new Map<string, { until: number; attempts: number }>());
-  const activeCount = useRef(0);
-  const queue = useRef<QueuedTask[]>([]);
-
-  const drainQueue = useCallback(() => {
-    while (activeCount.current < MAX_CONCURRENT_INSPECTIONS && queue.current.length > 0) {
-      const next = queue.current.shift()!;
-      activeCount.current += 1;
-      void next.run().finally(() => {
-        activeCount.current -= 1;
-        next.resolve();
-        drainQueue();
-      });
-    }
-  }, []);
+  const scheduler = useRef<InspectionQueue | null>(null);
+  if (!scheduler.current) {
+    scheduler.current = new InspectionQueue(MAX_CONCURRENT_INSPECTIONS);
+  }
 
   const enqueue = useCallback((key: string, run: () => Promise<void>) => {
-    return new Promise<void>(resolve => {
-      queue.current.push({ key, run, resolve });
-      drainQueue();
-    });
-  }, [drainQueue]);
+    return scheduler.current!.enqueue(key, run);
+  }, []);
 
   const invalidate = useCallback((id: string) => {
     requests.current.delete(id);
@@ -73,6 +55,8 @@ export function ConnectionChecks({ children }: { children: ReactNode }) {
     }
 
     const token = { revision, promise: Promise.resolve() };
+    // Register token BEFORE scheduling so queued callbacks always observe themselves as current.
+    requests.current.set(id, token);
     setChecks(previous => ({ ...previous, [id]: {
       revision,
       pending: true,
@@ -126,7 +110,6 @@ export function ConnectionChecks({ children }: { children: ReactNode }) {
     });
 
     token.promise = promise;
-    requests.current.set(id, token);
     return promise;
   }, [enqueue]);
 

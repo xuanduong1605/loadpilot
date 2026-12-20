@@ -49,11 +49,11 @@ type AdaptiveSessionView = {
     minimumRate: number;
     maximumRate: number;
     precisionStep: number;
-    repetitionsPerLoad: number;
-    maximumRuns: number;
+    repetitions: number;
+    maximumTrials: number;
     totalBudgetSeconds: number;
-    maximumAttemptSeconds: number;
-    maximumRetriesPerLoad: number;
+    trialDurationSeconds: number;
+    maxInsufficientRetriesPerLoad: number;
   };
   trials: AdaptiveTrial[];
   replayVerified: boolean;
@@ -141,7 +141,7 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
     <div className={runStyles.resultsStack}>
       <PageHeading
         title={`Adaptive capacity · ${sessionId.slice(0, 8)}`}
-        description={cfg ? `Range ${cfg.minimumRate}–${cfg.maximumRate} iter/s · precision ${cfg.precisionStep} iter/s · max ${cfg.maximumRuns} trials` : undefined}
+        description={cfg ? `Range ${cfg.minimumRate}–${cfg.maximumRate} iter/s · precision ${cfg.precisionStep} iter/s · max ${cfg.maximumTrials} trials` : undefined}
         breadcrumbs={[
           { label: 'Experiments', href: '/experiments/' },
           { label: 'Adaptive monitor' },
@@ -183,7 +183,7 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
               <dl className={runStyles.kpiGrid}>
                 <div><dt>Observed interval</dt><dd>{intervalLabel}</dd></div>
                 <div><dt>Current / next rate</dt><dd>{s.nextProposedRate != null ? `${s.nextProposedRate} iter/s` : 'Completed'}</dd></div>
-                <div><dt>Trials used</dt><dd>{s.usedTrials} / {cfg.maximumRuns}</dd></div>
+                <div><dt>Trials used</dt><dd>{s.usedTrials} / {cfg.maximumTrials}</dd></div>
                 <div><dt>Remaining budget</dt><dd>{remainingBudget} s / {cfg.totalBudgetSeconds} s</dd></div>
                 <div><dt>Algorithm</dt><dd>{s.algorithmVersion}</dd></div>
                 <div><dt>Updated</dt><dd>{formatUtcDateTime(s.updatedAt)}</dd></div>

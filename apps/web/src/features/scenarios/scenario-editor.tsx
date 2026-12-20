@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Button, Notice } from '../../components/form-controls';
 import { api, mutate } from '../../lib/api';
@@ -30,10 +30,12 @@ const starterTemplates = [
 ];
 
 export function ScenarioEditor() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const routeId = searchParams.get('id');
   const requestedVersion = searchParams.get('version');
   const openAiOnMount = searchParams.get('ai') === '1';
+  const savedRouteIdRef = useRef<string | null>(null);
 
   const [name, setName] = useState('');
   const [source, setSource] = useState('');
@@ -79,6 +81,7 @@ export function ScenarioEditor() {
 
   useEffect(() => {
     if (!routeId) {
+      savedRouteIdRef.current = null;
       setCurrent(undefined);
       setLatest(undefined);
       setName('');
@@ -87,6 +90,10 @@ export function ScenarioEditor() {
       setReview(undefined);
       setAcknowledged(false);
       setError('');
+      return;
+    }
+    if (savedRouteIdRef.current === routeId && !requestedVersion) {
+      savedRouteIdRef.current = null;
       return;
     }
     let active = true;
@@ -110,7 +117,8 @@ export function ScenarioEditor() {
     try {
       const newest = await api<Version>(`/api/scenarios/${encodeURIComponent(id)}`);
       accept(newest, newest.version);
-      window.history.replaceState(null, '', `/scenarios/editor/?id=${encodeURIComponent(id)}`);
+      savedRouteIdRef.current = id;
+      router.replace(`/scenarios/editor/?id=${encodeURIComponent(id)}`);
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Cannot open scenario.'); }
     finally { setBusy(false); }
   }
@@ -123,7 +131,8 @@ export function ScenarioEditor() {
       const value = await mutate<Version>(current ? `/api/scenarios/${current.scenarioId}/versions` : '/api/scenarios', 'POST',
         { name: name.trim(), source, expectedVersion: current ? latest : undefined });
       accept(value, value.version);
-      window.history.replaceState(null, '', `/scenarios/editor/?id=${encodeURIComponent(value.scenarioId)}`);
+      savedRouteIdRef.current = value.scenarioId;
+      router.replace(`/scenarios/editor/?id=${encodeURIComponent(value.scenarioId)}`);
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Cannot save scenario.'); setTrayDismissed(false); }
     finally { setBusy(false); }
   }
@@ -204,8 +213,11 @@ export function ScenarioEditor() {
       actions={
         <>
           <StatusBadge tone={badgeTone}>{badgeLabel}</StatusBadge>
-          {isApproved && (
-            <Link className={`${controls.button} ${controls.secondary}`} href="/experiments/new/">
+          {isApproved && current && (
+            <Link
+              className={`${controls.button} ${controls.secondary}`}
+              href={`/experiments/new/?scenario=${encodeURIComponent(current.scenarioId)}&version=${encodeURIComponent(String(current.version))}`}
+            >
               Use in experiment <Icon name="arrow" width={14} height={14} />
             </Link>
           )}

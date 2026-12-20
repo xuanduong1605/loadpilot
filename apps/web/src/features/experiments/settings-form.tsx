@@ -154,6 +154,8 @@ export function ExperimentSettingsForm({
 }) {
   const searchParams = useSearchParams();
   const initialDraftId = searchParams.get('draft');
+  const initialScenarioId = !initialDraftId ? (searchParams.get('scenario') ?? '') : '';
+  const initialScenarioVersion = !initialDraftId ? (searchParams.get('version') ?? '') : '';
   const {
     systems,
     scopedSystems,
@@ -207,8 +209,8 @@ export function ExperimentSettingsForm({
   const [saved, setSaved] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [reviewBusy, setReviewBusy] = useState(false);
-  const [scenarioId, setScenarioId] = useState('');
-  const [scenarioVersion, setScenarioVersion] = useState('');
+  const [scenarioId, setScenarioId] = useState(initialScenarioId);
+  const [scenarioVersion, setScenarioVersion] = useState(initialScenarioVersion);
   const [scenarios, setScenarios] = useState<ScenarioPage>();
   const [scenarioOffset, setScenarioOffset] = useState(0);
   const [scenarioRetry, setScenarioRetry] = useState(0);
