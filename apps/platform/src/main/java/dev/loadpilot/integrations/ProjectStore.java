@@ -427,6 +427,14 @@ public class ProjectStore {
                 cipher.open(worker.token(), "project:" + ns + ":execution"));
     }
 
+    Instant readWorkerTokenExpiryForNamespace(String namespace) {
+        String ns = safeNamespace(namespace);
+        if (ns == null || !cipher.available()) return null;
+        StoredWorker worker = readWorker(ns);
+        if (worker == null || worker.token() == null || worker.token().isEmpty()) return null;
+        return JwtExpiry.extractExpiry(openToken(worker.token(), "project:" + ns + ":execution"));
+    }
+
     // ── Helpers ──
 
     private void ensureProjectExists(String ns) {

@@ -238,4 +238,34 @@ class ConnectionIntegrationTest {
             database.update("DELETE FROM registered_target WHERE id=?",target.id());
         }
     }
+    @Test void connectionViewSurfacesIndependentInspectionAndWorkerTokenExpiries() throws Exception {
+        var target = create();
+        String base = "/api/integrations/targets/" + target.id();
+        long pastExp = java.time.Instant.now().minusSeconds(600).getEpochSecond();
+        long futureExp = java.time.Instant.now().plusSeconds(3600).getEpochSecond();
+        String expiredInspectionJwt = fakeJwt(pastExp);
+        String validWorkerJwt = fakeJwt(futureExp);
+
+        mvc.perform(put(base + "/connection").with(csrf()).contentType("application/json")
+                        .content(input(0, 1).put("kubernetesToken", expiredInspectionJwt).toString()))
+                .andExpect(status().isOk());
+        mvc.perform(put(base + "/execution-credential").with(csrf()).contentType("application/json")
+                        .content(executionInput(0, 2).put("token", validWorkerJwt).toString()))
+                .andExpect(status().isOk());
+
+        mvc.perform(get(base + "/connection"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.kubernetesTokenExpiresAt").value(java.time.Instant.ofEpochSecond(pastExp).toString()))
+                .andExpect(jsonPath("$.kubernetesTokenExpiringSoon").value(true))
+                .andExpect(jsonPath("$.worker.tokenExpiresAt").value(java.time.Instant.ofEpochSecond(futureExp).toString()))
+                .andExpect(jsonPath("$.worker.tokenExpiringSoon").value(false))
+                .andExpect(content().string(not(containsString(expiredInspectionJwt))))
+                .andExpect(content().string(not(containsString(validWorkerJwt))));
+    }
+    private static String fakeJwt(long expEpochSeconds) {
+        var enc = java.util.Base64.getUrlEncoder().withoutPadding();
+        String header = enc.encodeToString("{\"alg\":\"RS256\"}".getBytes(StandardCharsets.UTF_8));
+        String payload = enc.encodeToString(("{\"sub\":\"system:serviceaccount:fixture:sa\",\"exp\":" + expEpochSeconds + "}").getBytes(StandardCharsets.UTF_8));
+        return header + "." + payload + ".sig";
+    }
 }

@@ -5,7 +5,17 @@ export type ConnectionView = { revision: number; kubernetesUrl: string; kubernet
   kubernetesTokenExpiringSoon?: boolean | null;
   prometheusTokenExpiresAt?: string | null;
   prometheusTokenExpiringSoon?: boolean | null;
-  worker?: { revision: number; version: number; url: string; ca: string; namespace: string | null; legacy: boolean; inherited?: boolean } | null };
+  worker?: {
+    revision: number;
+    version: number;
+    url: string;
+    ca: string;
+    namespace: string | null;
+    legacy: boolean;
+    inherited?: boolean;
+    tokenExpiresAt?: string | null;
+    tokenExpiringSoon?: boolean | null;
+  } | null };
 export type ConnectionPolicy = {
   secureTransport?: boolean;
   encryptionAvailable: boolean;

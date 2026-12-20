@@ -172,11 +172,25 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
           )}
         </Notice>
       )}
+      {worker?.tokenExpiresAt && !check && !renewalResult && (Date.parse(worker.tokenExpiresAt) <= Date.now() || worker.tokenExpiringSoon) && (
+        <Notice
+          title={Date.parse(worker.tokenExpiresAt) <= Date.now()
+            ? 'Worker execution token expired'
+            : 'Worker execution token expires soon'}
+          tone={Date.parse(worker.tokenExpiresAt) <= Date.now() ? 'error' : 'info'}
+        >
+          Saved worker token {Date.parse(worker.tokenExpiresAt) <= Date.now() ? 'expired' : 'expires'} at {formatUtcDateTime(worker.tokenExpiresAt)}. Worker execution credentials renew independently of read-only target inspection; use Renew token now or replace the token via Edit worker connection.
+        </Notice>
+      )}
       {check && (
         <Notice
           title={check.state === 'READY'
             ? (check.expiringSoon ? 'Worker connection verified (token expires soon)' : 'Worker connection verified')
-            : 'Worker connection needs attention'}
+            : ['OFFLINE', 'TIMEOUT', 'UNAVAILABLE', 'TLS_ERROR'].includes(check.state)
+              ? 'Worker cluster unreachable'
+              : check.state === 'AUTHENTICATION_FAILED'
+                ? 'Worker credential expired or unauthorized'
+                : 'Worker connection needs attention'}
           tone={check.state === 'READY' ? 'info' : 'error'}
         >
           {check.message}
@@ -231,7 +245,17 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
           </div>
           <div className={detail.kvItem}>
             <dt>ServiceAccount token</dt>
-            <dd>{worker.legacy ? 'Legacy (renewal required)' : 'Stored (encrypted)'}</dd>
+            <dd>
+              {worker.legacy ? 'Legacy (renewal required)' : 'Stored (encrypted)'}
+              {worker.tokenExpiresAt && (
+                <>
+                  {' · '}
+                  {Date.parse(worker.tokenExpiresAt) <= Date.now()
+                    ? `Expired ${formatUtcDateTime(worker.tokenExpiresAt)}`
+                    : `Expires ${formatUtcDateTime(worker.tokenExpiresAt)}`}
+                </>
+              )}
+            </dd>
           </div>
           {autoRenewalEnabled !== undefined && (
             <div className={detail.kvItem}>

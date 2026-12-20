@@ -12,6 +12,7 @@ import { useConnectionChecks } from './connection-checks';
 import { Icon } from '../../components/icon';
 import { ResourceChart } from './resource-chart';
 import { appendObservation, resourceSummary, validUsage, type ResourcePoint } from './resources';
+import { classifyTargetReadiness } from './readiness-diagnostics';
 import type { ConnectionPolicy, ConnectionView } from './connection-types';
 import type { Target } from './types';
 import styles from './system-detail.module.css';
@@ -19,9 +20,13 @@ import styles from './system-detail.module.css';
 const number = (value: number | null | undefined, divisor = 1) => value == null ? 'Unavailable' : new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value / divisor);
 const label = (value: string) => ({ READY: 'Ready', NOT_CONFIGURED: 'Not configured', NOT_CHECKED: 'Not checked',
   TOKEN_EXPIRED: 'Token expired', UNAUTHORIZED: 'Authentication failed', FORBIDDEN: 'Permission denied', TLS_ERROR: 'TLS error',
-  DESTINATION_DENIED: 'Destination denied', CONNECTION_UNAVAILABLE: 'Unavailable', CONTAINER_NOT_FOUND: 'Container missing',
+  DESTINATION_DENIED: 'Host policy denied', CONNECTION_UNAVAILABLE: 'Unavailable', CONTAINER_NOT_FOUND: 'Container missing',
   INVALID_RESPONSE: 'Invalid response', REDIRECT_BLOCKED: 'Redirect blocked', RESPONSE_TOO_LARGE: 'Response too large' }[value] ?? humanize(value));
-const tone = (value: string) => value === 'READY' ? 'success' : ['NOT_CONFIGURED', 'NOT_CHECKED'].includes(value) ? 'warning' : 'danger';
+const tone = (value: string, name?: string) => {
+  if (value === 'READY') return 'success';
+  if (name === 'API' && value === 'DESTINATION_DENIED') return 'warning';
+  return ['NOT_CONFIGURED', 'NOT_CHECKED'].includes(value) ? 'warning' : 'danger';
+};
 
 type PanelProps = { target: Target } & ({ screen: 'overview'; inspectOnMount?: boolean } | { screen: 'settings'; onSaved: () => void });
 
@@ -166,14 +171,24 @@ export function ConnectionPanel(props: PanelProps) {
               </div>
             )}
           </dl>
-          {connection.kubernetesTokenExpiresAt && (Date.parse(connection.kubernetesTokenExpiresAt) <= Date.now() || connection.kubernetesTokenExpiringSoon) && (
+          {connection.kubernetesTokenExpiresAt && (Date.parse(connection.kubernetesTokenExpiresAt) <= now || connection.kubernetesTokenExpiringSoon) && (
             <Notice
-              title={Date.parse(connection.kubernetesTokenExpiresAt) <= Date.now()
-                ? 'Read-only inspection token expired'
-                : 'Read-only inspection token expires soon'}
-              tone={Date.parse(connection.kubernetesTokenExpiresAt) <= Date.now() ? 'error' : 'info'}
+              title={Date.parse(connection.kubernetesTokenExpiresAt) <= now
+                ? 'Read-only Kubernetes inspection token expired'
+                : 'Read-only Kubernetes inspection token expires soon'}
+              tone={Date.parse(connection.kubernetesTokenExpiresAt) <= now ? 'error' : 'info'}
             >
-              Inspection tokens expire independently of k6 worker token auto-renewal. Refresh the read-only ServiceAccount token via Edit connection (over HTTPS or the direct loopback API tunnel) to restore live workload and PodMetrics reads.
+              Inspection tokens expire independently of k6 worker token auto-renewal. HTTP-only k6 jobs are not blocked, but live workload views and windowed resource SLOs require refreshing this read-only ServiceAccount token via Edit connection.
+            </Notice>
+          )}
+          {connection.prometheusTokenExpiresAt && (Date.parse(connection.prometheusTokenExpiresAt) <= now || connection.prometheusTokenExpiringSoon) && (
+            <Notice
+              title={Date.parse(connection.prometheusTokenExpiresAt) <= now
+                ? 'Prometheus inspection token expired'
+                : 'Prometheus inspection token expires soon'}
+              tone={Date.parse(connection.prometheusTokenExpiresAt) <= now ? 'error' : 'info'}
+            >
+              This Prometheus bearer token expires independently of both Kubernetes PodMetrics inspection and k6 worker credentials. Refresh it via Edit connection to restore Prometheus readiness and disk/network telemetry.
             </Notice>
           )}
           </>
@@ -196,7 +211,7 @@ export function ConnectionPanel(props: PanelProps) {
     ['API', snapshot?.api], ['Kubernetes', snapshot?.kubernetes], ['Metrics', snapshot?.metrics], ['Monitoring', snapshot?.prometheus],
   ] as const;
   const statuses = checks.map(([name, check]) => ({ name, check, value: check?.state ?? (name === 'Monitoring' && !connection?.prometheusUrl ? 'NOT_CONFIGURED' : 'NOT_CHECKED') }));
-  const problems = statuses.filter(item => item.check && !['READY', 'NOT_CONFIGURED'].includes(item.value));
+  const readiness = classifyTargetReadiness(connection, snapshot, now);
   const unavailable = <span aria-label="Unavailable" title="No valid observation">—</span>;
   return <div className={styles.overview}>
     <div className={styles.controls}>
@@ -210,7 +225,35 @@ export function ConnectionPanel(props: PanelProps) {
     {!connection && <div><p role="status" className={styles.checked}>{error ? 'Connection settings are unavailable.' : 'Loading connection settings…'}</p>{error && <Button onClick={() => void load()}>Retry connection settings</Button>}</div>}
     {pending && <p role="status" className={styles.checked}>Inspecting endpoints from the platform…</p>}
     {stale && <Notice title="Snapshot is stale">These values are more than 30 seconds old. Refresh to get a current observation.</Notice>}
-    {problems.length > 0 && <Notice title="Some data is unavailable" tone={problems.some(item => tone(item.value) === 'danger') ? 'error' : 'info'}>{problems.map(item => `${item.name}: ${label(item.value)}`).join(' · ')}. {snapshot?.kubernetes.state !== 'READY' ? <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Review connection settings</Link> : 'Open diagnostics for the source.'}</Notice>}
+    {readiness.backendDestinationPolicyDenied && (
+      <Notice title="Platform API probe blocked by backend destination policy" tone="info">
+        Direct HTTP probing from the LoadPilot host is denied by destination policy (<code>DESTINATION_DENIED</code>). This is expected for worker-only private targets reached solely from the k6 worker cluster; Kubernetes inspection, PodMetrics, and k6 execution remain independent.
+      </Notice>
+    )}
+    {readiness.expiredInspectionScopes.length > 0 && (
+      <Notice title="Read-only inspection credential expired" tone="error">
+        Expired scope: {readiness.expiredInspectionScopes.join(' & ')}. Read-only inspection tokens expire independently of k6 worker token auto-renewal; HTTP-only k6 jobs are not blocked, while live metrics and windowed resource SLOs require refreshing the inspection token in{' '}
+        <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Settings</Link>.
+      </Notice>
+    )}
+    {(readiness.workerCredential.state === 'EXPIRED' || readiness.workerCredential.state === 'EXPIRING_SOON') && (
+      <Notice
+        title={readiness.workerCredential.state === 'EXPIRED' ? 'Worker execution credential expired' : 'Worker execution credential expires soon'}
+        tone={readiness.workerCredential.state === 'EXPIRED' ? 'error' : 'info'}
+      >
+        The k6 worker execution token {readiness.workerCredential.state === 'EXPIRED' ? 'expired' : 'expires'}
+        {readiness.workerCredential.expiresAt ? ` at ${formatUtcDateTime(readiness.workerCredential.expiresAt)}` : ''}. Renew it separately from read-only inspection in{' '}
+        <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Settings</Link> (or verify automatic worker token renewal).
+      </Notice>
+    )}
+    {readiness.otherProblems.length > 0 && (
+      <Notice title="Some inspection endpoints need attention" tone={readiness.otherProblems.some(item => tone(item.state, item.name) === 'danger') ? 'error' : 'info'}>
+        {readiness.otherProblems.map(item => `${item.name}: ${label(item.state)}`).join(' · ')}.{' '}
+        {snapshot?.kubernetes.state !== 'READY'
+          ? <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Review connection settings</Link>
+          : 'Open connection diagnostics below for source details.'}
+      </Notice>
+    )}
     <dl className={styles.metrics} data-stale={stale} aria-label="Current selected-container resources">
       <div className={styles.metric}><dt><Icon name="grid" width={14} height={14} />Ready Pods</dt><dd>{summary?.totalPods != null ? <>{summary.readyPods}<small>/ {summary.totalPods}</small></> : unavailable}</dd></div>
       <div className={styles.metric}><dt><Icon name="chart" width={14} height={14} />CPU usage</dt><dd>{summary?.cpuMillicores != null ? <>{number(summary.cpuMillicores)}<small>mCPU</small></> : unavailable}</dd></div>
@@ -218,7 +261,7 @@ export function ConnectionPanel(props: PanelProps) {
       <div className={styles.metric}><dt><Icon name="refresh" width={14} height={14} />Restarts</dt><dd>{summary?.restarts != null ? number(summary.restarts) : unavailable}</dd></div>
     </dl>
     <div className={styles.statusRow} aria-label="Connection status">
-      {statuses.map(({ name, value }) => <span key={name} className={styles.status} data-tone={pending ? 'warning' : tone(value)}>{name === 'Monitoring' ? 'Prometheus' : name === 'Kubernetes' ? 'K8s API' : name}<strong>{pending ? 'Connecting' : label(value)}</strong></span>)}
+      {statuses.map(({ name, value }) => <span key={name} className={styles.status} data-tone={pending ? 'warning' : tone(value, name)}>{name === 'Monitoring' ? 'Prometheus' : name === 'Kubernetes' ? 'K8s API' : name}<strong>{pending ? 'Connecting' : label(value)}</strong></span>)}
     </div>
     <section className={styles.resourcePanel} aria-labelledby="resource-usage-title">
       <div className={styles.panelHeading}>
@@ -242,7 +285,7 @@ export function ConnectionPanel(props: PanelProps) {
       <summary>Connection diagnostics</summary>
       {!snapshot && <p className={styles.checked}>No inspection run yet.</p>}
       {!!connection?.revision && <p className={styles.chartScope}>Kubernetes endpoint: {connection.kubernetesUrl}</p>}
-      <div className={styles.diagnostics}>{checks.map(([name, check]) => check && <article key={name} data-tone={tone(check.state)}><h3>{name === 'API' ? 'Platform API probe' : name}: {label(check.state)}</h3><p>{check.message}{name === 'API' && ['DESTINATION_DENIED', 'OFFLINE', 'TIMEOUT'].includes(check.state) ? ' (Note: this probes the target URL from the LoadPilot host; worker-only private targets are reached from the k6 worker cluster separately.)' : ''}</p><small>Source: {check.source} · <time dateTime={check.checkedAt}>{new Date(check.checkedAt).toLocaleString('en-GB', { timeZone: 'UTC' })}</time></small></article>)}</div>
+      <div className={styles.diagnostics}>{checks.map(([name, check]) => check && <article key={name} data-tone={tone(check.state, name)}><h3>{name === 'API' ? 'Platform API probe' : name}: {label(check.state)}</h3><p>{check.message}{name === 'API' && ['DESTINATION_DENIED', 'OFFLINE', 'TIMEOUT'].includes(check.state) ? ' (Note: this probes the target URL from the LoadPilot host; worker-only private targets are reached from the k6 worker cluster separately.)' : ''}</p><small>Source: {check.source} · <time dateTime={check.checkedAt}>{new Date(check.checkedAt).toLocaleString('en-GB', { timeZone: 'UTC' })}</time></small></article>)}</div>
       {snapshot?.telemetry?.detail && <p className={styles.chartScope}>{snapshot.telemetry.detail}</p>}
       {snapshot?.workload && <div className={styles.rollout}><span>Replicas: {number(snapshot.workload.readyReplicas)} ready / {number(snapshot.workload.desiredReplicas)} desired / {number(snapshot.workload.availableReplicas)} available</span><span>Updated replicas: {number(snapshot.workload.updatedReplicas)}</span><span>Generation: {number(snapshot.workload.observedGeneration)} observed / {number(snapshot.workload.generation)} desired</span></div>}
     </details>

@@ -532,4 +532,31 @@ class StartFlowIntegrationTest {
       .andExpect(jsonPath("$.message", containsString("5000 ms")))
       .andExpect(jsonPath("$.message", containsString("2000 ms")));
  }
+
+ @Test void expiredReadOnlyInspectionTokenDoesNotBlockHttpOnlyStartWhileResourceReadinessExplainsExpiry() throws Exception {
+  var request = input();
+  UUID snapshotId = request.snapshotId();
+  UUID targetId = snapshots.get(snapshotId).inputs().target().id();
+  Instant now = Instant.now();
+  var expiredCheck = new Inspection.Check(
+      "TOKEN_EXPIRED",
+      "Inspection bearer token for Kubernetes apps/v1 and core/v1 expired at 2026-12-19T17:18:57Z UTC. Refresh the read-only inspection credential separately from the worker credential.",
+      now, "Kubernetes apps/v1 and core/v1", 401);
+  var unavailableMetrics = new Inspection.Check("UNAVAILABLE", "Resource metrics need a successful Kubernetes inspection.", now, "Kubernetes PodMetrics", null);
+  when(inspector.resources(targetId)).thenReturn(new Inspection(targetId, 1, 1, now, null, expiredCheck, unavailableMetrics, null, null, List.of()));
+
+  // Resource-SLO preflight must refuse and preserve the specific TOKEN_EXPIRED guidance.
+  mvc.perform(get("/api/experiments/runs/resource-readiness?snapshotId=" + snapshotId))
+      .andExpect(status().isOk())
+      .andExpect(jsonPath("$.state").value("FORBIDDEN"))
+      .andExpect(jsonPath("$.reason", containsString("expired at 2026-12-19T17:18:57Z UTC")))
+      .andExpect(jsonPath("$.reason", containsString("HTTP-only runs are unaffected")));
+
+  // HTTP-only start readiness and run queuing must remain unaffected while the worker credential is valid.
+  mvc.perform(get("/api/experiments/runs/start-readiness?snapshotId=" + snapshotId))
+      .andExpect(status().isOk())
+      .andExpect(jsonPath("$.gate").value("READY"));
+  UUID runId = start(request);
+  assertThat(runs.get(runId).status()).isEqualTo(RunLifecycle.Status.QUEUED);
+ }
 }

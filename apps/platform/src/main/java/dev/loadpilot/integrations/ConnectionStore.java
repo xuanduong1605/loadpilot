@@ -65,10 +65,16 @@ public class ConnectionStore {
         }
     }
     public record WorkerView(long revision, long version, String url, String ca, String namespace,
-                             String accountName, String accountUid, boolean legacy, boolean inherited) {
+                             String accountName, String accountUid, boolean legacy, boolean inherited,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) Instant tokenExpiresAt,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean tokenExpiringSoon) {
+        public WorkerView(long revision, long version, String url, String ca, String namespace,
+                          String accountName, String accountUid, boolean legacy, boolean inherited) {
+            this(revision, version, url, ca, namespace, accountName, accountUid, legacy, inherited, null, null);
+        }
         public WorkerView(long revision, long version, String url, String ca, String namespace,
                           String accountName, String accountUid, boolean legacy) {
-            this(revision, version, url, ca, namespace, accountName, accountUid, legacy, false);
+            this(revision, version, url, ca, namespace, accountName, accountUid, legacy, false, null, null);
         }
     }
     public record Material(long revision, String kubernetesUrl, String kubernetesCa, String kubernetesToken,
@@ -95,13 +101,27 @@ public class ConnectionStore {
         var target = targets.get(id);
         Stored stored = read(id);
         var execution = readWorker(id);
-        var worker = execution == null ? null : execution.view;
+        Instant soon = Instant.now().plusSeconds(900);
+        WorkerView worker = null;
+        if (execution != null) {
+            var base = execution.view;
+            Instant workerExp = cipher.available()
+                    ? JwtExpiry.extractExpiry(openInspectionToken(execution.token, id + (base.legacy() ? ":kube" : ":execution")))
+                    : null;
+            worker = new WorkerView(base.revision(), base.version(), base.url(), base.ca(), base.namespace(),
+                    base.accountName(), base.accountUid(), base.legacy(), base.inherited(),
+                    workerExp, workerExp != null ? !workerExp.isAfter(soon) : null);
+        }
         View projectView = (stored == null || worker == null) && projects != null
                 ? projects.readConnectionViewForNamespace(target.namespace()) : null;
         if (worker == null && projectView != null && projectView.worker() != null) {
             var pw = projectView.worker();
-            worker = pw.inherited() ? pw : new WorkerView(pw.revision(), pw.version(), pw.url(), pw.ca(),
-                    pw.namespace(), pw.accountName(), pw.accountUid(), pw.legacy(), true);
+            Instant workerExp = cipher.available() && projects != null
+                    ? projects.readWorkerTokenExpiryForNamespace(target.namespace())
+                    : null;
+            worker = new WorkerView(pw.revision(), pw.version(), pw.url(), pw.ca(),
+                    pw.namespace(), pw.accountName(), pw.accountUid(), pw.legacy(), true,
+                    workerExp, workerExp != null ? !workerExp.isAfter(soon) : null);
         }
         if (stored == null) {
             if (projectView != null && projectView.hasKubernetesToken()) {
@@ -114,7 +134,6 @@ public class ConnectionStore {
                         promExp = JwtExpiry.extractExpiry(mat.prometheusToken());
                     }
                 }
-                Instant soon = Instant.now().plusSeconds(900);
                 return new View(projectView.revision(), projectView.kubernetesUrl(), projectView.kubernetesCa(),
                         projectView.hasKubernetesToken(), projectView.prometheusUrl(), projectView.prometheusCa(),
                         projectView.hasPrometheusToken(), projectView.updatedAt(), worker, true,
@@ -125,7 +144,6 @@ public class ConnectionStore {
         }
         Instant kubeExp = cipher.available() ? JwtExpiry.extractExpiry(openInspectionToken(stored.kubeToken, id + ":kube")) : null;
         Instant promExp = cipher.available() ? JwtExpiry.extractExpiry(openInspectionToken(stored.promToken, id + ":prom")) : null;
-        Instant soon = Instant.now().plusSeconds(900);
         return new View(stored.revision, stored.kubeUrl, stored.kubeCa, !stored.kubeToken.isEmpty(),
                 stored.promUrl, stored.promCa, !stored.promToken.isEmpty(), stored.updated, worker, false,
                 kubeExp, kubeExp != null ? !kubeExp.isAfter(soon) : null,

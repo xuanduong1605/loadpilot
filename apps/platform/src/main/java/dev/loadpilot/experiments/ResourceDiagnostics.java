@@ -73,8 +73,21 @@ public class ResourceDiagnostics {
     }
 
     private static boolean denied(Inspection.Check check) {
-        return check != null && ("FORBIDDEN".equals(check.state()) || "UNAUTHORIZED".equals(check.state())
+        return check != null && ("TOKEN_EXPIRED".equals(check.state()) || "FORBIDDEN".equals(check.state())
+                || "UNAUTHORIZED".equals(check.state())
                 || Integer.valueOf(403).equals(check.httpStatus()) || Integer.valueOf(401).equals(check.httpStatus()));
+    }
+
+    private static String expiredInspectionReason(Inspection data) {
+        if (data.kubernetes() != null && "TOKEN_EXPIRED".equals(data.kubernetes().state())
+                && data.kubernetes().message() != null && !data.kubernetes().message().isBlank()) {
+            return data.kubernetes().message() + " HTTP-only runs are unaffected; windowed resource SLOs require a fresh read-only inspection token.";
+        }
+        if (data.metrics() != null && "TOKEN_EXPIRED".equals(data.metrics().state())
+                && data.metrics().message() != null && !data.metrics().message().isBlank()) {
+            return data.metrics().message() + " HTTP-only runs are unaffected; windowed resource SLOs require a fresh read-only inspection token.";
+        }
+        return null;
     }
 
     static Check classify(ExperimentSnapshots.TargetInput target, Inspection data, Instant now) {
@@ -83,7 +96,17 @@ public class ResourceDiagnostics {
         if (data == null) return scoped(State.UNAVAILABLE, now, null, source, target);
         if (!target.id().equals(data.targetId()) || target.revision() != data.targetRevision())
             return scoped(State.SCOPE_CHANGED, now, null, source, target);
-        if (denied(data.kubernetes()) || denied(data.metrics())) return scoped(State.FORBIDDEN, now, null, source, target);
+        if (denied(data.kubernetes()) || denied(data.metrics())) {
+            String expiredReason = expiredInspectionReason(data);
+            if (expiredReason != null) {
+                return new Check(State.FORBIDDEN, now, null, source,
+                        target == null ? null : target.namespace(),
+                        target == null ? null : target.deployment(),
+                        target == null ? null : target.container(),
+                        expiredReason);
+            }
+            return scoped(State.FORBIDDEN, now, null, source, target);
+        }
         if (data.kubernetes() == null || !"READY".equals(data.kubernetes().state()) || data.metrics() == null
                 || !("READY".equals(data.metrics().state()) || "INCOMPLETE".equals(data.metrics().state())))
             return scoped(State.UNAVAILABLE, now, null, source, target);
