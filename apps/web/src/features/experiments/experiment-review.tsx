@@ -23,6 +23,7 @@ import {
   isVerificationActive,
   isVerifiedForSnapshotProfile,
   shouldAutoTriggerVerification,
+  verificationFailureDiagnosis,
   verificationStatusPresentation,
   type SnapshotRuntimeVerificationStatus,
 } from './runtime-verification';
@@ -536,12 +537,20 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
                       {req?.status === 'VERIFYING' && (
                         <p>The enrolled worker is running all 10 signed runtime probes locally on K3s. Readiness will refresh automatically once the signed receipt is validated; load tests will not start automatically.</p>
                       )}
-                      {req && (req.status === 'FAILED' || req.status === 'INTERRUPTED' || req.status === 'EXPIRED') && (
-                        <p>
-                          {req.resultDetail ?? 'Automatic verification did not produce a valid signed receipt.'}
-                          {req.resultCode && <> (<code>{req.resultCode}</code>)</>}
-                        </p>
-                      )}
+                      {(() => {
+                        const diagnosis = verificationFailureDiagnosis(req, verification.workerOnline);
+                        if (!diagnosis) return null;
+                        return (
+                          <>
+                            <p>
+                              {diagnosis.phaseLabel && <><strong>Phase:</strong> {diagnosis.phaseLabel} · </>}
+                              {diagnosis.summary}
+                              {diagnosis.code && <> (<code>{diagnosis.code}</code>)</>}
+                            </p>
+                            <p>{diagnosis.guidance}</p>
+                          </>
+                        );
+                      })()}
                       {verificationError && <p role="alert">{verificationError}</p>}
                       <div className={summary.actions}>
                         <Button

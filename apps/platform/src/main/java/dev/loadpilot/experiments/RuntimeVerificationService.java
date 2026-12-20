@@ -1,5 +1,6 @@
 package dev.loadpilot.experiments;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.integrations.ConnectionProblem;
@@ -56,11 +57,22 @@ public class RuntimeVerificationService {
             String profileSha256,
             String receiptBase64,
             String receiptSha256,
-            String code
+            String code,
+            String phase,
+            @JsonAlias("detail") String reason
     ) {
+        public ResultSubmission(
+                String status,
+                String profileSha256,
+                String receiptBase64,
+                String receiptSha256,
+                String code) {
+            this(status, profileSha256, receiptBase64, receiptSha256, code, null, null);
+        }
+
         @Override public String toString() {
             return "ResultSubmission[status=" + status + ", profileSha256=" + profileSha256
-                    + ", receiptSha256=" + receiptSha256 + ", code=" + code + "]";
+                    + ", receiptSha256=" + receiptSha256 + ", code=" + code + ", phase=" + phase + "]";
         }
     }
 
@@ -81,6 +93,7 @@ public class RuntimeVerificationService {
             Instant leaseExpiresAt,
             Instant completedAt,
             @JsonInclude(JsonInclude.Include.NON_NULL) String resultCode,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String resultPhase,
             @JsonInclude(JsonInclude.Include.NON_NULL) String resultDetail,
             @JsonInclude(JsonInclude.Include.NON_NULL) Instant receiptValidUntil,
             @JsonInclude(JsonInclude.Include.NON_NULL) Integer receiptVerifiedNodes
@@ -112,6 +125,7 @@ public class RuntimeVerificationService {
             Instant leaseExpiresAt,
             String reviewJson,
             String resultCode,
+            String resultPhase,
             String resultDetail,
             String receiptSha256,
             UUID receiptVerificationId,
@@ -125,7 +139,7 @@ public class RuntimeVerificationService {
         RequestView toView() {
             return new RequestView(id, workerId, runnerNamespace, snapshotId, targetId, profileSha256,
                     status, attemptNumber, triggerSource, createdAt, claimedAt, leaseExpiresAt, completedAt,
-                    resultCode, resultDetail, receiptValidUntil, receiptVerifiedNodes);
+                    resultCode, resultPhase, resultDetail, receiptValidUntil, receiptVerifiedNodes);
         }
     }
 
@@ -474,14 +488,14 @@ public class RuntimeVerificationService {
             }
             if (!"SUCCEEDED".equals(submittedStatus)) {
                 String safeCode = sanitizeCode(submission.code(), "FAILED".equals(submittedStatus) ? "VERIFICATION_FAILED" : "INTERRUPTED");
-                String detail = "INTERRUPTED".equals(submittedStatus)
-                        ? "Worker verification was interrupted before completion."
-                        : "Worker runtime verification failed (" + safeCode + ").";
+                String safePhase = sanitizePhase(submission.phase());
+                String safeReason = sanitizeFailureReason(submission.reason());
+                String detail = formatWorkerFailureDetail(submittedStatus, safeCode, safePhase, safeReason);
                 db.update("""
                         UPDATE runtime_verification_request
-                        SET status=?, result_code=?, result_detail=?, completed_at=?, updated_at=?
+                        SET status=?, result_code=?, result_phase=?, result_detail=?, completed_at=?, updated_at=?
                         WHERE id=?
-                        """, submittedStatus, safeCode, detail,
+                        """, submittedStatus, safeCode, safePhase, detail,
                         OffsetDateTime.ofInstant(now, ZoneOffset.UTC), OffsetDateTime.ofInstant(now, ZoneOffset.UTC), requestId);
                 audit(authenticated.workerId(), "RUNTIME_VERIFICATION_" + submittedStatus, safeCode);
                 return new LockCheck(null, new SubmissionOutcome(200, safeCode, detail, findById(requestId).map(RequestRow::toView).orElse(null)));
@@ -586,6 +600,7 @@ public class RuntimeVerificationService {
                     UPDATE runtime_verification_request
                     SET status = 'SUCCEEDED',
                         result_code = 'VERIFIED',
+                        result_phase = NULL,
                         result_detail = ?,
                         receipt_sha256 = ?,
                         receipt_verification_id = ?,
@@ -769,11 +784,13 @@ public class RuntimeVerificationService {
             }
             var row = rows.getFirst();
             if ("VERIFYING".equals(row.status())) {
+                String phase = "RUNTIME_STATE_CHANGED".equals(code) || "ACTIVE_EGRESS_POLICY".equals(code) || "RUNTIME_UNAVAILABLE".equals(code)
+                        ? "CLUSTER_ADMISSION" : "RECEIPT_VALIDATION";
                 db.update("""
                         UPDATE runtime_verification_request
-                        SET status = 'FAILED', result_code = ?, result_detail = ?, completed_at = ?, updated_at = ?
+                        SET status = 'FAILED', result_code = ?, result_phase = ?, result_detail = ?, completed_at = ?, updated_at = ?
                         WHERE id = ?
-                        """, code, detail,
+                        """, code, phase, detail,
                         OffsetDateTime.ofInstant(now, ZoneOffset.UTC), OffsetDateTime.ofInstant(now, ZoneOffset.UTC), requestId);
                 audit(authenticated.workerId(), "RUNTIME_VERIFICATION_REJECTED", code);
             }
@@ -843,6 +860,51 @@ public class RuntimeVerificationService {
         return upper.matches("[A-Z0-9_]{1,64}") ? upper : fallback;
     }
 
+    private static String sanitizePhase(String phase) {
+        if (phase == null || phase.isBlank()) return null;
+        String normalized = phase.trim().toUpperCase(Locale.ROOT).replace('-', '_').replace(' ', '_');
+        return normalized.matches("[A-Z0-9_]{1,64}") ? normalized : null;
+    }
+
+    private static String sanitizeFailureReason(String reason) {
+        if (reason == null || reason.isBlank()) return null;
+        String clean = reason.replaceAll("[\\r\\n\\t]+", " ").trim();
+        if (clean.isEmpty()) return null;
+        // Never persist bearer tokens, JWTs, PEM blocks, or key material in operator diagnostics.
+        if (clean.contains("-----BEGIN") || clean.matches("(?i).*\\bbearer\\s+\\S+.*")
+                || clean.matches(".*\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}.*")) {
+            return null;
+        }
+        return clean.length() > 200 ? clean.substring(0, 200) : clean;
+    }
+
+    private static String formatWorkerFailureDetail(String submittedStatus, String safeCode, String safePhase, String safeReason) {
+        if ("INTERRUPTED".equals(submittedStatus)) {
+            if (safePhase != null && safeReason != null) {
+                return "Worker verification interrupted during " + safePhase + ": " + safeReason;
+            }
+            if (safePhase != null) {
+                return "Worker verification interrupted during " + safePhase + ".";
+            }
+            return safeReason != null
+                    ? "Worker verification interrupted: " + safeReason
+                    : "Worker verification was interrupted before completion.";
+        }
+        if (safePhase != null && safeReason != null) {
+            return "Worker verification failed during " + safePhase + ": " + safeReason;
+        }
+        if (safePhase != null) {
+            return "Worker verification failed during " + safePhase + ".";
+        }
+        if (safeReason != null) {
+            return "Worker verification failed: " + safeReason;
+        }
+        if ("VERIFICATION_FAILED".equals(safeCode)) {
+            return "Worker runtime verification failed before producing a signed receipt. Check worker cluster reachability, private target route availability, and active egress policies on the verifier host.";
+        }
+        return "Worker runtime verification failed (" + safeCode + ").";
+    }
+
     private static String sanitizeMessage(String message, String fallback) {
         if (message == null || message.isBlank()) return fallback;
         String clean = message.replaceAll("[\\r\\n\\t]+", " ").trim();
@@ -878,6 +940,7 @@ public class RuntimeVerificationService {
                 toInstant(rs.getObject("lease_expires_at", OffsetDateTime.class)),
                 rs.getString("review_json"),
                 rs.getString("result_code"),
+                rs.getString("result_phase"),
                 rs.getString("result_detail"),
                 rs.getString("receipt_sha256"),
                 rs.getObject("receipt_verification_id", UUID.class),

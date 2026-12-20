@@ -338,6 +338,10 @@ class RuntimeVerificationIntegrationTest {
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.code").value("SIGNATURE_INVALID"));
         assertThat(Files.exists(RECEIPT_DIR.resolve(profileSha + ".json"))).isFalse();
+        mvc.perform(get("/api/experiments/snapshots/" + snapshotId + "/runtime-verification"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.request.resultCode").value("SIGNATURE_INVALID"))
+                .andExpect(jsonPath("$.request.resultPhase").value("RECEIPT_VALIDATION"));
 
         // 8. Enqueue fresh attempt, claim, test cluster state drift rejection (409), then succeed on clean attempt.
         String retry1 = mvc.perform(post("/api/experiments/snapshots/" + snapshotId + "/runtime-verification")
@@ -369,6 +373,10 @@ class RuntimeVerificationIntegrationTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("RUNTIME_STATE_CHANGED"));
         assertThat(Files.exists(RECEIPT_DIR.resolve(profileSha + ".json"))).isFalse();
+        mvc.perform(get("/api/experiments/snapshots/" + snapshotId + "/runtime-verification"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.request.resultCode").value("RUNTIME_STATE_CHANGED"))
+                .andExpect(jsonPath("$.request.resultPhase").value("CLUSTER_ADMISSION"));
 
         // 9. Restore matching state, enqueue attempt 3, claim, and publish valid signed receipt -> 200 OK & readiness READY!
         LIVE_STATE.set(STATE_HASH);
@@ -477,5 +485,58 @@ class RuntimeVerificationIntegrationTest {
                         .contentType("application/json")
                         .content("{\"protocolVersion\":1,\"workerId\":\"" + workerId + "\",\"issuerKeyId\":\"" + keyId + "\",\"verifierSha256\":\"" + VERIFIER_SHA + "\"}"))
                 .andExpect(status().isNoContent());
+
+        // 12. Worker-reported FAILED phase/reason is persisted cleanly, redacts token-like secrets,
+        //     and preserves backward compatibility with bare VERIFICATION_FAILED submissions.
+        String phaseRetry = mvc.perform(post("/api/experiments/snapshots/" + snapshotId + "/runtime-verification")
+                        .with(csrf()).contentType("application/json").content("{\"force\":true}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String phaseReqId = json.readTree(phaseRetry).path("request").path("id").asText();
+        mvc.perform(post("/api/workers/runtime-verification/v1/claim")
+                        .header("Authorization", "Bearer " + rotatedToken)
+                        .contentType("application/json")
+                        .content("{\"protocolVersion\":1,\"workerId\":\"" + workerId + "\",\"issuerKeyId\":\"" + keyId + "\",\"verifierSha256\":\"" + VERIFIER_SHA + "\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(put("/api/workers/runtime-verification/v1/leases/" + phaseReqId + "/result")
+                        .header("Authorization", "Bearer " + rotatedToken)
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(Map.of(
+                                "status", "FAILED",
+                                "code", "VERIFICATION_FAILED",
+                                "phase", "target-reachability",
+                                "reason", "Private target route timed out during canary check"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("VERIFICATION_FAILED"));
+        mvc.perform(get("/api/experiments/snapshots/" + snapshotId + "/runtime-verification"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.request.status").value("FAILED"))
+                .andExpect(jsonPath("$.request.resultPhase").value("TARGET_REACHABILITY"))
+                .andExpect(jsonPath("$.request.resultDetail").value("Worker verification failed during TARGET_REACHABILITY: Private target route timed out during canary check"));
+
+        // Token-like reason is redacted rather than persisted, while bare VERIFICATION_FAILED still yields bounded guidance.
+        String secretRetry = mvc.perform(post("/api/experiments/snapshots/" + snapshotId + "/runtime-verification")
+                        .with(csrf()).contentType("application/json").content("{\"force\":true}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String secretReqId = json.readTree(secretRetry).path("request").path("id").asText();
+        mvc.perform(post("/api/workers/runtime-verification/v1/claim")
+                        .header("Authorization", "Bearer " + rotatedToken)
+                        .contentType("application/json")
+                        .content("{\"protocolVersion\":1,\"workerId\":\"" + workerId + "\",\"issuerKeyId\":\"" + keyId + "\",\"verifierSha256\":\"" + VERIFIER_SHA + "\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(put("/api/workers/runtime-verification/v1/leases/" + secretReqId + "/result")
+                        .header("Authorization", "Bearer " + rotatedToken)
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(Map.of(
+                                "status", "FAILED",
+                                "code", "VERIFICATION_FAILED",
+                                "reason", "Upstream rejected Bearer secret-token-123"))))
+                .andExpect(status().isOk());
+        String statusAfterSecret = mvc.perform(get("/api/experiments/snapshots/" + snapshotId + "/runtime-verification"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.request.resultCode").value("VERIFICATION_FAILED"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(statusAfterSecret).doesNotContain("secret-token-123").doesNotContain("Bearer");
+        assertThat(json.readTree(statusAfterSecret).path("request").path("resultDetail").asText())
+                .contains("worker cluster reachability");
     }
 }

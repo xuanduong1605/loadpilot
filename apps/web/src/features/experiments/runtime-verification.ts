@@ -21,6 +21,7 @@ export interface RuntimeVerificationRequest {
   leaseExpiresAt: string | null;
   completedAt: string | null;
   resultCode?: string | null;
+  resultPhase?: string | null;
   resultDetail?: string | null;
   receiptValidUntil?: string | null;
   receiptVerifiedNodes?: number | null;
@@ -115,4 +116,74 @@ export function formatElapsedSince(iso: string | null | undefined, nowMs = Date.
   const mins = Math.floor(totalSeconds / 60);
   const secs = totalSeconds % 60;
   return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+export interface VerificationFailureDiagnosis {
+  phaseLabel: string | null;
+  summary: string;
+  guidance: string;
+  code: string | null;
+}
+
+function formatPhaseLabel(phase: string | null | undefined): string | null {
+  if (!phase || !phase.trim()) return null;
+  const normalized = phase.trim().toUpperCase();
+  const known: Record<string, string> = {
+    CLUSTER_ADMISSION: 'Cluster admission',
+    RECEIPT_VALIDATION: 'Receipt validation',
+    PREPARE: 'Probe preparation',
+    CANARY: 'Canary reachability',
+    TARGET_REACHABILITY: 'Target reachability',
+    PROBE_EXECUTION: 'Runtime probes',
+    CAPTURE: 'Evidence capture',
+    SIGN: 'Receipt signing',
+    PUBLISH: 'Receipt publication',
+    CLEANUP: 'Probe cleanup',
+  };
+  if (known[normalized]) return known[normalized];
+  return normalized
+    .toLowerCase()
+    .split('_')
+    .filter(Boolean)
+    .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+export function verificationFailureDiagnosis(
+  request: RuntimeVerificationRequest | null | undefined,
+  workerOnline: boolean,
+): VerificationFailureDiagnosis | null {
+  if (!request || !['FAILED', 'INTERRUPTED', 'EXPIRED'].includes(request.status)) {
+    return null;
+  }
+  const code = request.resultCode?.trim() || null;
+  const phaseLabel = formatPhaseLabel(request.resultPhase);
+  const rawDetail = request.resultDetail?.trim() || '';
+  const summary = rawDetail || (
+    request.status === 'EXPIRED'
+      ? 'Verification lease expired before the worker reported a signed receipt.'
+      : request.status === 'INTERRUPTED'
+        ? 'Automatic verification was interrupted before completing all probes.'
+        : 'Automatic verification did not produce a valid signed receipt.'
+  );
+
+  let guidance: string;
+  if (!workerOnline) {
+    guidance = 'The enrolled verifier worker has not polled recently. Check worker reachability, the verifier service/timer on the worker host, and HTTPS connectivity to LoadPilot, then retry.';
+  } else if (request.status === 'EXPIRED' || code === 'LEASE_EXPIRED') {
+    guidance = 'Confirm the verifier worker finished cleanup in the worker namespace and has low-latency cluster API access, then retry automatic verification.';
+  } else if (code === 'ACTIVE_EGRESS_POLICY' || code === 'RUNTIME_STATE_CHANGED' || request.resultPhase === 'CLUSTER_ADMISSION') {
+    guidance = 'Wait for any active probe NetworkPolicy cleanup in the worker namespace, confirm cluster nodes and CNI state are stable, and retry.';
+  } else if (code === 'SIGNATURE_INVALID' || code === 'PROFILE_MISMATCH' || code === 'RECEIPT_DIGEST_MISMATCH' || request.resultPhase === 'RECEIPT_VALIDATION') {
+    guidance = 'Confirm the enrolled worker public key matches the worker signing key and that the target/runtime policy did not change mid-verification, then retry.';
+  } else {
+    guidance = 'Verify worker cluster reachability, private target route availability from the worker cluster, and verifier logs on the worker host. Read-only inspection tokens expire separately and do not block worker verification.';
+  }
+
+  return {
+    phaseLabel,
+    summary,
+    guidance,
+    code: code && !summary.includes(`(${code})`) ? code : null,
+  };
 }

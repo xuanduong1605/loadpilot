@@ -5,6 +5,7 @@ import {
   isVerificationActive,
   isVerifiedForSnapshotProfile,
   shouldAutoTriggerVerification,
+  verificationFailureDiagnosis,
   verificationStatusPresentation,
 } from '../apps/web/src/features/experiments/runtime-verification.ts';
 
@@ -87,4 +88,49 @@ test('isVerifiedForSnapshotProfile enforces exact profile match and presentation
   assert.deepEqual(verificationStatusPresentation({ ...succeeded, status: 'EXPIRED' }, false), { label: 'Expired', tone: 'warning' });
   assert.deepEqual(verificationStatusPresentation({ ...succeeded, status: 'FAILED' }, false), { label: 'Verification failed', tone: 'danger' });
   assert.equal(formatElapsedSince('2026-12-19T10:00:00Z', Date.parse('2026-12-19T10:02:09Z')), '2:09');
+});
+
+test('verificationFailureDiagnosis formats bounded phases, deduplicates codes, and scopes recovery guidance', () => {
+  const baseFailed = {
+    id: 'req-fail', workerId: 'worker-one', runnerNamespace: 'loadpilot-worker',
+    snapshotId: 'snap-1', targetId: 't-1', profileSha256: 'a'.repeat(64),
+    status: 'FAILED', attemptNumber: 1, triggerSource: 'OPERATOR',
+    createdAt: '2026-12-20T00:00:00Z', claimedAt: '2026-12-20T00:00:05Z',
+    leaseExpiresAt: '2026-12-20T00:15:05Z', completedAt: '2026-12-20T00:01:00Z',
+    resultCode: 'VERIFICATION_FAILED',
+  };
+
+  // With worker-reported phase and reason
+  const withPhase = verificationFailureDiagnosis({
+    ...baseFailed,
+    resultPhase: 'TARGET_REACHABILITY',
+    resultDetail: 'Worker verification failed during TARGET_REACHABILITY: Private target route timed out',
+  }, true);
+  assert.equal(withPhase?.phaseLabel, 'Target reachability');
+  assert.equal(withPhase?.code, 'VERIFICATION_FAILED');
+  assert.match(withPhase?.guidance ?? '', /private target route/i);
+
+  // Deduplicates code when detail already embeds (VERIFICATION_FAILED)
+  const deduped = verificationFailureDiagnosis({
+    ...baseFailed,
+    resultDetail: 'Worker runtime verification failed (VERIFICATION_FAILED).',
+  }, true);
+  assert.equal(deduped?.code, null);
+
+  // Offline worker directs operator to worker reachability first
+  const offline = verificationFailureDiagnosis(baseFailed, false);
+  assert.match(offline?.guidance ?? '', /has not polled recently/i);
+
+  // Controller-side receipt validation phase
+  const receipt = verificationFailureDiagnosis({
+    ...baseFailed,
+    resultCode: 'SIGNATURE_INVALID',
+    resultPhase: 'RECEIPT_VALIDATION',
+    resultDetail: 'Uploaded receipt signature did not verify.',
+  }, true);
+  assert.equal(receipt?.phaseLabel, 'Receipt validation');
+  assert.match(receipt?.guidance ?? '', /public key/i);
+
+  // Non-failure returns null
+  assert.equal(verificationFailureDiagnosis({ ...baseFailed, status: 'SUCCEEDED' }, true), null);
 });
