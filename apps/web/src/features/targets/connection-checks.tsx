@@ -6,7 +6,7 @@ import type { ConnectionView, Inspection } from './connection-types';
 import { InspectionQueue } from './inspection-queue';
 import type { Target } from './types';
 
-export const MAX_CONCURRENT_INSPECTIONS = 2;
+const MAX_CONCURRENT_INSPECTIONS = 2;
 
 export type Check = {
   revision: number;

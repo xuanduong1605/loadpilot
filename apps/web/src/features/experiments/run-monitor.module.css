@@ -34,7 +34,6 @@
 }
 
 .statePair strong { color: var(--ink); font-weight: 600; }
-.stateDetail { color: var(--muted); font-size: var(--text-metadata); }
 
 .contextChip {
   display: inline-flex;

@@ -20,7 +20,7 @@ type ScriptDraft = {
 };
 const PAGE_SIZE = 20;
 
-export function extractGoalPaths(goal: string): string[] {
+function extractGoalPaths(goal: string): string[] {
   const found: string[] = [];
   const pattern = /(?:^|[\s"'`([,])(\/[^\s"'`)\],;:]*)/g;
   for (const match of goal.matchAll(pattern)) {

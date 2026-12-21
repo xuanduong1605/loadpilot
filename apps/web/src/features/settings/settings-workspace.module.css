@@ -99,15 +99,6 @@
   border-color: var(--action);
 }
 
-.compactControl {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--text-control);
-  color: var(--muted);
-  cursor: pointer;
-}
-
 .projectTag {
   display: inline-flex;
   align-items: center;

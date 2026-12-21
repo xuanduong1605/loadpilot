@@ -13,6 +13,7 @@ import java.security.*;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -165,7 +166,7 @@ public class ExperimentSnapshots {
                     LoadProfile.Mode.SINGLE_RUN,
                     LoadProfile.Shape.STEADY,
                     trialRate,
-                    java.util.List.of(new LoadProfile.Stage(base.settings().durationSeconds(), trialRate)),
+                    List.of(new LoadProfile.Stage(base.settings().durationSeconds(), trialRate)),
                     base.measurementSeconds());
             var trialBounds = new ExecutionBounds(
                     null,

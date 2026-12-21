@@ -14,6 +14,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -116,7 +117,7 @@ public class ProjectStore {
             if (tokenExpiresAt == null || tokenExpiresAt.isBlank()) return null;
             try {
                 return Instant.parse(tokenExpiresAt.trim());
-            } catch (java.time.format.DateTimeParseException invalid) {
+            } catch (DateTimeParseException invalid) {
                 throw ConnectionProblem.invalid();
             }
         }

@@ -16,6 +16,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -24,7 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class ConnectionStore {
-    private static final java.util.regex.Pattern K8S_SERVICE_PROXY_PATH = java.util.regex.Pattern.compile(
+    private static final Pattern K8S_SERVICE_PROXY_PATH = Pattern.compile(
             "^/api/v1/namespaces/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)/services/((?:(?:http|https):)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?::[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)?)/proxy/?$");
 
     record SharedPrometheusProxy(String namespace, String serviceTarget) {}

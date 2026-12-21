@@ -13,6 +13,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -1182,8 +1183,8 @@ public class MetricCatalogService {
                 Object raw = cpu ? row.getObject("cpu_millicores_sum") : row.getObject("memory_mib_sum");
                 Double val = raw == null ? null : ((Number) raw).doubleValue();
                 return new SeriesPoint(ts, val);
-            }, targetId, OffsetDateTime.ofInstant(start, java.time.ZoneOffset.UTC),
-                    OffsetDateTime.ofInstant(end, java.time.ZoneOffset.UTC));
+            }, targetId, OffsetDateTime.ofInstant(start, ZoneOffset.UTC),
+                    OffsetDateTime.ofInstant(end, ZoneOffset.UTC));
         } catch (Exception ignored) {
             return List.of();
         }

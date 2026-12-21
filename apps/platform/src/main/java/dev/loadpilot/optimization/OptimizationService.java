@@ -20,6 +20,7 @@ import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -143,7 +144,7 @@ public class OptimizationService {
         this.mutationAdapter = mutationAdapter;
     }
 
-    private <T> T inTx(java.util.function.Supplier<T> work) {
+    private <T> T inTx(Supplier<T> work) {
         return tx == null ? work.get() : tx.execute(status -> work.get());
     }
 

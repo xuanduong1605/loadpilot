@@ -711,20 +711,6 @@
   font-size: var(--text-code);
 }
 
-.subDisclosure {
-  border-top: 1px solid var(--line-subtle);
-  padding-top: 8px;
-}
-
-.subDisclosure summary {
-  cursor: pointer;
-  font-size: var(--text-metadata);
-  font-weight: 500;
-  color: var(--muted);
-}
-
-.subDisclosure summary:hover { color: var(--ink); }
-.disclosureField { margin-top: 8px; }
 .status { margin: 0; color: var(--muted); font-size: var(--text-metadata); line-height: 1.45; }
 
 @media (min-width: 901px) and (min-height: 600px) {
