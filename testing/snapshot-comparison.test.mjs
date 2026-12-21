@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changedScriptLines, evaluateRows, identityRows, policyRows } from '../apps/web/src/features/experiments/snapshot-comparison.ts';
+import { changedScriptLines, compactUtcOptionTime, evaluateRows, identityRows, policyRows, snapshotExportFilename } from '../apps/web/src/features/experiments/snapshot-comparison.ts';
 import { returnPath } from '../apps/web/src/lib/return-path.ts';
 
 const snapshot = {
@@ -42,4 +42,22 @@ test('sign-in preserves run and review query strings and rejects external redire
     assert.equal(returnPath(path), path);
   }
   assert.equal(returnPath('//example.test/'), '/');
+});
+
+test('snapshot export filename and compact UTC picker timestamp are human-readable', () => {
+  assert.equal(
+    snapshotExportFilename({
+      id: '11111111-1111-4111-8111-111111111111',
+      sha256: 'a'.repeat(64),
+      createdAt: '2026-12-21T07:45:23Z',
+      inputs: {
+        target: { id: 't1', name: 'Order Lab - Catalog', revision: 9, baseUrl: 'http://example', environment: 'DEVELOPMENT', namespace: 'ns', deployment: 'dep', container: 'c' },
+        scenario: { script: { scenarioId: 's1', name: 'Demo 54f002c — AI Check', version: 2, sha256: 'b'.repeat(64) } },
+        loadUnit: 'ITERATIONS_PER_SECOND',
+        settings: {},
+      },
+    }, 'candidate'),
+    'loadpilot-candidate-order-lab-catalog-demo-54f002c-ai-check-v2.json',
+  );
+  assert.equal(compactUtcOptionTime('2026-12-21T07:45:23Z'), '21 Dec 07:45 UTC');
 });

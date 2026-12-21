@@ -2,10 +2,12 @@ export type Snapshot = {
   id: string;
   sha256: string;
   createdAt: string;
+  displayName?: string | null;
   inputs: {
+    displayName?: string | null;
     mode?: string;
     target: { id: string; name: string; revision: number; baseUrl: string; environment: string; namespace: string; deployment: string; container: string };
-    scenario: { script: { scenarioId: string; name: string; version: number; sha256: string } };
+    scenario: { script: { scenarioId: string; name: string; version: number; sha256: string; source?: string } };
     loadUnit: string; executor?: string; measurementRate?: number;
     measurementSeconds?: number;
     settings: Record<string, number>;
@@ -15,7 +17,7 @@ export type Snapshot = {
   };
 };
 
-export type ComparisonRow = [string, (snapshot: Snapshot) => string, { comparable?: boolean; mono?: boolean }?];
+export type ComparisonRow = [string, (snapshot: Snapshot) => string, { comparable?: boolean; mono?: boolean; title?: (snapshot: Snapshot) => string | undefined }?];
 
 export const identityRows: ComparisonRow[] = [
   ['Service ID', item => item.inputs.target.id, { mono: true }],
@@ -47,13 +49,61 @@ export const policyRows: ComparisonRow[] = [
   ['Maximum attempts', item => String(item.inputs.executionBounds?.maximumAttemptsPerRun ?? '—')],
 ];
 
-export function evaluateRows(rows: ComparisonRow[], snapshots: [Snapshot | null, Snapshot | null]) {
+export type EvaluatedRow = {
+  label: string;
+  left: string;
+  right: string;
+  leftTitle?: string;
+  rightTitle?: string;
+  changed: boolean;
+  mono: boolean;
+};
+
+export function evaluateRows(rows: ComparisonRow[], snapshots: [Snapshot | null, Snapshot | null]): EvaluatedRow[] {
   return rows.map(([label, read, opts]) => {
     const left = snapshots[0] ? read(snapshots[0]) : '—';
     const right = snapshots[1] ? read(snapshots[1]) : '—';
     const changed = Boolean(snapshots[0] && snapshots[1] && opts?.comparable !== false && left !== right);
-    return { label, left, right, changed, mono: Boolean(opts?.mono) };
+    return {
+      label,
+      left,
+      right,
+      leftTitle: snapshots[0] ? opts?.title?.(snapshots[0]) : undefined,
+      rightTitle: snapshots[1] ? opts?.title?.(snapshots[1]) : undefined,
+      changed,
+      mono: Boolean(opts?.mono),
+    };
   });
+}
+
+function slugPart(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+}
+
+/** Build a human-readable reproducible export filename for a finalized snapshot. */
+export function snapshotExportFilename(snapshot: Snapshot, role?: 'baseline' | 'candidate'): string {
+  const service = slugPart(snapshot.inputs.target.name) || 'service';
+  const script = slugPart(snapshot.inputs.scenario.script.name) || 'script';
+  const version = `v${snapshot.inputs.scenario.script.version}`;
+  const prefix = role ? `${role}-` : '';
+  return `loadpilot-${prefix}${service}-${script}-${version}.json`;
+}
+
+/** Compact UTC timestamp ("21 Dec 07:45 UTC") that avoids clipping inside snapshot dropdowns. */
+export function compactUtcOptionTime(value: string): string {
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return value;
+  const date = new Date(time);
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'UTC',
+  }).formatToParts(date);
+  const pick = (type: string) => parts.find(p => p.type === type)?.value ?? '';
+  return `${pick('day')} ${pick('month')} ${pick('hour')}:${pick('minute')} UTC`;
 }
 
 /** Show the changed span in linear time, even for a long single-line script. */
