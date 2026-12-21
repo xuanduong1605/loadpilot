@@ -1,46 +1,60 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { StatusBadge } from '../../components/console-ui';
 import { Button, Notice } from '../../components/form-controls';
+import formStyles from '../../components/form-controls.module.css';
 import { Icon } from '../../components/icon';
-import { ApiError, api } from '../../lib/api';
+import { ApiError, api, mutate } from '../../lib/api';
 import { formatUtcDateTime } from '../../lib/format';
 import { cleanUserMessage } from '../../lib/user-errors';
 import type {
   CatalogMetric,
   MetricCatalog,
-  MetricCategory,
   MetricSeriesPoint,
   MetricSeriesResponse,
 } from './connection-types';
 import styles from './dynamic-metrics.module.css';
 
-type CategoryFilter = 'ALL' | MetricCategory;
+type WorkspaceTab = 'ALL' | 'APPLICATION' | 'RESOURCES' | 'K6';
 type TimeRange = '15m' | '1h' | '6h' | '24h';
 
 const RANGES: TimeRange[] = ['15m', '1h', '6h', '24h'];
 
-const CATEGORIES: { id: CategoryFilter; label: string }[] = [
+const TABS: { id: WorkspaceTab; label: string }[] = [
   { id: 'ALL', label: 'All' },
   { id: 'APPLICATION', label: 'Application' },
-  { id: 'CONTAINER', label: 'Container' },
-  { id: 'POD', label: 'Pod' },
-  { id: 'CLUSTER', label: 'Cluster' },
+  { id: 'RESOURCES', label: 'Resources' },
+  { id: 'K6', label: 'k6 Runs' },
 ];
+
+// Static Deployment/Pod snapshot KPIs already displayed in the top summary cards and Pods table.
+const KPI_DUPLICATE_IDS = new Set([
+  'k8s:ready_replicas',
+  'k8s:desired_replicas',
+  'k8s:ready_pods',
+  'k8s:pod_restarts',
+]);
+
+function metricTab(item: CatalogMetric): Exclude<WorkspaceTab, 'ALL'> {
+  if (item.source === 'K6_RESULTS') return 'K6';
+  if (item.source === 'PROMETHEUS_APPLICATION') return 'APPLICATION';
+  return 'RESOURCES';
+}
 
 function statusTone(status: string): 'success' | 'warning' | 'danger' | 'neutral' {
   if (status === 'AVAILABLE') return 'success';
-  if (status === 'NO_DATA' || status === 'STALE' || status === 'NOT_CONFIGURED') return 'warning';
+  if (status === 'NO_DATA' || status === 'STALE' || status === 'NOT_CONFIGURED' || status === 'SCOPE_UNAVAILABLE') return 'warning';
   if (status === 'FORBIDDEN' || status === 'UNAVAILABLE' || status === 'INVALID_RESPONSE') return 'danger';
   return 'neutral';
 }
 
-function statusLabel(status: string): string {
+function statusLabel(status: string, reasonCode?: string | null): string {
   switch (status) {
     case 'AVAILABLE': return 'Live';
-    case 'NO_DATA': return 'No data';
+    case 'SCOPE_UNAVAILABLE': return reasonCode === 'SERVICE_SCOPE_ONLY' ? 'Service scope only' : 'Scope limited';
+    case 'NO_DATA': return reasonCode === 'CADVISOR_METRICS_MISSING' ? 'Collector missing' : 'No data';
     case 'STALE': return 'Stale';
     case 'NOT_CONFIGURED': return 'Not configured';
     case 'FORBIDDEN': return 'Access denied';
@@ -49,12 +63,38 @@ function statusLabel(status: string): string {
   }
 }
 
-function formatMetricValue(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return 'Unavailable';
+function formatScopeLabel(scope: string): string {
+  switch (scope.toUpperCase()) {
+    case 'SERVICE': return 'Service';
+    case 'CONTAINER': return 'Container';
+    case 'POD': return 'Pod';
+    case 'DEPLOYMENT': return 'Deployment';
+    case 'RUN': return 'Saved run';
+    default: return scope;
+  }
+}
+
+function formatNumber(value: number): string {
   if (value === 0) return '0';
   const abs = Math.abs(value);
   const maxFrac = abs >= 100 ? 1 : abs >= 1 ? 2 : 4;
   return new Intl.NumberFormat(undefined, { maximumFractionDigits: maxFrac }).format(value);
+}
+
+function formatValueWithUnit(value: number | null | undefined, unit: string): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return 'Unavailable';
+  if (unit === 'bytes' && Math.abs(value) >= 1048576) {
+    return `${formatNumber(value / 1048576)} MiB`;
+  }
+  if (unit === 'bytes' && Math.abs(value) >= 1024) {
+    return `${formatNumber(value / 1024)} KiB`;
+  }
+  const formatted = formatNumber(value);
+  if (!unit) return formatted;
+  if (unit === '%') return `${formatted}%`;
+  if (unit === 'pods') return `${formatted} ${value === 1 ? 'pod' : 'pods'}`;
+  if (unit === 'restarts') return `${formatted} ${value === 1 ? 'restart' : 'restarts'}`;
+  return `${formatted} ${unit}`;
 }
 
 function formatShortUtc(iso: string): string {
@@ -69,45 +109,85 @@ function formatShortUtc(iso: string): string {
   });
 }
 
-function HistoricalSeriesChart({ series }: { series: MetricSeriesResponse }) {
+function formatRowMeta(item: CatalogMetric): string {
+  if (item.source === 'K6_RESULTS') {
+    return item.lastSampleAt ? `Last run · ${formatShortUtc(item.lastSampleAt)} UTC` : 'Saved k6 run';
+  }
+  if (item.scope.toUpperCase() === 'SERVICE') {
+    const raw = item.serviceBinding || item.scopeDetail.replace(/^Service\s*\(|\)$/g, '');
+    const shortSvc = raw.includes('/') ? raw.slice(raw.indexOf('/') + 1) : raw;
+    return `Service · ${shortSvc}`;
+  }
+  return `${item.sourceLabel} · ${formatScopeLabel(item.scope)}`;
+}
+
+function isOptionalUnavailable(item: CatalogMetric): boolean {
+  return item.status === 'NO_DATA' || item.status === 'NOT_CONFIGURED';
+}
+
+function HistoricalSeriesChart({
+  series,
+  onClearPodFilter,
+}: {
+  series: MetricSeriesResponse;
+  onClearPodFilter?: () => void;
+}) {
   const titleId = useId();
   const gradId = useId();
   const frameRef = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(520);
-  const [hovered, setHovered] = useState<number | null>(null);
+  const [width, setWidth] = useState(560);
+  const [activeIdx, setActiveIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    setActiveIdx(null);
+  }, [series.metricId, series.range, series.collectedAt]);
 
   useEffect(() => {
     const el = frameRef.current;
     if (!el) return;
-    const measure = () => setWidth(Math.max(240, Math.floor(el.clientWidth)));
+    const measure = () => setWidth(Math.max(260, Math.floor(el.clientWidth)));
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
 
-  const validPoints = series.points.filter((pt): pt is { timestamp: string; value: number } =>
-    pt.value !== null && Number.isFinite(pt.value),
-  );
+  const validIndices = useMemo(() => {
+    const out: number[] = [];
+    series.points.forEach((pt, idx) => {
+      if (pt.value !== null && Number.isFinite(pt.value)) out.push(idx);
+    });
+    return out;
+  }, [series.points]);
 
-  if (validPoints.length === 0) {
+  if (validIndices.length === 0) {
+    const isServiceScopeOnly = series.status === 'SCOPE_UNAVAILABLE' || series.reasonCode === 'SERVICE_SCOPE_ONLY';
     return (
       <div className={styles.guidanceBox}>
-        <strong>No historical samples in the last {series.range}</strong>
+        <strong>
+          {isServiceScopeOnly
+            ? 'Service-scoped telemetry cannot be filtered to one Pod'
+            : `No historical samples in the last ${series.range}`}
+        </strong>
         <p>{cleanUserMessage(series.statusReason || 'No numeric data points were returned for this metric and time range.')}</p>
+        {isServiceScopeOnly && onClearPodFilter && (
+          <div className={styles.guidanceActions}>
+            <Button variant="secondary" onClick={onClearPodFilter}>Show all owned Pods</Button>
+          </div>
+        )}
       </div>
     );
   }
 
-  const height = 165;
-  const values = validPoints.map(p => p.value);
+  const height = 210;
+  const values = validIndices.map(i => series.points[i].value as number);
   const rawMax = Math.max(...values, 0);
   const ceiling = rawMax === 0 ? 1 : rawMax * 1.15;
   const ticks = [0, ceiling / 2, ceiling];
-  const left = 48;
-  const right = width - 12;
-  const top = 14;
-  const bottom = height - 26;
+  const left = 54;
+  const right = width - 14;
+  const top = 16;
+  const bottom = height - 30;
 
   const startMs = Date.parse(series.points[0].timestamp);
   const endMs = Date.parse(series.points.at(-1)!.timestamp);
@@ -142,25 +222,65 @@ function HistoricalSeriesChart({ series }: { series: MetricSeriesResponse }) {
     areas.push(`M${coords[0].x},${bottom} ${coords.map(c => `L${c.x},${c.y}`).join(' ')} L${coords.at(-1)!.x},${bottom} Z`);
   }
 
-  const activePoint = hovered !== null && hovered < series.points.length && series.points[hovered].value !== null
-    ? series.points[hovered]
+  const activePoint = activeIdx !== null && activeIdx < series.points.length && series.points[activeIdx].value !== null
+    ? series.points[activeIdx]
     : null;
 
+  function handleChartKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (validIndices.length === 0) return;
+    const pos = activeIdx === null ? validIndices.length - 1 : validIndices.indexOf(activeIdx);
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      const next = pos <= 0 ? validIndices[0] : validIndices[pos - 1];
+      setActiveIdx(next);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      const next = pos < 0 || pos >= validIndices.length - 1 ? validIndices[validIndices.length - 1] : validIndices[pos + 1];
+      setActiveIdx(next);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      setActiveIdx(validIndices[0]);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      setActiveIdx(validIndices[validIndices.length - 1]);
+    } else if (event.key === 'Escape') {
+      setActiveIdx(null);
+    }
+  }
+
   return (
-    <div ref={frameRef} className={styles.chartFrame}>
-      {activePoint && (
-        <p className={styles.tileCode} role="status">
-          {formatShortUtc(activePoint.timestamp)} UTC · {formatMetricValue(activePoint.value)} {series.unit}
-        </p>
-      )}
+    <div
+      ref={frameRef}
+      className={styles.chartFrame}
+      tabIndex={0}
+      role="region"
+      aria-label={`${series.displayName} chart. Use left and right arrow keys to inspect ${validIndices.length} samples.`}
+      onKeyDown={handleChartKeyDown}
+      onBlur={() => setActiveIdx(null)}
+    >
+      <div className={styles.chartReadout} aria-live="polite">
+        {activePoint ? (
+          <span>
+            <strong>{formatValueWithUnit(activePoint.value, series.unit)}</strong>
+            {' · '}
+            <time dateTime={activePoint.timestamp}>{formatShortUtc(activePoint.timestamp)} UTC</time>
+          </span>
+        ) : (
+          <span>
+            {validIndices.length} {validIndices.length === 1 ? 'sample' : 'samples'} · {series.stepSeconds}s step · last {series.range}
+          </span>
+        )}
+        <span className={styles.chartHint}>Hover or ←/→ to scrub</span>
+      </div>
+
       <svg
         viewBox={`0 0 ${width} ${height}`}
         role="img"
         aria-labelledby={titleId}
-        onMouseLeave={() => setHovered(null)}
+        onMouseLeave={() => setActiveIdx(null)}
       >
         <title id={titleId}>
-          {series.displayName} over the last {series.range} ({validPoints.length} samples)
+          {series.displayName} over the last {series.range} ({validIndices.length} samples)
         </title>
         <defs>
           <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">
@@ -174,8 +294,8 @@ function HistoricalSeriesChart({ series }: { series: MetricSeriesResponse }) {
           return (
             <g key={idx}>
               <line x1={left} x2={right} y1={py} y2={py} className={styles.chartGrid} />
-              <text x={left - 6} y={py + 3.5} textAnchor="end" className={styles.chartLabel}>
-                {formatMetricValue(tick)}
+              <text x={left - 8} y={py + 4} textAnchor="end" className={styles.chartLabel}>
+                {formatNumber(tick)}
               </text>
             </g>
           );
@@ -184,26 +304,43 @@ function HistoricalSeriesChart({ series }: { series: MetricSeriesResponse }) {
         {areas.map((d, idx) => <path key={`area-${idx}`} d={d} fill={`url(#${gradId})`} />)}
         {segments.map((d, idx) => <path key={`seg-${idx}`} d={d} className={styles.chartLine} />)}
 
+        {activePoint && (
+          <line
+            x1={x(activePoint.timestamp)}
+            x2={x(activePoint.timestamp)}
+            y1={top}
+            y2={bottom}
+            className={styles.chartCrosshair}
+          />
+        )}
+
         {series.points.map((pt, idx) =>
           pt.value === null || !Number.isFinite(pt.value) ? null : (
-            <circle
-              key={`${pt.timestamp}-${idx}`}
-              cx={x(pt.timestamp)}
-              cy={y(pt.value)}
-              r={hovered === idx ? 4.5 : series.points.length > 35 ? 2 : 3}
-              className={styles.chartDot}
-              onMouseEnter={() => setHovered(idx)}
-            >
-              <title>{`${formatShortUtc(pt.timestamp)} UTC: ${formatMetricValue(pt.value)}${series.unit ? ` ${series.unit}` : ''}`}</title>
-            </circle>
+            <g key={`${pt.timestamp}-${idx}`}>
+              <circle
+                cx={x(pt.timestamp)}
+                cy={y(pt.value)}
+                r={activeIdx === idx ? 5 : series.points.length > 35 ? 2.5 : 3.5}
+                className={styles.chartDot}
+              />
+              <circle
+                cx={x(pt.timestamp)}
+                cy={y(pt.value)}
+                r={12}
+                className={styles.chartHit}
+                onMouseEnter={() => setActiveIdx(idx)}
+              >
+                <title>{`${formatShortUtc(pt.timestamp)} UTC: ${formatValueWithUnit(pt.value, series.unit)}`}</title>
+              </circle>
+            </g>
           ),
         )}
 
-        <text x={single ? (left + right) / 2 : left} y={height - 6} textAnchor={single ? 'middle' : 'start'} className={styles.chartLabel}>
+        <text x={single ? (left + right) / 2 : left} y={height - 8} textAnchor={single ? 'middle' : 'start'} className={styles.chartLabel}>
           {formatShortUtc(series.points[0].timestamp)} UTC
         </text>
         {!single && (
-          <text x={right} y={height - 6} textAnchor="end" className={styles.chartLabel}>
+          <text x={right} y={height - 8} textAnchor="end" className={styles.chartLabel}>
             {formatShortUtc(series.points.at(-1)!.timestamp)} UTC
           </text>
         )}
@@ -214,10 +351,12 @@ function HistoricalSeriesChart({ series }: { series: MetricSeriesResponse }) {
 
 export function DynamicMetricsPanel({
   targetId,
+  targetRevision,
   connectionRevision,
   refreshTrigger,
 }: {
   targetId: string;
+  targetRevision?: number;
   connectionRevision: number;
   refreshTrigger: number;
 }) {
@@ -225,8 +364,12 @@ export function DynamicMetricsPanel({
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [catalogError, setCatalogError] = useState('');
   const [busyNote, setBusyNote] = useState('');
+  const [bindingChoice, setBindingChoice] = useState('');
+  const [bindingBusy, setBindingBusy] = useState(false);
+  const [bindingRevision, setBindingRevision] = useState(targetRevision ?? 0);
+  const [copiedId, setCopiedId] = useState('');
 
-  const [category, setCategory] = useState<CategoryFilter>('ALL');
+  const [tab, setTab] = useState<WorkspaceTab>('ALL');
   const [search, setSearch] = useState('');
   const [selectedPod, setSelectedPod] = useState('');
   const [selectedMetricId, setSelectedMetricId] = useState<string>('k8s:cpu_usage_millicores');
@@ -239,18 +382,44 @@ export function DynamicMetricsPanel({
   const catalogTicketRef = useRef(0);
   const seriesTicketRef = useRef(0);
   const backoffUntilRef = useRef(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
-  // Reset scope state cleanly when switching services so stale data never bleeds across targets (F06).
+  useEffect(() => {
+    if (targetRevision) setBindingRevision(targetRevision);
+  }, [targetRevision]);
+
+  // Reset scope state cleanly when switching services so stale data never bleeds across targets.
   useEffect(() => {
     setCatalog(null);
     setSeries(null);
+    setTab('ALL');
+    setSearch('');
     setSelectedPod('');
     setSelectedMetricId('k8s:cpu_usage_millicores');
     setCatalogError('');
     setSeriesError('');
     setBusyNote('');
+    setBindingChoice('');
+    setCopiedId('');
     backoffUntilRef.current = 0;
   }, [targetId]);
+
+  // Press '/' outside form fields to jump straight into metric search.
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable)) {
+        return;
+      }
+      if (searchInputRef.current) {
+        event.preventDefault();
+        searchInputRef.current.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const loadCatalog = useCallback(async (forceRefresh: boolean, signal?: AbortSignal) => {
     if (!connectionRevision) return;
@@ -296,24 +465,58 @@ export function DynamicMetricsPanel({
     };
   }, [connectionRevision, refreshTrigger, loadCatalog]);
 
+  // Exclude static K8s snapshot duplicates already summarized in the 4-card top KPI strip & Pods table.
+  const workspaceMetrics = useMemo(
+    () => (catalog?.metrics ?? []).filter(item => !KPI_DUPLICATE_IDS.has(item.id)),
+    [catalog],
+  );
+
   const filteredMetrics = useMemo(() => {
-    const items = catalog?.metrics ?? [];
     const q = search.trim().toLowerCase();
-    return items.filter(item => {
-      if (category !== 'ALL' && item.category !== category) return false;
+    return workspaceMetrics.filter(item => {
+      if (tab !== 'ALL' && metricTab(item) !== tab) return false;
       if (!q) return true;
-      return `${item.displayName} ${item.name} ${item.sourceLabel} ${item.unit} ${item.scopeDetail}`
+      return `${item.displayName} ${item.name} ${item.sourceLabel} ${item.unit} ${item.scopeDetail} ${item.serviceBinding ?? ''}`
         .toLowerCase()
         .includes(q);
     });
-  }, [catalog, category, search]);
+  }, [workspaceMetrics, tab, search]);
 
+  const { primaryMetrics, optionalUnavailable } = useMemo(() => {
+    const searching = search.trim().length > 0;
+    const primary: CatalogMetric[] = [];
+    const optional: CatalogMetric[] = [];
+    for (const item of filteredMetrics) {
+      if (!searching && isOptionalUnavailable(item)) {
+        optional.push(item);
+      } else {
+        primary.push(item);
+      }
+    }
+    if (primary.length === 0 && optional.length > 0) {
+      return { primaryMetrics: optional, optionalUnavailable: [] as CatalogMetric[] };
+    }
+    return { primaryMetrics: primary, optionalUnavailable: optional };
+  }, [filteredMetrics, search]);
+
+  const groupedPrimary = useMemo(() => {
+    const app = primaryMetrics.filter(m => metricTab(m) === 'APPLICATION');
+    const res = primaryMetrics.filter(m => metricTab(m) === 'RESOURCES');
+    const k6 = primaryMetrics.filter(m => metricTab(m) === 'K6');
+    const groups: { id: string; label: string; items: CatalogMetric[] }[] = [];
+    if (app.length > 0) groups.push({ id: 'app', label: 'Application & Service', items: app });
+    if (res.length > 0) groups.push({ id: 'res', label: 'Container & Pod Resources', items: res });
+    if (k6.length > 0) groups.push({ id: 'k6', label: 'Last k6 Run', items: k6 });
+    return groups;
+  }, [primaryMetrics]);
+
+  // Resolve selection from filteredMetrics FIRST so switching tabs/search immediately syncs the chart.
   const selectedMetric: CatalogMetric | undefined = useMemo(() => {
-    const items = catalog?.metrics ?? [];
-    return items.find(m => m.id === selectedMetricId) ?? filteredMetrics[0] ?? items[0];
-  }, [catalog, selectedMetricId, filteredMetrics]);
+    return filteredMetrics.find(m => m.id === selectedMetricId)
+      ?? primaryMetrics[0]
+      ?? filteredMetrics[0];
+  }, [filteredMetrics, primaryMetrics, selectedMetricId]);
 
-  // Query historical series whenever the selected queryable metric, range, or pod changes
   useEffect(() => {
     if (!connectionRevision || !selectedMetric || !selectedMetric.queryableHistory) {
       setSeries(null);
@@ -346,26 +549,105 @@ export function DynamicMetricsPanel({
       seriesTicketRef.current++;
       controller.abort();
     };
-  }, [targetId, connectionRevision, selectedMetric?.id, selectedMetric?.queryableHistory, range, selectedPod]);
+  }, [targetId, connectionRevision, selectedMetric?.id, selectedMetric?.queryableHistory, range, selectedPod, refreshTrigger]);
+
+  useEffect(() => {
+    const candidates = catalog?.serviceBinding?.candidates ?? [];
+    if (candidates.length > 0 && !bindingChoice) {
+      setBindingChoice(catalog?.serviceBinding?.serviceName || candidates[0].serviceName);
+    }
+  }, [catalog?.serviceBinding, bindingChoice]);
+
+  async function saveServiceBinding(serviceName: string) {
+    if (!serviceName || !bindingRevision || bindingBusy) return;
+    setBindingBusy(true);
+    setCatalogError('');
+    try {
+      const result = await mutate<{ target: { revision: number } }>(
+        `/api/integrations/targets/${encodeURIComponent(targetId)}/metrics/service-binding`,
+        'PUT',
+        { targetRevision: bindingRevision, serviceName },
+      );
+      if (result.target?.revision) setBindingRevision(result.target.revision);
+      window.dispatchEvent(new Event('loadpilot:targets-changed'));
+      await loadCatalog(true);
+    } catch (reason) {
+      setCatalogError(reason instanceof Error ? cleanUserMessage(reason.message) : 'Could not bind monitoring Service.');
+    } finally {
+      setBindingBusy(false);
+    }
+  }
+
+  async function copyMetricName(name: string) {
+    try {
+      await navigator.clipboard.writeText(name);
+      setCopiedId(name);
+      window.setTimeout(() => setCopiedId(prev => prev === name ? '' : prev), 1500);
+    } catch {
+      // Clipboard unavailable in restricted browser contexts.
+    }
+  }
 
   if (!connectionRevision) return null;
 
-  const categoryCounts = (cat: CategoryFilter) => {
-    const items = catalog?.metrics ?? [];
-    return cat === 'ALL' ? items.length : items.filter(m => m.category === cat).length;
-  };
+  const tabCount = (t: WorkspaceTab) =>
+    t === 'ALL' ? workspaceMetrics.length : workspaceMetrics.filter(m => metricTab(m) === t).length;
+  const liveCount = workspaceMetrics.filter(m => m.status === 'AVAILABLE').length;
+  const missingCadvisorCount = optionalUnavailable.filter(m => m.reasonCode === 'CADVISOR_METRICS_MISSING').length;
+  const hasActiveFilters = tab !== 'ALL' || search.trim().length > 0 || selectedPod.length > 0;
+
+  function renderMetricRow(item: CatalogMetric) {
+    const isSelected = selectedMetric?.id === item.id;
+    const isWarningValue = item.id === 'k6:http_error_rate_pct' && item.latestValue !== null && item.latestValue > 0;
+    const showExceptionBadge = item.status !== 'AVAILABLE';
+    return (
+      <li key={item.id}>
+        <button
+          type="button"
+          className={styles.metricRow}
+          data-selected={isSelected || undefined}
+          data-unavailable={showExceptionBadge || undefined}
+          aria-pressed={isSelected}
+          onClick={() => setSelectedMetricId(item.id)}
+        >
+          <span className={styles.rowMain}>
+            <span className={styles.rowTitle} title={item.displayName}>{item.displayName}</span>
+            <span className={styles.rowMeta}>
+              <span>{formatRowMeta(item)}</span>
+              {showExceptionBadge && (
+                <span className={styles.rowStatusTag} data-tone={statusTone(item.status)}>
+                  {statusLabel(item.status, item.reasonCode)}
+                </span>
+              )}
+            </span>
+          </span>
+          <span
+            className={styles.rowValue}
+            data-empty={item.latestValue === null || undefined}
+            data-alert={isWarningValue ? 'warning' : undefined}
+          >
+            {formatValueWithUnit(item.latestValue, item.unit)}
+          </span>
+        </button>
+      </li>
+    );
+  }
 
   return (
     <section className={styles.panel} aria-labelledby="dynamic-metrics-title">
       <div className={styles.header}>
-        <div className={styles.titleGroup}>
-          <Icon name="activity" width={16} height={16} />
-          <h2 id="dynamic-metrics-title">Discovered metrics</h2>
-          {catalog && (
-            <StatusBadge tone="info">
-              {catalog.metrics.filter(m => m.status === 'AVAILABLE').length} / {catalog.metrics.length} live
-            </StatusBadge>
-          )}
+        <div className={styles.titleBlock}>
+          <div className={styles.titleRow}>
+            <h2 id="dynamic-metrics-title">Discovered metrics</h2>
+            {catalog && (
+              <span className={styles.metaSummary}>
+                {liveCount} of {workspaceMetrics.length} active
+                {catalog.serviceBinding?.status === 'VERIFIED' && catalog.serviceBinding.serviceName
+                  ? ` · Service ${catalog.namespace}/${catalog.serviceBinding.serviceName}`
+                  : ''}
+              </span>
+            )}
+          </div>
         </div>
         <div className={styles.headerControls}>
           {catalog && catalog.pods.length > 0 && (
@@ -394,34 +676,55 @@ export function DynamicMetricsPanel({
       {catalogError && <Notice title="Could not load metric catalog" tone="error">{catalogError}</Notice>}
 
       {catalog?.warnings && catalog.warnings.length > 0 && (
-        <Notice title={catalog.truncated ? 'Metric catalog truncated' : 'Monitoring warning'} tone="warning">
+        <Notice title={catalog.truncated ? 'Metric catalog truncated' : 'Monitoring notice'} tone="warning">
           {catalog.warnings.join(' · ')}
         </Notice>
       )}
 
-      {catalog && catalog.sources.length > 0 && (
-        <div className={styles.sourcesStrip} aria-label="Metric sources">
-          {catalog.sources.map(src => (
-            <span key={src.id} className={styles.sourceChip} title={src.reason}>
-              <span className={styles.sourceDot} data-tone={statusTone(src.status)} aria-hidden="true" />
-              <strong>{src.name}</strong>
-              <span>{statusLabel(src.status)}</span>
-            </span>
-          ))}
+      {catalog?.serviceBinding && (catalog.serviceBinding.status === 'AMBIGUOUS' || catalog.serviceBinding.status === 'UID_CHANGED') && (
+        <div className={styles.bindingBar} role="region" aria-label="Kubernetes Service binding verification">
+          <div className={styles.bindingText}>
+            <strong>
+              {catalog.serviceBinding.status === 'UID_CHANGED'
+                ? 'Kubernetes Service identity changed'
+                : 'Select monitoring Kubernetes Service'}
+            </strong>
+            <p>{cleanUserMessage(catalog.serviceBinding.message)}</p>
+          </div>
+          {catalog.serviceBinding.candidates.length > 0 && bindingRevision > 0 && (
+            <div className={styles.bindingControls}>
+              <label>
+                <span className={styles.srOnly}>Verified Kubernetes Service</span>
+                <select
+                  className={styles.podSelect}
+                  aria-label="Verified Kubernetes Service"
+                  value={bindingChoice}
+                  onChange={event => setBindingChoice(event.target.value)}
+                >
+                  {catalog.serviceBinding.candidates.map(cand => (
+                    <option key={cand.serviceUid} value={cand.serviceName}>{cand.serviceName}</option>
+                  ))}
+                </select>
+              </label>
+              <Button variant="secondary" busy={bindingBusy} onClick={() => void saveServiceBinding(bindingChoice)}>
+                {catalog.serviceBinding.status === 'UID_CHANGED' ? 'Re-verify binding' : 'Bind Service'}
+              </Button>
+            </div>
+          )}
         </div>
       )}
 
       <div className={styles.toolbar}>
         <div className={styles.tabs} role="group" aria-label="Metric category">
-          {CATEGORIES.map(cat => (
+          {TABS.map(item => (
             <button
-              key={cat.id}
+              key={item.id}
               type="button"
               className={styles.tab}
-              aria-pressed={category === cat.id}
-              onClick={() => setCategory(cat.id)}
+              aria-pressed={tab === item.id}
+              onClick={() => setTab(item.id)}
             >
-              {cat.label} ({categoryCounts(cat.id)})
+              {item.label} <span className={styles.tabCount}>{tabCount(item.id)}</span>
             </button>
           ))}
         </div>
@@ -429,114 +732,169 @@ export function DynamicMetricsPanel({
           <Icon name="search" width={15} height={15} />
           <span className={styles.srOnly}>Search discovered metrics</span>
           <input
+            ref={searchInputRef}
             type="search"
             value={search}
             onChange={event => setSearch(event.target.value)}
-            placeholder="Search metrics…"
+            placeholder="Search metrics… (/)"
           />
         </label>
       </div>
 
       {loadingCatalog && !catalog ? (
-        <p role="status" className={styles.tileCode}>Discovering metrics across Kubernetes, Prometheus, and k6…</p>
+        <p role="status" className={styles.loadingNote}>Discovering metrics across Kubernetes, Prometheus, and k6…</p>
       ) : filteredMetrics.length === 0 ? (
         <div className={styles.guidanceBox}>
           <strong>No metrics match the current filter</strong>
           <p>{search ? `No discovered metrics matched “${search}”.` : 'No metrics were discovered in this category yet.'}</p>
+          {hasActiveFilters && (
+            <div className={styles.guidanceActions}>
+              <Button variant="secondary" onClick={() => { setTab('ALL'); setSearch(''); setSelectedPod(''); }}>
+                Clear filters
+              </Button>
+            </div>
+          )}
         </div>
       ) : (
-        <div className={styles.catalogGrid} role="list" aria-label="Discovered metric catalog">
-          {filteredMetrics.map(item => {
-            const isSelected = selectedMetric?.id === item.id;
-            const unavailable = item.status !== 'AVAILABLE';
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="listitem"
-                className={styles.metricTile}
-                data-selected={isSelected || undefined}
-                data-unavailable={unavailable || undefined}
-                aria-pressed={isSelected}
-                onClick={() => setSelectedMetricId(item.id)}
-              >
-                <div className={styles.tileTop}>
-                  <div>
-                    <div className={styles.tileTitle}>{item.displayName}</div>
-                    <div className={styles.tileCode}>{item.name}</div>
-                  </div>
-                  <StatusBadge tone={statusTone(item.status)}>{statusLabel(item.status)}</StatusBadge>
-                </div>
-                <div className={styles.tileValue} data-empty={item.latestValue === null || undefined}>
-                  {formatMetricValue(item.latestValue)}
-                  {item.latestValue !== null && item.unit && <span className={styles.tileUnit}>{item.unit}</span>}
-                </div>
-                <div className={styles.tileFoot}>
-                  <span>{item.sourceLabel}</span>
-                  <span>{item.scope.toLowerCase()}</span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {selectedMetric && (
-        <div className={styles.chartSection} aria-label="Selected metric chart and details">
-          <div className={styles.chartHead}>
-            <div className={styles.chartMeta}>
-              <h3>{selectedMetric.displayName} · <code>{selectedMetric.name}</code></h3>
-              <small>
-                Source: {selectedMetric.sourceLabel} · Scope: {selectedMetric.scopeDetail}
-                {selectedMetric.lastSampleAt ? ` · Updated ${formatUtcDateTime(selectedMetric.lastSampleAt)}` : ''}
-              </small>
-            </div>
-            {selectedMetric.queryableHistory && (
-              <div className={styles.rangeGroup} role="group" aria-label="Historical time range">
-                {RANGES.map(r => (
-                  <button
-                    key={r}
-                    type="button"
-                    className={styles.rangeBtn}
-                    aria-pressed={range === r}
-                    onClick={() => setRange(r)}
-                  >
-                    {r}
-                  </button>
-                ))}
+        <div className={styles.workspace}>
+          <div className={styles.masterPane} aria-label="Metric selector list">
+            {groupedPrimary.map(group => (
+              <div key={group.id} className={styles.metricGroup}>
+                <div className={styles.groupHeading}>{group.label}</div>
+                <ul className={styles.metricList} role="list">
+                  {group.items.map(renderMetricRow)}
+                </ul>
               </div>
+            ))}
+
+            {optionalUnavailable.length > 0 && (
+              <details className={styles.unavailableDisclosure}>
+                <summary>
+                  <span>
+                    {optionalUnavailable.length} optional {optionalUnavailable.length === 1 ? 'metric' : 'metrics'} unavailable
+                  </span>
+                  <span className={styles.unavailableHint}>
+                    {missingCadvisorCount > 0 ? 'Collector missing' : 'No data'}
+                  </span>
+                </summary>
+                <ul className={styles.metricList} role="list">
+                  {optionalUnavailable.map(renderMetricRow)}
+                </ul>
+              </details>
             )}
           </div>
 
-          {selectedMetric.status !== 'AVAILABLE' && (selectedMetric.statusReason || selectedMetric.enableGuidance) && (
-            <div className={styles.guidanceBox}>
-              <strong>{statusLabel(selectedMetric.status)} — how to enable</strong>
-              <p>
-                {cleanUserMessage(selectedMetric.statusReason || '')}
-                {selectedMetric.enableGuidance ? ` ${selectedMetric.enableGuidance}` : ''}
-                {selectedMetric.status === 'NOT_CONFIGURED' && (
-                  <> <Link href={`/targets/detail/?id=${encodeURIComponent(targetId)}&screen=settings`}>Open connection settings</Link></>
-                )}
-              </p>
-            </div>
-          )}
+          {selectedMetric && (
+            <div className={styles.detailPane} aria-label="Selected metric details and trend" aria-live="polite">
+              <div className={styles.detailHead}>
+                <div className={styles.detailTitleGroup}>
+                  <div className={styles.detailTitleRow}>
+                    <h3>{selectedMetric.displayName}</h3>
+                    {selectedMetric.source === 'K6_RESULTS' && selectedMetric.status === 'AVAILABLE' ? (
+                      <StatusBadge tone="info">Last run</StatusBadge>
+                    ) : (
+                      <StatusBadge tone={statusTone(selectedMetric.status)}>
+                        {statusLabel(selectedMetric.status, selectedMetric.reasonCode)}
+                      </StatusBadge>
+                    )}
+                  </div>
+                  <div className={styles.detailCodeRow}>
+                    <code className={styles.detailCode} title={selectedMetric.name}>{selectedMetric.name}</code>
+                    <button
+                      type="button"
+                      className={styles.copyBtn}
+                      onClick={() => void copyMetricName(selectedMetric.name)}
+                    >
+                      {copiedId === selectedMetric.name ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                  <p className={styles.detailMeta}>
+                    Source: {selectedMetric.sourceLabel} · Scope: {selectedMetric.scopeDetail}
+                    {selectedMetric.lastSampleAt ? ` · Updated ${formatUtcDateTime(selectedMetric.lastSampleAt)}` : ''}
+                  </p>
+                </div>
 
-          {selectedMetric.queryableHistory && (
-            loadingSeries && !series ? (
-              <p role="status" className={styles.tileCode}>Loading {range} history…</p>
-            ) : seriesError ? (
-              <Notice title="Could not load historical chart" tone="error">{seriesError}</Notice>
-            ) : series ? (
-              <>
-                <HistoricalSeriesChart series={series} />
-                {series.statusReason && series.status === 'AVAILABLE' && (
-                  <small className={styles.tileCode}>{cleanUserMessage(series.statusReason)}</small>
-                )}
-                {series.warnings.length > 0 && (
-                  <small className={styles.tileCode}>Warning: {series.warnings.join(' · ')}</small>
-                )}
-              </>
-            ) : null
+                <div className={styles.detailSummaryRight}>
+                  <div
+                    className={styles.detailValue}
+                    data-empty={selectedMetric.latestValue === null || undefined}
+                  >
+                    {formatValueWithUnit(selectedMetric.latestValue, selectedMetric.unit)}
+                  </div>
+                  {selectedMetric.queryableHistory && (
+                    <div className={styles.rangeGroup} role="group" aria-label="Historical time range">
+                      {RANGES.map(r => (
+                        <button
+                          key={r}
+                          type="button"
+                          className={styles.rangeBtn}
+                          aria-pressed={range === r}
+                          onClick={() => setRange(r)}
+                        >
+                          {r}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {selectedMetric.status !== 'AVAILABLE' && (selectedMetric.statusReason || selectedMetric.enableGuidance) && (
+                <div className={styles.guidanceBox}>
+                  <strong>
+                    {selectedMetric.status === 'SCOPE_UNAVAILABLE'
+                      ? 'Service-scoped metric — Pod filter unavailable'
+                      : `${statusLabel(selectedMetric.status, selectedMetric.reasonCode)} — how to enable`}
+                  </strong>
+                  <p>
+                    {cleanUserMessage(selectedMetric.statusReason || '')}
+                    {selectedMetric.enableGuidance ? ` ${selectedMetric.enableGuidance}` : ''}
+                    {selectedMetric.status === 'NOT_CONFIGURED' && (
+                      <> <Link href={`/targets/detail/?id=${encodeURIComponent(targetId)}&screen=settings`}>Open connection settings</Link></>
+                    )}
+                  </p>
+                  {selectedMetric.status === 'SCOPE_UNAVAILABLE' && selectedPod && (
+                    <div className={styles.guidanceActions}>
+                      <Button variant="secondary" onClick={() => setSelectedPod('')}>Show all owned Pods</Button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {selectedMetric.source === 'K6_RESULTS' && selectedMetric.status === 'AVAILABLE' && (
+                <div className={styles.savedEvidenceBox}>
+                  <p>
+                    Recorded from the latest completed k6 load test run
+                    {selectedMetric.lastSampleAt ? ` (${formatUtcDateTime(selectedMetric.lastSampleAt)})` : ''}.
+                    This is historical run evidence, not live traffic.
+                  </p>
+                  <Link className={`${formStyles.button} ${formStyles.secondary}`} href="/experiments/">
+                    Inspect runs
+                  </Link>
+                </div>
+              )}
+
+              {selectedMetric.queryableHistory && (
+                loadingSeries && !series ? (
+                  <p role="status" className={styles.loadingNote}>Loading {range} history…</p>
+                ) : seriesError ? (
+                  <Notice title="Could not load historical chart" tone="error">{seriesError}</Notice>
+                ) : series ? (
+                  <>
+                    <HistoricalSeriesChart
+                      series={series}
+                      onClearPodFilter={selectedPod ? () => setSelectedPod('') : undefined}
+                    />
+                    {series.statusReason && series.status === 'AVAILABLE' && (
+                      <p className={styles.detailFootnote}>{cleanUserMessage(series.statusReason)}</p>
+                    )}
+                    {series.warnings.length > 0 && (
+                      <p className={styles.detailFootnote}>Warning: {series.warnings.join(' · ')}</p>
+                    )}
+                  </>
+                ) : null
+              )}
+            </div>
           )}
         </div>
       )}

@@ -35,6 +35,7 @@ type SelectableService = {
   deployment: string;
   container: string;
   serviceName: string;
+  serviceUid?: string | null;
   port: number;
 };
 
@@ -222,6 +223,7 @@ export function ClusterOnboardingWizard({
           deployment: deploymentName,
           container: containerName,
           serviceName: svc.serviceName,
+          serviceUid: svc.serviceUid ?? null,
           port: svc.port,
         });
       }
@@ -400,6 +402,8 @@ export function ClusterOnboardingWizard({
             baseUrl: item.baseUrl.trim(),
             deployment: item.deployment.trim(),
             container: item.container.trim(),
+            ...(item.serviceName ? { monitoringServiceName: item.serviceName } : {}),
+            ...(item.serviceUid ? { monitoringServiceUid: item.serviceUid } : {}),
           })),
         },
       );

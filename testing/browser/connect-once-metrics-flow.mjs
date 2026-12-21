@@ -164,8 +164,8 @@ const server = http.createServer((req, res) => {
         message: 'Prometheus ready via Kubernetes API Service proxy.',
       }],
       services: [
-        { serviceName: 'catalog', namespace: 'lp-acceptance', port: 8080, portName: 'http', scheme: 'http', url: 'http://catalog.lp-acceptance.svc.cluster.local:8080', type: 'ClusterIP', selector: { app: 'catalog' } },
-        { serviceName: 'orders', namespace: 'lp-acceptance', port: 8080, portName: 'http', scheme: 'http', url: 'http://orders.lp-acceptance.svc.cluster.local:8080', type: 'ClusterIP', selector: { app: 'orders' } },
+        { serviceName: 'catalog', serviceUid: 'svc-uid-catalog', namespace: 'lp-acceptance', port: 8080, portName: 'http', scheme: 'http', url: 'http://catalog.lp-acceptance.svc.cluster.local:8080', type: 'ClusterIP', selector: { app: 'catalog' } },
+        { serviceName: 'orders', serviceUid: 'svc-uid-orders', namespace: 'lp-acceptance', port: 8080, portName: 'http', scheme: 'http', url: 'http://orders.lp-acceptance.svc.cluster.local:8080', type: 'ClusterIP', selector: { app: 'orders' } },
       ],
       deployments: [
         { name: 'catalog', containers: ['app'], labels: { app: 'catalog' } },
@@ -229,26 +229,64 @@ const server = http.createServer((req, res) => {
     });
   }
   if (u.pathname === `/api/integrations/targets/${TARGET_ID}/metrics/catalog`) {
+    const podFilter = u.searchParams.get('pod') || null;
     const nowIso = new Date().toISOString();
     return sendJson({
       targetId: TARGET_ID,
       namespace: 'lp-acceptance',
       deployment: 'catalog',
       container: 'app',
+      selectedPod: podFilter,
       collectedAt: nowIso,
       connectionRevision: 1,
       credentialVersion: 2,
       pods: ['catalog-pod-1', 'catalog-pod-2'],
+      serviceBinding: {
+        status: 'VERIFIED',
+        reasonCode: 'OK',
+        serviceName: 'catalog',
+        serviceUid: 'svc-uid-catalog',
+        persisted: true,
+        message: 'Verified persisted Kubernetes Service lp-acceptance/catalog.',
+        candidates: [{ serviceName: 'catalog', serviceUid: 'svc-uid-catalog', selector: { app: 'catalog' } }],
+      },
+      capabilities: [
+        { id: 'filesystem', name: 'Container filesystem', status: 'NO_DATA', reasonCode: 'CADVISOR_METRICS_MISSING', reason: 'cAdvisor series container_fs_usage_bytes is absent.', scope: 'CONTAINER' },
+        { id: 'network_receive', name: 'Pod network receive', status: 'AVAILABLE', reasonCode: 'OK', reason: 'Live network receive rate.', scope: 'POD', lastSampleAt: nowIso },
+        { id: 'network_transmit', name: 'Pod network transmit', status: 'NO_DATA', reasonCode: 'CADVISOR_METRICS_MISSING', reason: 'cAdvisor network transmit absent.', scope: 'POD' },
+        { id: 'application_metrics', name: 'Application metrics', status: 'AVAILABLE', reasonCode: 'OK', reason: 'Live Service-scoped application metrics.', scope: 'SERVICE', lastSampleAt: nowIso },
+      ],
       sources: [
-        { id: 'kubernetes_api', name: 'Kubernetes API', status: 'AVAILABLE', reason: 'Ready', lastSampleAt: nowIso },
-        { id: 'pod_metrics', name: 'Kubernetes PodMetrics', status: 'AVAILABLE', reason: 'Ready', lastSampleAt: nowIso },
-        { id: 'prometheus', name: 'Prometheus', status: 'AVAILABLE', reason: 'Ready', lastSampleAt: nowIso },
+        { id: 'kubernetes_api', name: 'Kubernetes API', status: 'AVAILABLE', reason: 'Ready', lastSampleAt: nowIso, reasonCode: 'OK' },
+        { id: 'pod_metrics', name: 'Kubernetes PodMetrics', status: 'AVAILABLE', reason: 'Ready', lastSampleAt: nowIso, reasonCode: 'OK' },
+        { id: 'prometheus', name: 'Prometheus', status: 'AVAILABLE', reason: 'Ready', lastSampleAt: nowIso, reasonCode: 'OK' },
       ],
       metrics: [
-        { id: 'k8s:cpu_usage_millicores', name: 'container_cpu_usage_millicores', displayName: 'CPU usage', category: 'CONTAINER', source: 'KUBERNETES_POD_METRICS', sourceLabel: 'Kubernetes PodMetrics', metricType: 'GAUGE', unit: 'mCPU', scope: 'CONTAINER', scopeDetail: 'lp-acceptance/catalog (app)', latestValue: 125, lastSampleAt: nowIso, status: 'AVAILABLE', queryableHistory: true },
-        { id: 'prom:app_queue_depth', name: 'app_queue_depth', displayName: 'App queue depth', category: 'APPLICATION', source: 'PROMETHEUS_APPLICATION', sourceLabel: 'Prometheus', metricType: 'GAUGE', unit: 'items', scope: 'APPLICATION', scopeDetail: 'lp-acceptance/catalog', latestValue: 0, lastSampleAt: nowIso, status: 'AVAILABLE', queryableHistory: true },
-        { id: 'prom:container_network_receive_bytes_total', name: 'container_network_receive_bytes_total', displayName: 'Network receive rate', category: 'POD', source: 'PROMETHEUS_CADVISOR', sourceLabel: 'Prometheus (cAdvisor)', metricType: 'COUNTER', unit: 'KiB/s', scope: 'POD', scopeDetail: 'Pod-level network', latestValue: 10, lastSampleAt: nowIso, status: 'AVAILABLE', queryableHistory: true },
-        { id: 'k6:http_latency_p95_ms', name: 'k6_http_req_duration_p95_ms', displayName: 'HTTP p95 latency', category: 'APPLICATION', source: 'K6_RESULTS', sourceLabel: 'k6 Results', metricType: 'SUMMARY', unit: 'ms', scope: 'RUN', scopeDetail: 'catalog', latestValue: null, status: 'NO_DATA', statusReason: 'No completed load test results recorded yet.', enableGuidance: 'Run a bounded k6 load test to populate latency metrics.', queryableHistory: false },
+        { id: 'k8s:cpu_usage_millicores', name: 'container_cpu_usage_millicores', displayName: 'CPU usage', category: 'CONTAINER', source: 'KUBERNETES_POD_METRICS', sourceLabel: 'Kubernetes PodMetrics', metricType: 'GAUGE', unit: 'mCPU', scope: 'CONTAINER', scopeDetail: 'lp-acceptance/catalog (app)', latestValue: 125, lastSampleAt: nowIso, status: 'AVAILABLE', queryableHistory: true, reasonCode: 'OK' },
+        { id: 'prom:app_queue_depth', name: 'app_queue_depth', displayName: 'App queue depth', category: 'APPLICATION', source: 'PROMETHEUS_APPLICATION', sourceLabel: 'Prometheus', metricType: 'GAUGE', unit: 'items', scope: 'POD', scopeDetail: 'Pods in lp-acceptance/catalog', latestValue: 0, lastSampleAt: nowIso, status: 'AVAILABLE', queryableHistory: true, reasonCode: 'OK' },
+        {
+          id: 'prom:http_server_requests_seconds_count',
+          name: 'http_server_requests_seconds_count',
+          displayName: 'Http server requests seconds count rate',
+          category: 'APPLICATION',
+          source: 'PROMETHEUS_APPLICATION',
+          sourceLabel: 'Prometheus',
+          metricType: 'COUNTER',
+          unit: '/s',
+          scope: 'SERVICE',
+          scopeDetail: 'Service (lp-acceptance/catalog)',
+          serviceBinding: 'lp-acceptance/catalog',
+          latestValue: podFilter ? null : 14.5,
+          lastSampleAt: podFilter ? null : nowIso,
+          status: podFilter ? 'SCOPE_UNAVAILABLE' : 'AVAILABLE',
+          reasonCode: podFilter ? 'SERVICE_SCOPE_ONLY' : 'OK',
+          statusReason: podFilter ? `Scraped at Service scope (lp-acceptance/catalog) without a pod label; cannot be filtered to Pod ${podFilter}.` : null,
+          queryableHistory: true,
+        },
+        { id: 'prom:container_fs_usage_bytes', name: 'container_fs_usage_bytes', displayName: 'Disk usage', category: 'CONTAINER', source: 'PROMETHEUS_CADVISOR', sourceLabel: 'Prometheus (cAdvisor)', metricType: 'GAUGE', unit: 'MiB', scope: 'CONTAINER', scopeDetail: 'lp-acceptance/catalog (app)', latestValue: null, lastSampleAt: null, status: 'NO_DATA', reasonCode: 'CADVISOR_METRICS_MISSING', statusReason: 'cAdvisor series container_fs_usage_bytes is absent.', enableGuidance: 'Enable kubelet /metrics/cadvisor scraping in Prometheus.', queryableHistory: true },
+        { id: 'prom:container_network_receive_bytes_total', name: 'container_network_receive_bytes_total', displayName: 'Network receive rate', category: 'POD', source: 'PROMETHEUS_CADVISOR', sourceLabel: 'Prometheus (cAdvisor)', metricType: 'COUNTER', unit: 'KiB/s', scope: 'POD', scopeDetail: 'Pod-level network', latestValue: 10, lastSampleAt: nowIso, status: 'AVAILABLE', queryableHistory: true, reasonCode: 'OK' },
+        { id: 'k6:http_latency_p95_ms', name: 'k6_http_req_duration_p95_ms', displayName: 'HTTP p95 latency', category: 'APPLICATION', source: 'K6_RESULTS', sourceLabel: 'k6 Results', metricType: 'SUMMARY', unit: 'ms', scope: 'RUN', scopeDetail: 'Latest run (catalog)', latestValue: 53.13, lastSampleAt: nowIso, status: 'AVAILABLE', queryableHistory: false, reasonCode: 'OK' },
+        { id: 'k6:http_error_rate_pct', name: 'k6_http_req_failed_pct', displayName: 'HTTP error rate', category: 'APPLICATION', source: 'K6_RESULTS', sourceLabel: 'k6 Results', metricType: 'GAUGE', unit: '%', scope: 'RUN', scopeDetail: 'Latest run (catalog)', latestValue: 0, lastSampleAt: nowIso, status: 'AVAILABLE', queryableHistory: false, reasonCode: 'OK' },
       ],
       truncated: false,
       warnings: [],
@@ -257,8 +295,34 @@ const server = http.createServer((req, res) => {
   if (u.pathname === `/api/integrations/targets/${TARGET_ID}/metrics/query`) {
     const metricId = u.searchParams.get('metricId') || 'k8s:cpu_usage_millicores';
     const range = u.searchParams.get('range') || '15m';
-    state.queryRangesRequested.push(`${metricId}:${range}`);
+    const podFilter = u.searchParams.get('pod') || null;
+    state.queryRangesRequested.push(`${metricId}:${range}${podFilter ? ':' + podFilter : ''}`);
     const nowMs = Date.now();
+    if (metricId === 'prom:http_server_requests_seconds_count' && podFilter) {
+      return sendJson({
+        targetId: TARGET_ID,
+        metricId,
+        metricName: 'http_server_requests_seconds_count',
+        displayName: 'Http server requests seconds count rate',
+        unit: '/s',
+        source: 'PROMETHEUS_APPLICATION',
+        sourceLabel: 'Prometheus',
+        scope: 'SERVICE',
+        scopeDetail: 'Service (lp-acceptance/catalog)',
+        serviceBinding: 'lp-acceptance/catalog',
+        range,
+        stepSeconds: range === '1h' ? 60 : 15,
+        start: new Date(nowMs - 900_000).toISOString(),
+        end: new Date(nowMs).toISOString(),
+        collectedAt: new Date(nowMs).toISOString(),
+        status: 'SCOPE_UNAVAILABLE',
+        reasonCode: 'SERVICE_SCOPE_ONLY',
+        statusReason: `Metric is scraped at Service scope (lp-acceptance/catalog) and cannot be filtered to Pod ${podFilter}.`,
+        truncated: false,
+        warnings: [],
+        points: [],
+      });
+    }
     return sendJson({
       targetId: TARGET_ID,
       metricId,
@@ -267,14 +331,15 @@ const server = http.createServer((req, res) => {
       unit: metricId === 'prom:app_queue_depth' ? 'items' : 'mCPU',
       source: 'PROMETHEUS_APPLICATION',
       sourceLabel: 'Prometheus',
-      scope: 'APPLICATION',
-      scopeDetail: 'lp-acceptance/catalog',
+      scope: metricId === 'prom:http_server_requests_seconds_count' ? 'SERVICE' : 'POD',
+      scopeDetail: metricId === 'prom:http_server_requests_seconds_count' ? 'Service (lp-acceptance/catalog)' : 'Pods in lp-acceptance/catalog',
       range,
       stepSeconds: range === '1h' ? 60 : 15,
       start: new Date(nowMs - 900_000).toISOString(),
       end: new Date(nowMs).toISOString(),
       collectedAt: new Date(nowMs).toISOString(),
       status: 'AVAILABLE',
+      reasonCode: 'OK',
       truncated: false,
       warnings: [],
       points: [
@@ -438,27 +503,60 @@ try {
   await cdp.waitForText('Cluster connected and ready');
   assert.equal(state.registeredBatchCalls, 1, 'Expected batch service registration to execute once');
 
-  // F03 + F05: Navigate to catalog service Metrics dashboard, verify unified status & dynamic catalog/charts
+  // F03 + F05: Navigate to catalog service Metrics dashboard, verify unified status, master-detail workspace, Service scope & headroom
   await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/targets/detail/?id=${TARGET_ID}&check=1` });
   await cdp.waitForText('Discovered metrics');
   await cdp.waitForText('Inherited from project');
   await cdp.waitForText('Connected');
+  await cdp.waitForText('lp-acceptance/catalog');
+  await cdp.waitForText('Collector missing');
   await cdp.waitForText('App queue depth');
+  await cdp.waitForText('Run experiment');
+  await cdp.waitForText('0%');
+  await cdp.waitForText('Last run');
 
-  // Verify genuine zero gauge renders as "0 items" (NOT Unavailable) and search + historical range 1h works
+  // Verify semantic buttons (no role="listitem" on <button>) and detail pane sits beside list in viewport
+  const layoutCheck = await cdp.eval(`(() => {
+    const badBtnRole = document.querySelectorAll('button[role="listitem"]').length;
+    const master = document.querySelector('[aria-label="Metric selector list"]')?.getBoundingClientRect();
+    const detail = document.querySelector('[aria-label="Selected metric details and trend"]')?.getBoundingClientRect();
+    return { badBtnRole, sideBySide: Boolean(master && detail && detail.left >= master.right - 2) };
+  })()`);
+  assert.equal(layoutCheck.badBtnRole, 0, 'Buttons must not override native role with role="listitem"');
+  assert.equal(layoutCheck.sideBySide, true, 'Expected master-detail side-by-side layout at 1440px');
+
+  // Verify Service-scoped metric shows scope-unavailable notice when filtered to one Pod and recovers via Show all owned Pods
   await cdp.eval(`(() => {
-    const input = document.querySelector('input[placeholder="Search metrics…"]');
+    const sel = document.querySelector('select[aria-label="Filter metrics by Pod"]');
+    sel.value = 'catalog-pod-1';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await cdp.waitForText('Service scope only');
+  await cdp.eval(`(() => {
+    const btn = Array.from(document.querySelectorAll('[aria-label="Metric selector list"] li button'))
+      .find(b => b.textContent.includes('Http server requests seconds count rate'));
+    btn.click();
+  })()`);
+  await cdp.waitForText('http_server_requests_seconds_count');
+  await cdp.waitForText('Show all owned Pods');
+  await cdp.eval(`Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Show all owned Pods')).click()`);
+  await cdp.waitForText('14.5 /s');
+
+  // Verify genuine zero gauge renders as "0 items" (NOT Unavailable) and search syncs chart + historical range 1h works
+  await cdp.eval(`(() => {
+    const input = document.querySelector('input[type="search"]');
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     setter.call(input, 'queue');
     input.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
   await delay(150);
   const queueCardText = await cdp.eval(`(() => {
-    const btn = Array.from(document.querySelectorAll('[role="listitem"]')).find(b => b.textContent.includes('App queue depth'));
+    const btn = Array.from(document.querySelectorAll('[aria-label="Metric selector list"] li button'))
+      .find(b => b.textContent.includes('App queue depth'));
     btn.click();
     return btn.innerText;
   })()`);
-  assert.ok(queueCardText.includes('0'), `Expected real zero value on App queue depth card, got: ${queueCardText}`);
+  assert.ok(queueCardText.includes('0 items'), `Expected real zero value "0 items" on App queue depth row, got: ${queueCardText}`);
   assert.ok(!queueCardText.includes('Unavailable'), `Real zero must not render as Unavailable: ${queueCardText}`);
   await delay(200);
   await cdp.eval(`Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === '1h').click()`);

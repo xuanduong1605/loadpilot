@@ -149,6 +149,7 @@ export type DiscoveredService = {
   url: string;
   type: string;
   selector: Record<string, string>;
+  serviceUid?: string | null;
 };
 
 export type DiscoveredDeployment = {
@@ -187,6 +188,34 @@ export type MetricSourceStatus = {
   reason: string;
   lastSampleAt?: string | null;
   enableGuidance?: string | null;
+  reasonCode?: string | null;
+};
+
+export type ServiceBindingCandidate = {
+  serviceName: string;
+  serviceUid: string;
+  selector: Record<string, string>;
+};
+
+export type ServiceBindingInfo = {
+  status: string;
+  reasonCode: string;
+  serviceName?: string | null;
+  serviceUid?: string | null;
+  persisted: boolean;
+  message: string;
+  candidates: ServiceBindingCandidate[];
+};
+
+export type MetricCapabilityStatus = {
+  id: string;
+  name: string;
+  status: string;
+  reasonCode: string;
+  reason: string;
+  scope?: string | null;
+  lastSampleAt?: string | null;
+  enableGuidance?: string | null;
 };
 
 export type CatalogMetric = {
@@ -206,6 +235,8 @@ export type CatalogMetric = {
   statusReason?: string | null;
   enableGuidance?: string | null;
   queryableHistory: boolean;
+  reasonCode?: string | null;
+  serviceBinding?: string | null;
 };
 
 export type MetricCatalog = {
@@ -222,6 +253,8 @@ export type MetricCatalog = {
   metrics: CatalogMetric[];
   truncated: boolean;
   warnings: string[];
+  serviceBinding?: ServiceBindingInfo | null;
+  capabilities?: MetricCapabilityStatus[];
 };
 
 export type MetricSeriesPoint = {
@@ -249,4 +282,6 @@ export type MetricSeriesResponse = {
   truncated: boolean;
   warnings: string[];
   points: MetricSeriesPoint[];
+  reasonCode?: string | null;
+  serviceBinding?: string | null;
 };

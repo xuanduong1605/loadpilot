@@ -3,7 +3,9 @@
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice } from '../../components/form-controls';
+import formStyles from '../../components/form-controls.module.css';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
+import Link from 'next/link';
 import { Icon } from '../../components/icon';
 import { useSystemScope } from '../../components/system-scope';
 import { api, mutate } from '../../lib/api';
@@ -83,7 +85,9 @@ export function TargetDetail() {
       ]}
       actions={record && <>
         {record.environment === 'PRODUCTION' && <StatusBadge tone="warning">Production lock</StatusBadge>}
-        {record.archivedAt && <StatusBadge>Archived</StatusBadge>}
+        {record.archivedAt
+          ? <StatusBadge>Archived</StatusBadge>
+          : <Link className={formStyles.button} href="/experiments/new/">Run experiment</Link>}
       </>} />
     {error && <><Notice title="Cannot complete this action" tone="error">{error}</Notice><div className={styles.actions}><Button onClick={() => void load()}>Reload service</Button></div></>}
     {loading && <p role="status">Loading service…</p>}

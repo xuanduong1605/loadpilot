@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice } from '../../components/form-controls';
+import formStyles from '../../components/form-controls.module.css';
 import { StatusBadge } from '../../components/console-ui';
 import { api, mutate } from '../../lib/api';
 import { formatUtcDateTime, humanize } from '../../lib/format';
@@ -12,14 +13,29 @@ import { DynamicMetricsPanel } from './dynamic-metrics-panel';
 import { ExecutionCredentialForm } from './execution-credential-form';
 import { useConnectionChecks } from './connection-checks';
 import { Icon } from '../../components/icon';
-import { ResourceChart } from './resource-chart';
-import { appendObservation, resourceSummary, validUsage, type ResourcePoint } from './resources';
+import { resourceSummary, validUsage } from './resources';
 import { classifyTargetReadiness, classifyUnifiedConnectionStatus, type RecoveryAction } from './readiness-diagnostics';
 import type { ConnectionPolicy, ConnectionView, InspectionRenewalResult } from './connection-types';
 import type { Target } from './types';
 import styles from './system-detail.module.css';
 
 const number = (value: number | null | undefined, divisor = 1) => value == null ? 'Unavailable' : new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value / divisor);
+const formatUtcTimeOnly = (iso: string) => {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '—';
+  return `${new Date(ms).toLocaleTimeString([], {
+    timeZone: 'UTC',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  })} UTC`;
+};
+const formatPercentOf = (used: number | null | undefined, limit: number | null | undefined) => {
+  if (used == null || limit == null || limit <= 0) return null;
+  const pct = (used / limit) * 100;
+  return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: pct >= 10 ? 0 : 1 }).format(pct)}%`;
+};
 const label = (value: string) => ({ READY: 'Ready', NOT_CONFIGURED: 'Not configured', NOT_CHECKED: 'Not checked',
   TOKEN_EXPIRED: 'Token expired', UNAUTHORIZED: 'Authentication failed', FORBIDDEN: 'Permission denied', TLS_ERROR: 'TLS error',
   DESTINATION_DENIED: 'Host policy denied', CONNECTION_UNAVAILABLE: 'Unavailable', CONTAINER_NOT_FOUND: 'Container missing',
@@ -45,8 +61,6 @@ export function ConnectionPanel(props: PanelProps) {
   const [error, setError] = useState('');
   const [auto, setAuto] = useState(false);
   const [now, setNow] = useState(Date.now());
-  const [history, setHistory] = useState<ResourcePoint[]>([]);
-  const [metric, setMetric] = useState<'cpuMillicores' | 'memoryBytes'>('cpuMillicores');
   const [catalogTick, setCatalogTick] = useState(0);
 
   // Inspection renewal / verification / override-removal actions
@@ -82,7 +96,7 @@ export function ConnectionPanel(props: PanelProps) {
   }, [load, screen]);
 
   const refresh = useCallback((background = false) => {
-    if (!background) setCatalogTick(v => v + 1);
+    setCatalogTick(v => v + 1);
     return inspect(target, connection?.revision, background ? { background: true } : undefined);
   }, [inspect, target, connection?.revision]);
 
@@ -95,7 +109,6 @@ export function ConnectionPanel(props: PanelProps) {
 
   useEffect(() => {
     if (snapshot) {
-      setHistory(previous => appendObservation(previous, snapshot));
       setNow(Date.now());
       if (snapshot.kubernetes.state !== 'READY') setAuto(false);
     }
@@ -206,9 +219,9 @@ export function ConnectionPanel(props: PanelProps) {
       );
     }
     if (action.kind === 'open-wizard') {
-      return <Link className={styles.status} href="/projects/?wizard=1">{action.label}</Link>;
+      return <Link className={`${formStyles.button} ${formStyles.secondary}`} href="/projects/?wizard=1">{action.label}</Link>;
     }
-    return <Link className={styles.status} href={`/targets/detail/?id=${target.id}&screen=settings`}>{action.label}</Link>;
+    return <Link className={`${formStyles.button} ${formStyles.secondary}`} href={`/targets/detail/?id=${target.id}&screen=settings`}>{action.label}</Link>;
   }
 
   const stale = !!snapshot && now - Date.parse(snapshot.collectedAt) > 30_000;
@@ -390,7 +403,6 @@ export function ConnectionPanel(props: PanelProps) {
   const checks = [
     ['API', snapshot?.api], ['Kubernetes', snapshot?.kubernetes], ['Metrics', snapshot?.metrics], ['Monitoring', snapshot?.prometheus],
   ] as const;
-  const statuses = checks.map(([name, c]) => ({ name, check: c, value: c?.state ?? (name === 'Monitoring' && !connection?.prometheusUrl ? 'NOT_CONFIGURED' : 'NOT_CHECKED') }));
   const readiness = classifyTargetReadiness(connection, snapshot, now);
   const unified = classifyUnifiedConnectionStatus(connection, snapshot, {
     nowMs: now,
@@ -399,15 +411,55 @@ export function ConnectionPanel(props: PanelProps) {
   });
   const unavailable = <span aria-label="Unavailable" title="No valid observation">—</span>;
 
+  // Aggregate CPU/Memory requests and limits across inspected Pods for immediate headroom context
+  const podCount = snapshot?.pods.length ?? 0;
+  const cpuLimitTotal = podCount > 0 && snapshot!.pods.every(p => p.cpuLimitMillicores != null)
+    ? snapshot!.pods.reduce((acc, p) => acc + (p.cpuLimitMillicores ?? 0), 0)
+    : null;
+  const cpuReqTotal = podCount > 0 && snapshot!.pods.every(p => p.cpuRequestMillicores != null)
+    ? snapshot!.pods.reduce((acc, p) => acc + (p.cpuRequestMillicores ?? 0), 0)
+    : null;
+  const memLimitTotal = podCount > 0 && snapshot!.pods.every(p => p.memoryLimitBytes != null)
+    ? snapshot!.pods.reduce((acc, p) => acc + (p.memoryLimitBytes ?? 0), 0)
+    : null;
+  const memReqTotal = podCount > 0 && snapshot!.pods.every(p => p.memoryRequestBytes != null)
+    ? snapshot!.pods.reduce((acc, p) => acc + (p.memoryRequestBytes ?? 0), 0)
+    : null;
+  const cpuPctOfLimit = formatPercentOf(summary?.cpuMillicores, cpuLimitTotal);
+  const memPctOfLimit = formatPercentOf(summary?.memoryBytes, memLimitTotal);
+  const degradedReplicas = summary?.readyPods != null && summary?.totalPods != null && summary.readyPods < summary.totalPods;
+  const elevatedRestarts = summary?.restarts != null && summary.restarts > 0;
+  const degradedCapabilities = unified.capabilities.filter(c => c.tone === 'danger' || c.tone === 'warning').length;
+
   return <div className={styles.overview}>
-    <div className={styles.unifiedBar} role="region" aria-label="Unified connection status">
-      <div className={styles.unifiedSummary}>
-        <StatusBadge tone={unified.tone}>{unified.label}</StatusBadge>
-        {connection?.inherited && <StatusBadge tone="info">Inherited from project</StatusBadge>}
-        <p className={styles.unifiedText}>{unified.summary}</p>
+    <div className={styles.unifiedBar} role="region" aria-label="Service connection and refresh controls">
+      <div className={styles.unifiedMain}>
+        <div className={styles.unifiedSummary}>
+          <StatusBadge tone={unified.tone}>{unified.label}</StatusBadge>
+          {connection?.inherited && <span className={styles.metaText}>Inherited from project</span>}
+          <span className={styles.metaText}>
+            {snapshot ? (
+              <>Checked <time dateTime={snapshot.collectedAt}>{formatUtcTimeOnly(snapshot.collectedAt)}</time>{stale ? ' · Stale' : ''}</>
+            ) : (pending ? 'Inspecting endpoints…' : 'Not checked yet')}
+          </span>
+        </div>
+        {unified.status !== 'CONNECTED' && <p className={styles.unifiedText}>{unified.summary}</p>}
       </div>
       <div className={styles.unifiedActions}>
         {unified.primaryAction && renderRecoveryAction(unified.primaryAction)}
+        <label className={styles.auto}>
+          <input
+            type="checkbox"
+            checked={auto}
+            disabled={!connection?.revision}
+            aria-label="Auto-refresh every 15 seconds"
+            onChange={event => { setAuto(event.target.checked); if (event.target.checked) void refresh(false); }}
+          />
+          <span>Auto · 15s</span>
+        </label>
+        <Button variant="secondary" busy={pending} disabled={!connection?.revision} aria-label="Refresh service data" onClick={() => void refresh(false)}>
+          <Icon name="refresh" width={14} height={14} />Refresh
+        </Button>
       </div>
     </div>
 
@@ -424,18 +476,9 @@ export function ConnectionPanel(props: PanelProps) {
       </Notice>
     )}
 
-    <div className={styles.controls}>
-      <p className={styles.checked}>{snapshot ? <>Last checked <time dateTime={snapshot.collectedAt}>{new Date(snapshot.collectedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' })}</time>{stale ? ' · Stale snapshot' : ''}</> : 'Connection not checked yet'}</p>
-      <div className={styles.controlActions}>
-        <Button busy={pending} disabled={!connection?.revision} aria-label="Refresh service data" onClick={() => void refresh(false)}><Icon name="refresh" width={14} height={14} />Refresh</Button>
-        <label className={styles.auto}><input type="checkbox" checked={auto} disabled={!connection?.revision} aria-label="Auto-refresh every 15 seconds" onChange={event => { setAuto(event.target.checked); if (event.target.checked) void refresh(false); }} /> Auto-refresh · 15s</label>
-      </div>
-    </div>
-
     {(error || check?.error) && <Notice title="Cannot complete the connection check" tone="error">{error || check?.error}{snapshot ? ' Previously collected values are not a new observation.' : ''}</Notice>}
-    {!connection && <div><p role="status" className={styles.checked}>{error ? 'Connection settings are unavailable.' : 'Loading connection settings…'}</p>{error && <Button onClick={() => void load()}>Retry connection settings</Button>}</div>}
-    {pending && <p role="status" className={styles.checked}>Inspecting endpoints from the platform…</p>}
-    {stale && <Notice title="Snapshot is stale">These values are more than 30 seconds old. Refresh to get a current observation.</Notice>}
+    {!connection && <div className={styles.inlineLoading}><p role="status" className={styles.checked}>{error ? 'Connection settings are unavailable.' : 'Loading connection settings…'}</p>{error && <Button onClick={() => void load()}>Retry connection settings</Button>}</div>}
+    {stale && <Notice title="Snapshot is stale" tone="warning">These values are more than 30 seconds old. Refresh to collect a current observation.</Notice>}
     {readiness.backendDestinationPolicyDenied && (
       <Notice title="Direct API check skipped" tone="info">
         This private service is reached from the worker cluster rather than directly from the Loadpilot host. Cluster metrics and load tests continue normally.
@@ -458,46 +501,136 @@ export function ConnectionPanel(props: PanelProps) {
       </Notice>
     )}
 
-    <dl className={styles.metrics} data-stale={stale} aria-label="Current selected-container resources">
-      <div className={styles.metric}><dt><Icon name="grid" width={14} height={14} />Ready Pods</dt><dd>{summary?.totalPods != null ? <>{summary.readyPods}<small>/ {summary.totalPods}</small></> : unavailable}</dd></div>
-      <div className={styles.metric}><dt><Icon name="chart" width={14} height={14} />CPU usage</dt><dd>{summary?.cpuMillicores != null ? <>{number(summary.cpuMillicores)}<small>mCPU</small></> : unavailable}</dd></div>
-      <div className={styles.metric}><dt><Icon name="memory" width={14} height={14} />Memory usage</dt><dd>{summary?.memoryBytes != null ? <>{number(summary.memoryBytes, 1048576)}<small>MiB</small></> : unavailable}</dd></div>
-      <div className={styles.metric}><dt><Icon name="refresh" width={14} height={14} />Restarts</dt><dd>{summary?.restarts != null ? number(summary.restarts) : unavailable}</dd></div>
-    </dl>
-
-    <div className={styles.statusRow} aria-label="Connection status">
-      {statuses.map(({ name, value }) => <span key={name} className={styles.status} data-tone={pending ? 'warning' : tone(value, name)}>{name === 'Monitoring' ? 'Prometheus' : name === 'Kubernetes' ? 'K8s API' : name}<strong>{pending ? 'Connecting' : label(value)}</strong></span>)}
-    </div>
-
-    <section className={styles.resourcePanel} aria-labelledby="resource-usage-title">
-      <div className={styles.panelHeading}>
-        <h2 id="resource-usage-title">Resource usage</h2>
-        <div className={styles.metricSwitch} role="group" aria-label="Resource chart metric">
-          <button type="button" aria-pressed={metric === 'cpuMillicores'} onClick={() => setMetric('cpuMillicores')}>CPU (mCPU)</button>
-          <button type="button" aria-pressed={metric === 'memoryBytes'} onClick={() => setMetric('memoryBytes')}>Memory (MiB)</button>
-        </div>
+    <dl className={styles.metrics} data-stale={stale} aria-label="Current selected-container summary">
+      <div className={styles.metric} data-alert={degradedReplicas ? 'warning' : undefined}>
+        <dt>Ready Pods</dt>
+        <dd>{summary?.totalPods != null ? <>{summary.readyPods}<small>/ {summary.totalPods}</small></> : unavailable}</dd>
+        <span className={styles.metricSub}>
+          {snapshot?.workload?.desiredReplicas != null
+            ? `${snapshot.workload.desiredReplicas} desired ${snapshot.workload.desiredReplicas === 1 ? 'replica' : 'replicas'}`
+            : 'Deployment readiness'}
+        </span>
       </div>
-      <ResourceChart history={history} metric={metric} />
-      <div className={styles.podsHeading}><h3>Pods</h3></div>
-      {!!snapshot?.pods.length && <div className={styles.tableWrap} role="region" aria-label="Owned Pod resources" tabIndex={0}><table className={styles.table}><caption className={styles.srOnly}>Selected-container resources</caption>
-        <thead><tr><th>Pod / readiness</th><th>CPU usage (mCPU)</th><th>Memory usage (MiB)</th><th>Restarts</th><th>Allocation (request / limit)</th><th>Sample</th></tr></thead>
-        <tbody>{snapshot.pods.map(pod => { const measured = validUsage(pod.usage, snapshot.collectedAt); return <tr key={pod.name}><th>{pod.name}<small className={styles.readiness} data-ready={pod.ready === true}>{pod.phase ?? 'Unknown'} · {pod.ready == null ? 'Readiness unavailable' : pod.ready ? 'Ready' : 'Not ready'}</small></th>
-          <td>{number(measured ? pod.usage.cpuMillicores : null)}</td><td>{number(measured ? pod.usage.memoryBytes : null, 1048576)}</td><td>{number(pod.restarts)}</td>
-          <td><small>CPU {number(pod.cpuRequestMillicores)} / {number(pod.cpuLimitMillicores)} mCPU</small><small>Memory {number(pod.memoryRequestBytes, 1048576)} / {number(pod.memoryLimitBytes, 1048576)} MiB</small></td>
-          <td>{humanize(pod.usage.state)}<small>{pod.usage.timestamp ? new Date(pod.usage.timestamp).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : 'No sample time'}{pod.usage.window ? ` · ${pod.usage.window}` : ''}</small></td></tr>; })}</tbody></table></div>}
-      {!snapshot?.pods.length && <p className={styles.emptyPods}>{snapshot ? 'No owned selected-container Pods are available in this inspection.' : 'Pod readiness and resources appear after a connection check.'}</p>}
-    </section>
+      <div className={styles.metric}>
+        <dt>CPU usage</dt>
+        <dd>{summary?.cpuMillicores != null ? <>{number(summary.cpuMillicores)}<small>mCPU</small></> : unavailable}</dd>
+        <span className={styles.metricSub}>
+          {cpuLimitTotal != null
+            ? `${cpuPctOfLimit ? `${cpuPctOfLimit} of ` : ''}${number(cpuLimitTotal)} mCPU limit`
+            : cpuReqTotal != null
+              ? `${number(cpuReqTotal)} mCPU requested · no limit`
+              : 'Selected container sum'}
+        </span>
+      </div>
+      <div className={styles.metric}>
+        <dt>Memory usage</dt>
+        <dd>{summary?.memoryBytes != null ? <>{number(summary.memoryBytes, 1048576)}<small>MiB</small></> : unavailable}</dd>
+        <span className={styles.metricSub}>
+          {memLimitTotal != null
+            ? `${memPctOfLimit ? `${memPctOfLimit} of ` : ''}${number(memLimitTotal, 1048576)} MiB limit`
+            : memReqTotal != null
+              ? `${number(memReqTotal, 1048576)} MiB requested · no limit`
+              : 'Selected container sum'}
+        </span>
+      </div>
+      <div className={styles.metric} data-alert={elevatedRestarts ? 'warning' : undefined}>
+        <dt>Container restarts</dt>
+        <dd>{summary?.restarts != null ? number(summary.restarts) : unavailable}</dd>
+        <span className={styles.metricSub}>
+          {summary?.restarts == null
+            ? 'Owned Pods total'
+            : summary.restarts === 0
+              ? 'No container restarts'
+              : 'Elevated — inspect pod status'}
+        </span>
+      </div>
+    </dl>
 
     {!!connection?.revision && (
       <DynamicMetricsPanel
         targetId={target.id}
+        targetRevision={target.revision}
         connectionRevision={connection.revision}
         refreshTrigger={catalogTick}
       />
     )}
 
+    <section className={styles.resourcePanel} aria-labelledby="owned-pods-title">
+      <div className={styles.panelHeading}>
+        <div>
+          <h2 id="owned-pods-title">Owned Pods</h2>
+          <p className={styles.chartScope}>
+            Container <code>{target.container}</code> in <code>{target.namespace}/{target.deployment}</code>
+          </p>
+        </div>
+        {snapshot && (
+          <span className={styles.metaText}>
+            {snapshot.pods.length} {snapshot.pods.length === 1 ? 'Pod' : 'Pods'} inspected
+          </span>
+        )}
+      </div>
+      {!!snapshot?.pods.length && (
+        <div className={styles.tableWrap} role="region" aria-label="Owned Pod resources" tabIndex={0}>
+          <table className={styles.table}>
+            <caption className={styles.srOnly}>Selected-container resources per owned Pod</caption>
+            <thead>
+              <tr>
+                <th>Pod / readiness</th>
+                <th>CPU (mCPU)</th>
+                <th>Memory (MiB)</th>
+                <th>Restarts</th>
+                <th>Allocation (req / lim)</th>
+                <th>Sample (UTC)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {snapshot.pods.map(pod => {
+                const measured = validUsage(pod.usage, snapshot.collectedAt);
+                return (
+                  <tr key={pod.name}>
+                    <th>
+                      <span className={styles.podNameMono}>{pod.name}</span>
+                      <small className={styles.readiness} data-ready={pod.ready === true}>
+                        {pod.phase ?? 'Unknown'} · {pod.ready == null ? 'Readiness unavailable' : pod.ready ? 'Ready' : 'Not ready'}
+                      </small>
+                    </th>
+                    <td className={styles.monoCell}>{number(measured ? pod.usage.cpuMillicores : null)}</td>
+                    <td className={styles.monoCell}>{number(measured ? pod.usage.memoryBytes : null, 1048576)}</td>
+                    <td className={styles.monoCell} data-alert={pod.restarts && pod.restarts > 0 ? 'warning' : undefined}>
+                      {number(pod.restarts)}
+                    </td>
+                    <td>
+                      <small>CPU {number(pod.cpuRequestMillicores)} / {number(pod.cpuLimitMillicores)} mCPU</small>
+                      <small>Mem {number(pod.memoryRequestBytes, 1048576)} / {number(pod.memoryLimitBytes, 1048576)} MiB</small>
+                    </td>
+                    <td>
+                      {humanize(pod.usage.state)}
+                      <small>
+                        {pod.usage.timestamp ? formatUtcTimeOnly(pod.usage.timestamp) : 'No sample time'}
+                        {pod.usage.window ? ` · ${pod.usage.window}` : ''}
+                      </small>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {!snapshot?.pods.length && (
+        <p className={styles.emptyPods}>
+          {snapshot ? 'No owned selected-container Pods are available in this inspection.' : 'Pod readiness and resources appear after a connection check.'}
+        </p>
+      )}
+    </section>
+
     <details className={styles.disclosure}>
-      <summary>Connection diagnostics</summary>
+      <summary>
+        Connection &amp; collector diagnostics
+        {degradedCapabilities > 0
+          ? ` (${degradedCapabilities} ${degradedCapabilities === 1 ? 'needs' : 'need'} attention)`
+          : ''}
+      </summary>
       <div className={styles.capabilityGrid} aria-label="Capability diagnostics">
         {unified.capabilities.map(cap => (
           <article key={cap.id} className={styles.capabilityCard}>
@@ -511,15 +644,29 @@ export function ConnectionPanel(props: PanelProps) {
                 {Date.parse(cap.expiresAt) <= now ? `Expired ${formatUtcDateTime(cap.expiresAt)}` : `Expires ${formatUtcDateTime(cap.expiresAt)}`}
               </span>
             )}
-            {cap.recoveryAction && <div>{renderRecoveryAction(cap.recoveryAction)}</div>}
+            {cap.recoveryAction && <div className={styles.capabilityAction}>{renderRecoveryAction(cap.recoveryAction)}</div>}
           </article>
         ))}
       </div>
-      {!snapshot && <p className={styles.checked}>No inspection run yet.</p>}
-      {!!connection?.revision && <p className={styles.chartScope}>Kubernetes endpoint: {connection.kubernetesUrl} · v{connection.version ?? 1}</p>}
-      <div className={styles.diagnostics}>{checks.map(([name, c]) => c && <article key={name} data-tone={tone(c.state, name)}><h3>{name === 'API' ? 'Platform API probe' : name}: {label(c.state)}</h3><p>{cleanUserMessage(c.message)}</p><small>Source: {c.source} · <time dateTime={c.checkedAt}>{new Date(c.checkedAt).toLocaleString('en-GB', { timeZone: 'UTC' })}</time></small></article>)}</div>
+      {!!connection?.revision && (
+        <div className={styles.probeMeta}>
+          <span>Kubernetes API: <code>{connection.kubernetesUrl}</code> (v{connection.version ?? 1})</span>
+          {checks.map(([name, c]) => c && (
+            <span key={name} data-tone={tone(c.state, name)}>
+              {name === 'Monitoring' ? 'Prometheus' : name === 'Kubernetes' ? 'K8s API' : name}: <strong>{label(c.state)}</strong>
+              {' · '}<time dateTime={c.checkedAt}>{formatUtcTimeOnly(c.checkedAt)}</time>
+            </span>
+          ))}
+        </div>
+      )}
       {snapshot?.telemetry?.detail && <p className={styles.chartScope}>{snapshot.telemetry.detail}</p>}
-      {snapshot?.workload && <div className={styles.rollout}><span>Replicas: {number(snapshot.workload.readyReplicas)} ready / {number(snapshot.workload.desiredReplicas)} desired / {number(snapshot.workload.availableReplicas)} available</span><span>Updated replicas: {number(snapshot.workload.updatedReplicas)}</span><span>Generation: {number(snapshot.workload.observedGeneration)} observed / {number(snapshot.workload.generation)} desired</span></div>}
+      {snapshot?.workload && (
+        <div className={styles.rollout}>
+          <span>Replicas: {number(snapshot.workload.readyReplicas)} ready / {number(snapshot.workload.desiredReplicas)} desired / {number(snapshot.workload.availableReplicas)} available</span>
+          <span>Updated: {number(snapshot.workload.updatedReplicas)}</span>
+          <span>Generation: {number(snapshot.workload.observedGeneration)} / {number(snapshot.workload.generation)}</span>
+        </div>
+      )}
     </details>
   </div>;
 }
