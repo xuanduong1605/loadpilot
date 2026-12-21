@@ -127,4 +127,10 @@ public class TargetStore {
         if (database.update("UPDATE registered_target SET credential_ref=?,monitoring_ref=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND archived_at IS NULL",
                 id.toString(), monitoring ? id.toString() : null, id, revision) == 0) throw TargetProblem.conflict();
     }
+
+    @Transactional
+    public void clearConnection(UUID id, long revision) {
+        if (database.update("UPDATE registered_target SET credential_ref=NULL,monitoring_ref=NULL,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND archived_at IS NULL",
+                id, revision) == 0) throw TargetProblem.conflict();
+    }
 }

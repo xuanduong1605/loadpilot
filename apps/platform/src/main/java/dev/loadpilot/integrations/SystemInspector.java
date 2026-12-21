@@ -103,9 +103,18 @@ public class SystemInspector {
             String serviceName, String namespace, int port, String portName, String scheme,
             String url, String type, Map<String, String> selector) {}
     public record DiscoveredDeployment(String name, List<String> containers, Map<String, String> labels) {}
+    public record DiscoveredMonitoring(
+            String serviceName, String namespace, int port, String scheme,
+            String proxyUrl, String authMode, String status, String message) {}
     public record DiscoveryResult(
             Instant collectedAt, String namespace, Check status,
-            List<DiscoveredService> services, List<DiscoveredDeployment> deployments) {}
+            List<DiscoveredService> services, List<DiscoveredDeployment> deployments,
+            Check podMetrics, List<DiscoveredMonitoring> monitoring) {
+        public DiscoveryResult(Instant collectedAt, String namespace, Check status,
+                               List<DiscoveredService> services, List<DiscoveredDeployment> deployments) {
+            this(collectedAt, namespace, status, services, deployments, null, List.of());
+        }
+    }
     public record DiscoveryInput(
             @NotBlank @Size(max=63) @Pattern(regexp="[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?") String namespace,
             @NotBlank @Size(max=2048) String kubernetesUrl,
@@ -269,10 +278,51 @@ public class SystemInspector {
             }
             discovered.sort(Comparator.comparing(DiscoveredService::serviceName).thenComparingInt(DiscoveredService::port));
             deployments.sort(Comparator.comparing(DiscoveredDeployment::name));
+
+            // Discover Kubernetes Metrics Server (PodMetrics) availability in this namespace.
+            Check podMetrics;
+            try {
+                var metricsResp = transport.get(kubeUrl.replaceAll("/+$", "") + "/apis/metrics.k8s.io/v1beta1/namespaces/" + namespace + "/pods");
+                podMetrics = metricsResp.status() == 200
+                        ? check("READY", "Kubernetes PodMetrics API is available in " + namespace + ".", "Kubernetes PodMetrics", 200)
+                        : http(metricsResp.status(), "Kubernetes PodMetrics");
+            } catch (Exception metricsErr) {
+                podMetrics = failure(metricsErr, "Kubernetes PodMetrics");
+            }
+
+            // Discover likely Prometheus Services in this namespace and construct safe Kubernetes Service proxy URLs.
+            String kubeBase = kubeUrl.replaceAll("/+$", "");
+            List<DiscoveredMonitoring> monitoring = new ArrayList<>();
+            for (DiscoveredService svc : discovered) {
+                String lowerName = svc.serviceName().toLowerCase(Locale.ROOT);
+                String lowerPort = svc.portName().toLowerCase(Locale.ROOT);
+                boolean looksLikeProm = lowerName.contains("prometheus") || lowerPort.contains("prometheus") || svc.port() == 9090;
+                if (!looksLikeProm) continue;
+                String targetSvc = ("https".equals(svc.scheme()) ? "https:" : "") + svc.serviceName() + ":" + svc.port();
+                String proxyUrl = kubeBase + "/api/v1/namespaces/" + namespace + "/services/" + targetSvc + "/proxy";
+                String promState = "DISCOVERED";
+                String promMsg = "Prometheus service discovered in " + namespace + "; select shared Kubernetes auth to connect via the API proxy.";
+                try {
+                    var readyResp = transport.get(proxyUrl + "/-/ready");
+                    if (readyResp.status() == 200) {
+                        promState = "READY";
+                        promMsg = "Prometheus service responded ready via Kubernetes API Service proxy.";
+                    } else if (readyResp.status() == 403) {
+                        promState = "FORBIDDEN";
+                        promMsg = "Prometheus service found, but the inspection ServiceAccount lacks services/proxy get RBAC for " + svc.serviceName() + ":" + svc.port() + ".";
+                    }
+                } catch (Exception ignored) {
+                    // Proxy probe is best-effort during discovery.
+                }
+                monitoring.add(new DiscoveredMonitoring(
+                        svc.serviceName(), namespace, svc.port(), svc.scheme(),
+                        proxyUrl, "SHARED_KUBERNETES", promState, promMsg));
+            }
+
             return new DiscoveryResult(
                     Instant.now(), namespace,
                     check("READY", "Discovered " + discovered.size() + " service endpoint(s) in " + namespace + ".", source, 200),
-                    List.copyOf(discovered), List.copyOf(deployments));
+                    List.copyOf(discovered), List.copyOf(deployments), podMetrics, List.copyOf(monitoring));
         } catch (Exception error) {
             return new DiscoveryResult(Instant.now(), namespace, failure(error, source), List.of(), List.of());
         }
@@ -320,7 +370,7 @@ public class SystemInspector {
                 if(includeProbes) config=connections.material(id);
                 else {
                     var kube=connections.inspectionKubernetesMaterial(id);
-                    config=kube==null?null:new ConnectionStore.Material(kube.revision(),kube.url(),kube.ca(),kube.token(),"","","");
+                    config=kube==null?null:new ConnectionStore.Material(kube.revision(),kube.version(),"INDEPENDENT",kube.url(),kube.ca(),kube.token(),"","","",false,false);
                 }
             }
             catch (ConnectionProblem unavailable) {
@@ -337,6 +387,17 @@ public class SystemInspector {
             }
             Check kubeUnavailable = check("CONNECTION_UNAVAILABLE", "Kubernetes inspection credential is unavailable.", "Kubernetes", null);
             var kube = config.kubernetesUnavailable() ? new Kubernetes(kubeUnavailable, kubeUnavailable, null, List.of()) : kubernetes(target, config);
+            // If an inspection token just rotated in parallel while this request used the previous version,
+            // re-read the active credential once and retry transparently so monitoring/runs see zero gap.
+            if (!config.kubernetesUnavailable() && isAuthRejected(kube.state)) {
+                ConnectionStore.Material refreshed = reloadMaterial(id, includeProbes);
+                if (refreshed != null && !refreshed.kubernetesUnavailable()
+                        && (refreshed.version() != config.version()
+                                || !Objects.equals(refreshed.kubernetesToken(), config.kubernetesToken()))) {
+                    config = refreshed;
+                    kube = kubernetes(target, config);
+                }
+            }
             PrometheusResult promResult;
             if (!includeProbes) {
                 promResult = new PrometheusResult(
@@ -352,6 +413,15 @@ public class SystemInspector {
                         new Telemetry("UNAVAILABLE", Instant.now(), "Prometheus", null, null, null));
             } else {
                 promResult = prometheus(config, target.namespace(), target.container(), kube.pods);
+                if ("SHARED_KUBERNETES".equals(config.prometheusAuthMode()) && isAuthRejected(promResult.state)) {
+                    ConnectionStore.Material refreshed = reloadMaterial(id, true);
+                    if (refreshed != null && !refreshed.prometheusUnavailable()
+                            && (refreshed.version() != config.version()
+                                    || !Objects.equals(refreshed.prometheusToken(), config.prometheusToken()))) {
+                        config = refreshed;
+                        promResult = prometheus(config, target.namespace(), target.container(), kube.pods);
+                    }
+                }
             }
             Inspection result = new Inspection(id, target.revision(), config.revision(), Instant.now(), api, kube.state, kube.metrics, promResult.state, kube.workload, kube.pods, promResult.telemetry);
             mine.complete(result);
@@ -364,6 +434,20 @@ public class SystemInspector {
         } finally {
             inFlight.remove(key, mine);
             capacity.release();
+        }
+    }
+    private static boolean isAuthRejected(Check check) {
+        return check != null && ("UNAUTHORIZED".equals(check.state()) || "TOKEN_EXPIRED".equals(check.state())
+                || Integer.valueOf(401).equals(check.httpStatus()));
+    }
+    private ConnectionStore.Material reloadMaterial(UUID id, boolean includeProbes) {
+        try {
+            if (includeProbes) return connections.material(id);
+            var kube = connections.inspectionKubernetesMaterial(id);
+            return kube == null ? null : new ConnectionStore.Material(kube.revision(), kube.version(), "INDEPENDENT",
+                    kube.url(), kube.ca(), kube.token(), "", "", "", false, false);
+        } catch (ConnectionProblem unavailable) {
+            return null;
         }
     }
     private Check probe(String url, String ca, String token, boolean tls, String source) {

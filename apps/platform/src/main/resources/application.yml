@@ -65,3 +65,8 @@ platform:
     master-key: ${CONNECTION_MASTER_KEY:}
     allowed-origins: ${CONNECTION_ALLOWED_ORIGINS:}
     allowed-addresses: ${CONNECTION_ALLOWED_ADDRESSES:}
+    inspection-token-renewal-enabled: ${INSPECTION_TOKEN_RENEWAL_ENABLED:true}
+    inspection-token-renewal-check-interval-ms: ${INSPECTION_TOKEN_RENEWAL_CHECK_INTERVAL_MS:60000}
+    inspection-token-renewal-initial-delay-ms: ${INSPECTION_TOKEN_RENEWAL_INITIAL_DELAY_MS:30000}
+    inspection-token-renewal-before-expiry-seconds: ${INSPECTION_TOKEN_RENEWAL_BEFORE_EXPIRY_SECONDS:1800}
+    inspection-token-renewal-duration-seconds: ${INSPECTION_TOKEN_RENEWAL_DURATION_SECONDS:3600}

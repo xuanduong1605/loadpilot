@@ -1,34 +1,15 @@
 package dev.loadpilot.integrations;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.integrations.WorkerCredentialVerifier.State;
 import dev.loadpilot.integrations.k6.ExecutionClusterClients;
-import io.kubernetes.client.openapi.ApiClient;
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.net.InetAddress;
-import java.net.Proxy;
-import java.net.URI;
-import java.net.UnknownHostException;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
-import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
-import javax.net.ssl.SSLException;
-import okhttp3.HttpUrl;
-import okhttp3.MediaType;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.RequestBody;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,12 +24,10 @@ import org.springframework.stereotype.Service;
 @Service
 public class WorkerTokenRenewer {
     public static final String SYSTEM_ACTOR = "system:worker-token-renewal";
-    private static final int MAX_RESPONSE_BYTES = 64 * 1024;
     private static final int MIN_TOKEN_DURATION_SECONDS = 600;
     private static final int MAX_TOKEN_DURATION_SECONDS = 86_400;
     private static final int MIN_RENEW_BEFORE_SECONDS = 60;
     private static final int MAX_RENEW_BEFORE_SECONDS = 43_200;
-    private static final MediaType JSON_MEDIA = MediaType.get("application/json");
     private static final Logger log = LoggerFactory.getLogger(WorkerTokenRenewer.class);
 
     public record Outcome(
@@ -374,146 +353,24 @@ public class WorkerTokenRenewer {
         if (saName == null) {
             throw new WorkerCredentialVerifier.Failure(State.IDENTITY_MISMATCH);
         }
-        URI uri;
-        List<InetAddress> addresses;
         try {
-            uri = policy.validate(url, true);
-            if (uri.getPath() != null && !uri.getPath().isEmpty() && !"/".equals(uri.getPath())) {
-                throw ConnectionProblem.invalid();
-            }
-            String host = uri.getHost().replace("[", "").replace("]", "");
-            addresses = pinned == null ? policy.resolve(host) : policy.check(pinned);
-        } catch (ConnectionProblem denied) {
-            throw new WorkerCredentialVerifier.Failure(State.SCOPE_DENIED);
-        } catch (IOException unresolved) {
-            throw new WorkerCredentialVerifier.Failure(State.UNREACHABLE);
+            var minted = KubernetesTokenRequester.request(
+                    policy, json, clock, url, ca, currentToken,
+                    runnerNamespace, saName, tokenDurationSeconds, pinned, "worker");
+            return new MintedToken(minted.token(), minted.expiresAt());
+        } catch (KubernetesTokenRequester.RequestFailure failure) {
+            State mapped = switch (failure.kind()) {
+                case SCOPE_DENIED -> State.SCOPE_DENIED;
+                case AUTHENTICATION_FAILED -> State.AUTHENTICATION_FAILED;
+                case PERMISSION_DENIED -> State.PERMISSION_DENIED;
+                case BUSY -> State.BUSY;
+                case UNREACHABLE -> State.UNREACHABLE;
+                case TLS_FAILED -> State.TLS_FAILED;
+                case IDENTITY_MISMATCH -> State.IDENTITY_MISMATCH;
+                case INVALID_RESPONSE -> State.INVALID_RESPONSE;
+            };
+            throw new WorkerCredentialVerifier.Failure(mapped, failure.getMessage());
         }
-
-        String host = uri.getHost().replace("[", "").replace("]", "");
-        int port = uri.getPort() < 0 ? 443 : uri.getPort();
-        String base = url.replaceAll("/+$", "");
-        String expectedPath = "/api/v1/namespaces/" + runnerNamespace + "/serviceaccounts/" + saName + "/token";
-
-        ApiClient api = new ApiClient().setBasePath(base);
-        OkHttpClient http = null;
-        try {
-            if (ca != null && !ca.isBlank()) {
-                api.setSslCaCert(new ByteArrayInputStream(ca.getBytes(StandardCharsets.US_ASCII)));
-            }
-            http = api.getHttpClient().newBuilder()
-                    .proxy(Proxy.NO_PROXY)
-                    .followRedirects(false)
-                    .followSslRedirects(false)
-                    .retryOnConnectionFailure(false)
-                    .connectTimeout(3, TimeUnit.SECONDS)
-                    .readTimeout(5, TimeUnit.SECONDS)
-                    .callTimeout(6, TimeUnit.SECONDS)
-                    .dns(requested -> {
-                        if (!host.equalsIgnoreCase(requested)) {
-                            throw new UnknownHostException("Token renewal destination changed");
-                        }
-                        return addresses;
-                    })
-                    .addInterceptor(chain -> {
-                        HttpUrl destination = chain.request().url();
-                        if (!"POST".equals(chain.request().method())
-                                || !"https".equals(destination.scheme())
-                                || !host.equalsIgnoreCase(destination.host())
-                                || port != destination.port()
-                                || destination.query() != null
-                                || !expectedPath.equals(destination.encodedPath())) {
-                            throw new IOException("Token renewal request scope rejected");
-                        }
-                        Response response = chain.proceed(chain.request());
-                        if (response.body() == null) return response;
-                        try (ResponseBody body = response.body()) {
-                            if (body.contentLength() > MAX_RESPONSE_BYTES) {
-                                throw new ReadOnlyHttp.ResponseLimitException();
-                            }
-                            byte[] data = body.byteStream().readNBytes(MAX_RESPONSE_BYTES + 1);
-                            if (data.length > MAX_RESPONSE_BYTES) {
-                                throw new ReadOnlyHttp.ResponseLimitException();
-                            }
-                            return response.newBuilder().body(ResponseBody.create(data, body.contentType())).build();
-                        }
-                    })
-                    .build();
-
-            var payload = json.createObjectNode()
-                    .put("apiVersion", "authentication.k8s.io/v1")
-                    .put("kind", "TokenRequest");
-            payload.putObject("spec").put("expirationSeconds", tokenDurationSeconds);
-
-            Request request = new Request.Builder()
-                    .url(base + expectedPath)
-                    .header("Accept", "application/json")
-                    .header("Authorization", "Bearer " + currentToken)
-                    .post(RequestBody.create(payload.toString(), JSON_MEDIA))
-                    .build();
-
-            try (Response response = http.newCall(request).execute()) {
-                int status = response.code();
-                String bodyText = response.body() == null ? "" : response.body().string();
-                if (status == 401) {
-                    throw new WorkerCredentialVerifier.Failure(State.AUTHENTICATION_FAILED,
-                            "The worker API rejected the current token during renewal. Save a fresh bootstrap token.");
-                }
-                if (status == 403) {
-                    throw new WorkerCredentialVerifier.Failure(State.PERMISSION_DENIED,
-                            "The worker ServiceAccount lacks Kubernetes RBAC to create tokens for itself ("
-                                    + "resources: [serviceaccounts/token], resourceNames: [" + saName
-                                    + "], verbs: [create] in namespace " + runnerNamespace + ").");
-                }
-                if (status == 429) throw new WorkerCredentialVerifier.Failure(State.BUSY);
-                if (status >= 500) throw new WorkerCredentialVerifier.Failure(State.UNREACHABLE);
-                if (status != 200 && status != 201) throw new WorkerCredentialVerifier.Failure(State.INVALID_RESPONSE);
-
-                return parseTokenResponse(bodyText);
-            }
-        } catch (WorkerCredentialVerifier.Failure known) {
-            throw known;
-        } catch (SSLException tls) {
-            throw new WorkerCredentialVerifier.Failure(State.TLS_FAILED);
-        } catch (JsonProcessingException | ReadOnlyHttp.ResponseLimitException invalid) {
-            throw new WorkerCredentialVerifier.Failure(State.INVALID_RESPONSE);
-        } catch (IOException unreachable) {
-            throw new WorkerCredentialVerifier.Failure(State.UNREACHABLE);
-        } catch (RuntimeException tlsConfig) {
-            throw new WorkerCredentialVerifier.Failure(State.TLS_FAILED);
-        } finally {
-            OkHttpClient toClose = http != null ? http : api.getHttpClient();
-            if (toClose != null) {
-                toClose.connectionPool().evictAll();
-                toClose.dispatcher().executorService().shutdown();
-            }
-        }
-    }
-
-    private MintedToken parseTokenResponse(String bodyText) throws JsonProcessingException {
-        JsonNode root = json.readTree(bodyText);
-        if (root == null || !root.path("status").isObject()) {
-            throw new WorkerCredentialVerifier.Failure(State.INVALID_RESPONSE);
-        }
-        JsonNode status = root.path("status");
-        String token = status.path("token").asText("");
-        if (token.isEmpty() || token.length() > 8192 || !token.matches("[A-Za-z0-9._~+/=\\-]+")) {
-            throw new WorkerCredentialVerifier.Failure(State.INVALID_RESPONSE);
-        }
-        Instant expiresAt = JwtExpiry.extractExpiry(token);
-        if (expiresAt == null) {
-            String rawTimestamp = status.path("expirationTimestamp").asText("");
-            if (!rawTimestamp.isBlank()) {
-                try {
-                    expiresAt = Instant.parse(rawTimestamp);
-                } catch (DateTimeParseException ignored) {
-                    expiresAt = null;
-                }
-            }
-        }
-        if (expiresAt == null || !expiresAt.isAfter(clock.instant())) {
-            throw new WorkerCredentialVerifier.Failure(State.INVALID_RESPONSE);
-        }
-        return new MintedToken(token, expiresAt);
     }
 
     static String extractServiceAccountName(String runnerNamespace, String accountName) {

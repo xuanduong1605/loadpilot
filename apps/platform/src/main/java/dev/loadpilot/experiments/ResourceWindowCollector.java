@@ -3,6 +3,7 @@ package dev.loadpilot.experiments;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.integrations.ConnectionProblem;
 import dev.loadpilot.integrations.Inspection;
+import dev.loadpilot.integrations.InspectionTokenRenewer;
 import dev.loadpilot.integrations.SystemInspector;
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -12,6 +13,7 @@ import java.time.ZoneOffset;
 import java.util.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -58,13 +60,22 @@ public class ResourceWindowCollector {
     private final SystemInspector inspector;
     private final ExperimentSnapshots.Store snapshots;
     private final ObjectMapper json;
+    private final InspectionTokenRenewer inspectionRenewer;
 
     public ResourceWindowCollector(JdbcTemplate db, SystemInspector inspector,
                                    ExperimentSnapshots.Store snapshots, ObjectMapper json) {
+        this(db, inspector, snapshots, json, null);
+    }
+
+    @Autowired
+    public ResourceWindowCollector(JdbcTemplate db, SystemInspector inspector,
+                                   ExperimentSnapshots.Store snapshots, ObjectMapper json,
+                                   @Autowired(required = false) InspectionTokenRenewer inspectionRenewer) {
         this.db = db;
         this.inspector = inspector;
         this.snapshots = snapshots;
         this.json = json;
+        this.inspectionRenewer = inspectionRenewer;
     }
 
     /** Captures one timestamped PodMetrics sample for a running run if its snapshot requires resource SLOs. */
@@ -85,6 +96,22 @@ public class ResourceWindowCollector {
         try {
             Inspection data = inspector.resources(target.id());
             var check = ResourceDiagnostics.classify(target, data, now);
+            // If a background inspection renewal is actively rotating credentials right at this instant
+            // and the poll observed a transient 401, retry once cleanly; if still mid-rotation, record
+            // UNAVAILABLE rather than hard FORBIDDEN so a single rotation boundary does not abort an
+            // otherwise valid measurement window (persistent failures still yield INSUFFICIENT_DATA).
+            if (check.state() == ResourceDiagnostics.State.FORBIDDEN
+                    && isTransientRotationAuth(data, target)) {
+                data = inspector.resources(target.id());
+                check = ResourceDiagnostics.classify(target, data, Instant.now());
+                if (check.state() == ResourceDiagnostics.State.FORBIDDEN
+                        && isTransientRotationAuth(data, target)) {
+                    check = new ResourceDiagnostics.Check(
+                            ResourceDiagnostics.State.UNAVAILABLE, Instant.now(), null,
+                            check.source(), target.namespace(), target.deployment(), target.container(),
+                            "Inspection credential renewal in progress; next sample will use the rotated credential.");
+                }
+            }
             String uid = data != null && data.workload() != null ? data.workload().uid() : null;
             List<String> podNames = data == null || data.pods() == null
                     ? List.of()
@@ -270,6 +297,20 @@ public class ResourceWindowCollector {
                 + (podChurn ? ", pod-churn=observed" : "") + ")";
         return new WindowSummary(true, maxCpu, maxMem, valid.size(), inWindow.size(),
                 deploymentUid, podChurn, provenance, provenance);
+    }
+
+    private boolean isTransientRotationAuth(Inspection data, ExperimentSnapshots.TargetInput target) {
+        if (inspectionRenewer == null || target == null || data == null) return false;
+        boolean renewing = inspectionRenewer.isRenewingTarget(target.id())
+                || inspectionRenewer.isRenewingProject(target.namespace());
+        if (!renewing) return false;
+        boolean auth401 = (data.kubernetes() != null && ("UNAUTHORIZED".equals(data.kubernetes().state())
+                || "TOKEN_EXPIRED".equals(data.kubernetes().state())
+                || Integer.valueOf(401).equals(data.kubernetes().httpStatus())))
+                || (data.metrics() != null && ("UNAUTHORIZED".equals(data.metrics().state())
+                || "TOKEN_EXPIRED".equals(data.metrics().state())
+                || Integer.valueOf(401).equals(data.metrics().httpStatus())));
+        return auth401;
     }
 
     private String encodePodNames(List<String> names) {

@@ -12,6 +12,7 @@ import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -23,6 +24,11 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class ConnectionStore {
+    private static final java.util.regex.Pattern K8S_SERVICE_PROXY_PATH = java.util.regex.Pattern.compile(
+            "^/api/v1/namespaces/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)/services/((?:(?:http|https):)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?::[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)?)/proxy/?$");
+
+    record SharedPrometheusProxy(String namespace, String serviceTarget) {}
+
     private final JdbcTemplate database;
     private final TargetStore targets;
     private final TargetAudit audit;
@@ -39,13 +45,35 @@ public class ConnectionStore {
     public ConnectionStore(JdbcTemplate database, TargetStore targets, TargetAudit audit, SecretCipher cipher, EndpointPolicy policy, RunIntents runs, ProjectStore projects) {
         this.database = database; this.targets = targets; this.audit = audit; this.cipher = cipher; this.policy = policy; this.runs = runs; this.projects = projects;
     }
-    public record View(long revision, String kubernetesUrl, String kubernetesCa, boolean hasKubernetesToken,
-                       String prometheusUrl, String prometheusCa, boolean hasPrometheusToken, Instant updatedAt,
-                       WorkerView worker, boolean inherited,
-                       @JsonInclude(JsonInclude.Include.NON_NULL) Instant kubernetesTokenExpiresAt,
-                       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean kubernetesTokenExpiringSoon,
-                       @JsonInclude(JsonInclude.Include.NON_NULL) Instant prometheusTokenExpiresAt,
-                       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean prometheusTokenExpiringSoon) {
+
+    public record View(
+            long revision, String kubernetesUrl, String kubernetesCa, boolean hasKubernetesToken,
+            String prometheusUrl, String prometheusCa, boolean hasPrometheusToken, Instant updatedAt,
+            WorkerView worker, boolean inherited,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Instant kubernetesTokenExpiresAt,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean kubernetesTokenExpiringSoon,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Instant prometheusTokenExpiresAt,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean prometheusTokenExpiringSoon,
+            long version,
+            long prometheusVersion,
+            String prometheusAuthMode,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String inspectionAccountName,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String inspectionAccountUid,
+            boolean inspectionAutoRenewable,
+            String inspectionRenewalStatus,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String inspectionRenewalMessage,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Instant inspectionLastRenewedAt) {
+        public View(long revision, String kubernetesUrl, String kubernetesCa, boolean hasKubernetesToken,
+                    String prometheusUrl, String prometheusCa, boolean hasPrometheusToken, Instant updatedAt,
+                    WorkerView worker, boolean inherited,
+                    Instant kubernetesTokenExpiresAt, Boolean kubernetesTokenExpiringSoon,
+                    Instant prometheusTokenExpiresAt, Boolean prometheusTokenExpiringSoon) {
+            this(revision, kubernetesUrl, kubernetesCa, hasKubernetesToken, prometheusUrl, prometheusCa, hasPrometheusToken,
+                    updatedAt, worker, inherited, kubernetesTokenExpiresAt, kubernetesTokenExpiringSoon,
+                    prometheusTokenExpiresAt, prometheusTokenExpiringSoon,
+                    revision > 0 ? 1 : 0, revision > 0 ? 1 : 0, "INDEPENDENT",
+                    null, null, false, "NOT_ENROLLED", null, null);
+        }
         public View(long revision, String kubernetesUrl, String kubernetesCa, boolean hasKubernetesToken,
                     String prometheusUrl, String prometheusCa, boolean hasPrometheusToken, Instant updatedAt,
                     WorkerView worker, boolean inherited) {
@@ -64,6 +92,7 @@ public class ConnectionStore {
                     updatedAt, hasKubernetesToken ? new WorkerView(revision, 1, kubernetesUrl, kubernetesCa, null, null, null, true, false) : null, false, null, null, null, null);
         }
     }
+
     public record WorkerView(long revision, long version, String url, String ca, String namespace,
                              String accountName, String accountUid, boolean legacy, boolean inherited,
                              @JsonInclude(JsonInclude.Include.NON_NULL) Instant tokenExpiresAt,
@@ -77,26 +106,55 @@ public class ConnectionStore {
             this(revision, version, url, ca, namespace, accountName, accountUid, legacy, false, null, null);
         }
     }
-    public record Material(long revision, String kubernetesUrl, String kubernetesCa, String kubernetesToken,
+
+    public record Material(long revision, long version, String prometheusAuthMode,
+                           String kubernetesUrl, String kubernetesCa, String kubernetesToken,
                            String prometheusUrl, String prometheusCa, String prometheusToken,
                            boolean kubernetesUnavailable, boolean prometheusUnavailable) {
         public Material(long revision, String kubernetesUrl, String kubernetesCa, String kubernetesToken,
+                        String prometheusUrl, String prometheusCa, String prometheusToken,
+                        boolean kubernetesUnavailable, boolean prometheusUnavailable) {
+            this(revision, 1, "INDEPENDENT", kubernetesUrl, kubernetesCa, kubernetesToken,
+                    prometheusUrl, prometheusCa, prometheusToken, kubernetesUnavailable, prometheusUnavailable);
+        }
+        public Material(long revision, String kubernetesUrl, String kubernetesCa, String kubernetesToken,
                         String prometheusUrl, String prometheusCa, String prometheusToken) {
-            this(revision,kubernetesUrl,kubernetesCa,kubernetesToken,prometheusUrl,prometheusCa,prometheusToken,false,false);
+            this(revision, 1, "INDEPENDENT", kubernetesUrl, kubernetesCa, kubernetesToken,
+                    prometheusUrl, prometheusCa, prometheusToken, false, false);
         }
         @Override public String toString() { return "ConnectionMaterial[credentials=redacted]"; }
     }
-    private record Stored(long revision, String kubeUrl, String kubeCa, String kubeToken,
-                          String promUrl, String promCa, String promToken, Instant updated) {
-        View view(WorkerView worker) { return new View(revision, kubeUrl, kubeCa, !kubeToken.isEmpty(), promUrl, promCa, !promToken.isEmpty(), updated, worker); }
-    }
+
+    private record Stored(
+            long revision, long version, long promVersion, String promAuthMode,
+            String kubeUrl, String kubeCa, String kubeToken,
+            String promUrl, String promCa, String promToken,
+            String accountName, String accountUid, String accountNamespace,
+            boolean autoRenewable, Instant tokenExpiresAt,
+            String renewalStatus, String renewalMessage, Instant lastRenewedAt,
+            Instant nextRetryAt, int consecutiveFailures, Instant updated) {}
+
     private record WorkerStored(WorkerView view, String token) {}
+
     private Stored read(UUID id) {
         return database.query("SELECT * FROM system_connection WHERE target_id=?", (row, index) -> new Stored(
-                row.getLong("revision"), row.getString("kubernetes_url"), row.getString("kubernetes_ca"), row.getString("kubernetes_token"),
+                row.getLong("revision"),
+                row.getLong("version"),
+                row.getLong("prometheus_version"),
+                Objects.requireNonNullElse(row.getString("prometheus_auth_mode"), "INDEPENDENT"),
+                row.getString("kubernetes_url"), row.getString("kubernetes_ca"), row.getString("kubernetes_token"),
                 row.getString("prometheus_url"), row.getString("prometheus_ca"), row.getString("prometheus_token"),
+                row.getString("account_name"), row.getString("account_uid"), row.getString("account_namespace"),
+                row.getBoolean("auto_renewable"),
+                toInstant(row.getObject("token_expires_at", OffsetDateTime.class)),
+                Objects.requireNonNullElse(row.getString("renewal_status"), "NOT_ENROLLED"),
+                row.getString("renewal_message"),
+                toInstant(row.getObject("last_renewed_at", OffsetDateTime.class)),
+                toInstant(row.getObject("next_retry_at", OffsetDateTime.class)),
+                row.getInt("consecutive_failures"),
                 row.getObject("updated_at", OffsetDateTime.class).toInstant()), id).stream().findFirst().orElse(null);
     }
+
     public View view(UUID id) {
         var target = targets.get(id);
         Stored stored = read(id);
@@ -125,63 +183,114 @@ public class ConnectionStore {
         }
         if (stored == null) {
             if (projectView != null && projectView.hasKubernetesToken()) {
-                Instant kubeExp = null;
-                Instant promExp = null;
-                if (cipher.available() && projects != null) {
+                Instant kubeExp = projectView.kubernetesTokenExpiresAt();
+                Instant promExp = projectView.prometheusTokenExpiresAt();
+                if ((kubeExp == null || promExp == null) && cipher.available() && projects != null) {
                     var mat = projects.readMaterialForNamespace(target.namespace());
                     if (mat != null) {
-                        kubeExp = JwtExpiry.extractExpiry(mat.kubernetesToken());
-                        promExp = JwtExpiry.extractExpiry(mat.prometheusToken());
+                        if (kubeExp == null) kubeExp = JwtExpiry.extractExpiry(mat.kubernetesToken());
+                        if (promExp == null) {
+                            promExp = "SHARED_KUBERNETES".equals(projectView.prometheusAuthMode())
+                                    ? kubeExp : JwtExpiry.extractExpiry(mat.prometheusToken());
+                        }
                     }
                 }
-                return new View(projectView.revision(), projectView.kubernetesUrl(), projectView.kubernetesCa(),
+                return new View(
+                        projectView.revision(), projectView.kubernetesUrl(), projectView.kubernetesCa(),
                         projectView.hasKubernetesToken(), projectView.prometheusUrl(), projectView.prometheusCa(),
                         projectView.hasPrometheusToken(), projectView.updatedAt(), worker, true,
                         kubeExp, kubeExp != null ? !kubeExp.isAfter(soon) : null,
-                        promExp, promExp != null ? !promExp.isAfter(soon) : null);
+                        promExp, promExp != null ? !promExp.isAfter(soon) : null,
+                        projectView.version(), projectView.prometheusVersion(), projectView.prometheusAuthMode(),
+                        projectView.inspectionAccountName(), projectView.inspectionAccountUid(),
+                        projectView.inspectionAutoRenewable(), projectView.inspectionRenewalStatus(),
+                        projectView.inspectionRenewalMessage(), projectView.inspectionLastRenewedAt());
             }
             return new View(0, "", "", false, "", "", false, null, worker, false);
         }
-        Instant kubeExp = cipher.available() ? JwtExpiry.extractExpiry(openInspectionToken(stored.kubeToken, id + ":kube")) : null;
-        Instant promExp = cipher.available() ? JwtExpiry.extractExpiry(openInspectionToken(stored.promToken, id + ":prom")) : null;
-        return new View(stored.revision, stored.kubeUrl, stored.kubeCa, !stored.kubeToken.isEmpty(),
-                stored.promUrl, stored.promCa, !stored.promToken.isEmpty(), stored.updated, worker, false,
+        boolean sharedProm = "SHARED_KUBERNETES".equals(stored.promAuthMode);
+        Instant kubeExp = stored.tokenExpiresAt;
+        if (kubeExp == null && cipher.available()) {
+            kubeExp = JwtExpiry.extractExpiry(openInspectionToken(stored.kubeToken, id + ":kube"));
+        }
+        Instant promExp = sharedProm
+                ? kubeExp
+                : (cipher.available() ? JwtExpiry.extractExpiry(openInspectionToken(stored.promToken, id + ":prom")) : null);
+        return new View(
+                stored.revision, stored.kubeUrl, stored.kubeCa, !stored.kubeToken.isEmpty(),
+                stored.promUrl, stored.promCa, sharedProm ? !stored.kubeToken.isEmpty() : !stored.promToken.isEmpty(),
+                stored.updated, worker, false,
                 kubeExp, kubeExp != null ? !kubeExp.isAfter(soon) : null,
-                promExp, promExp != null ? !promExp.isAfter(soon) : null);
+                promExp, promExp != null ? !promExp.isAfter(soon) : null,
+                stored.version, stored.promVersion, stored.promAuthMode,
+                stored.accountName, stored.accountUid, stored.autoRenewable,
+                stored.renewalStatus, stored.renewalMessage, stored.lastRenewedAt);
     }
+
     private WorkerStored readWorker(UUID id) {
         return database.query("SELECT * FROM worker_connection WHERE target_id=?", (row, index) -> new WorkerStored(
                 new WorkerView(row.getLong("revision"), row.getLong("version"), row.getString("kubernetes_url"), row.getString("kubernetes_ca"),
                         row.getString("runner_namespace"), row.getString("account_name"), row.getString("account_uid"), row.getBoolean("legacy")),
                 row.getString("kubernetes_token")), id).stream().findFirst().orElse(null);
     }
+
     /** Reads only the target's direct worker credential row without falling back to the project's shared worker. */
     WorkerView directWorkerView(UUID id) {
         targets.get(id);
         var execution = readWorker(id);
         return execution == null ? null : execution.view;
     }
+
+    boolean hasDirectConnection(UUID id) {
+        return read(id) != null;
+    }
+
     public Material material(UUID id) {
         Stored stored = read(id);
         if (stored == null) {
             return projects == null ? null : projects.readMaterialForNamespace(targets.get(id).namespace());
         }
         String kube = openInspectionToken(stored.kubeToken, id + ":kube");
-        String prom = openInspectionToken(stored.promToken, id + ":prom");
-        return new Material(stored.revision, stored.kubeUrl, stored.kubeCa, kube, stored.promUrl, stored.promCa, prom,
-                kube == null, prom == null);
+        boolean sharedProm = "SHARED_KUBERNETES".equals(stored.promAuthMode);
+        String prom = sharedProm ? kube : openInspectionToken(stored.promToken, id + ":prom");
+        String effectivePromCa = sharedProm && stored.promCa.isBlank() ? stored.kubeCa : stored.promCa;
+        boolean promUnavailable = sharedProm ? (kube == null) : (prom == null);
+        return new Material(stored.revision, stored.version, stored.promAuthMode,
+                stored.kubeUrl, stored.kubeCa, kube,
+                stored.promUrl, effectivePromCa, prom,
+                kube == null, promUnavailable);
     }
+
     private String openInspectionToken(String sealed, String scope) {
-        try { return sealed.isEmpty() ? "" : cipher.open(sealed, scope); }
+        try { return sealed == null || sealed.isEmpty() ? "" : cipher.open(sealed, scope); }
         catch (ConnectionProblem unavailable) { return null; }
     }
-    public record KubernetesMaterial(long revision,String url,String ca,String token) {
+
+    public record KubernetesMaterial(long revision, long version, String url, String ca, String token) {
+        public KubernetesMaterial(long revision, String url, String ca, String token) {
+            this(revision, 1, url, ca, token);
+        }
         @Override public String toString() { return "KubernetesMaterial[credentials=redacted]"; }
     }
+
     record RenewableWorker(UUID targetId, long revision, long version, String url, String ca,
                            String runnerNamespace, String accountName, String accountUid, String token) {
         @Override public String toString() { return "RenewableWorker[targetId=" + targetId + ",credentials=redacted]"; }
     }
+
+    record RenewableInspection(
+            UUID targetId, String targetNamespace, String targetDeployment, long revision, long version,
+            String url, String ca, String accountName, String accountUid, String accountNamespace,
+            String token, Instant tokenExpiresAt, String renewalStatus, Instant nextRetryAt, int consecutiveFailures) {
+        @Override public String toString() { return "RenewableInspection[targetId=" + targetId + ",credentials=redacted]"; }
+    }
+
+    record DirectInspectionVerifyMaterial(
+            UUID targetId, String targetNamespace, String targetDeployment, long revision, long version,
+            String url, String ca, String token) {
+        @Override public String toString() { return "DirectInspectionVerifyMaterial[targetId=" + targetId + ",credentials=redacted]"; }
+    }
+
     List<RenewableWorker> listRenewableWorkers() {
         if (!cipher.available()) return List.of();
         return database.query("""
@@ -205,6 +314,7 @@ public class ConnectionStore {
                     row.getString("account_uid"), token);
         });
     }
+
     RenewableWorker findRenewableWorker(UUID targetId) {
         var target = targets.get(targetId);
         if (target.archivedAt() != null) return null;
@@ -218,9 +328,158 @@ public class ConnectionStore {
         return new RenewableWorker(targetId, worker.revision(), worker.version(), worker.url(), worker.ca(),
                 worker.namespace(), worker.accountName(), worker.accountUid(), token);
     }
+
+    // ── Direct target inspection renewal storage methods ──
+
+    List<RenewableInspection> listRenewableInspections() {
+        if (!cipher.available()) return List.of();
+        return database.query("""
+                SELECT c.target_id, t.namespace, t.deployment, c.revision, c.version,
+                       c.kubernetes_url, c.kubernetes_ca, c.kubernetes_token,
+                       c.account_name, c.account_uid, c.account_namespace,
+                       c.token_expires_at, c.renewal_status, c.next_retry_at, c.consecutive_failures
+                FROM system_connection c
+                JOIN registered_target t ON t.id = c.target_id
+                WHERE t.archived_at IS NULL
+                  AND c.auto_renewable = TRUE
+                  AND c.account_name IS NOT NULL
+                  AND c.account_uid IS NOT NULL
+                  AND c.account_namespace IS NOT NULL
+                ORDER BY c.target_id ASC
+                """, (row, index) -> {
+            UUID id = row.getObject("target_id", UUID.class);
+            String token = openInspectionToken(row.getString("kubernetes_token"), id + ":kube");
+            return new RenewableInspection(
+                    id, row.getString("namespace"), row.getString("deployment"),
+                    row.getLong("revision"), row.getLong("version"),
+                    row.getString("kubernetes_url"), row.getString("kubernetes_ca"),
+                    row.getString("account_name"), row.getString("account_uid"),
+                    row.getString("account_namespace"), token,
+                    toInstant(row.getObject("token_expires_at", OffsetDateTime.class)),
+                    row.getString("renewal_status"),
+                    toInstant(row.getObject("next_retry_at", OffsetDateTime.class)),
+                    row.getInt("consecutive_failures"));
+        });
+    }
+
+    RenewableInspection findRenewableInspection(UUID targetId) {
+        var target = targets.get(targetId);
+        if (target.archivedAt() != null) return null;
+        Stored stored = read(targetId);
+        if (stored == null || !stored.autoRenewable || stored.accountName == null
+                || stored.accountUid == null || stored.accountNamespace == null) {
+            return null;
+        }
+        String token = cipher.available() ? openInspectionToken(stored.kubeToken, targetId + ":kube") : null;
+        return new RenewableInspection(
+                targetId, target.namespace(), target.deployment(), stored.revision, stored.version,
+                stored.kubeUrl, stored.kubeCa, stored.accountName, stored.accountUid, stored.accountNamespace,
+                token, stored.tokenExpiresAt, stored.renewalStatus, stored.nextRetryAt, stored.consecutiveFailures);
+    }
+
+    DirectInspectionVerifyMaterial readDirectInspectionForVerify(UUID targetId) {
+        var target = targets.get(targetId);
+        if (target.archivedAt() != null) return null;
+        Stored stored = read(targetId);
+        if (stored == null || stored.kubeToken.isEmpty()) return null;
+        String token = cipher.available() ? openInspectionToken(stored.kubeToken, targetId + ":kube") : null;
+        return new DirectInspectionVerifyMaterial(targetId, target.namespace(), target.deployment(),
+                stored.revision, stored.version, stored.kubeUrl, stored.kubeCa, token);
+    }
+
+    @Transactional
+    boolean applyRenewedInspectionToken(
+            UUID targetId, long expectedVersion, long expectedRevision, String url, String ca,
+            String accountName, String accountUid, String accountNamespace,
+            String newToken, Instant newExpiresAt, Instant renewedAt, String actor, String auditAction) {
+        if (!cipher.available()) throw ConnectionProblem.unavailable();
+        String sealed = cipher.seal(newToken, targetId + ":kube");
+        int updated = database.update("""
+                UPDATE system_connection
+                SET version = version + 1,
+                    kubernetes_token = ?,
+                    token_expires_at = ?,
+                    renewal_status = 'READY',
+                    renewal_message = NULL,
+                    last_renewed_at = ?,
+                    last_renewal_attempt_at = ?,
+                    next_retry_at = NULL,
+                    consecutive_failures = 0,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE target_id = ?
+                  AND version = ?
+                  AND revision = ?
+                  AND auto_renewable = TRUE
+                  AND kubernetes_url = ?
+                  AND kubernetes_ca = ?
+                  AND account_name = ?
+                  AND account_uid = ?
+                  AND account_namespace = ?
+                """, sealed, toOffset(newExpiresAt), toOffset(renewedAt), toOffset(renewedAt),
+                targetId, expectedVersion, expectedRevision, url, ca, accountName, accountUid, accountNamespace);
+        if (updated != 1) return false;
+        audit.record(actor, auditAction, targetId);
+        return true;
+    }
+
+    @Transactional
+    boolean recordInspectionRenewalStatus(
+            UUID targetId, long expectedVersion, long expectedRevision,
+            String status, String message, Instant attemptAt, Instant nextRetryAt, int consecutiveFailures,
+            String actor, String auditAction, String auditOutcome) {
+        int updated = database.update("""
+                UPDATE system_connection
+                SET renewal_status = ?,
+                    renewal_message = ?,
+                    last_renewal_attempt_at = ?,
+                    next_retry_at = ?,
+                    consecutive_failures = ?
+                WHERE target_id = ? AND version = ? AND revision = ?
+                """, status, truncate(message, 500), toOffset(attemptAt), toOffset(nextRetryAt),
+                Math.max(0, consecutiveFailures), targetId, expectedVersion, expectedRevision);
+        if (updated != 1) return false;
+        if (auditAction != null && !auditAction.isBlank() && actor != null && !actor.isBlank()) {
+            database.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, ?, 'TARGET', ?, ?)",
+                    actor, auditAction, targetId, auditOutcome == null ? "FAILED" : auditOutcome);
+        }
+        return true;
+    }
+
+    @Transactional
+    boolean enrollVerifiedInspection(
+            UUID targetId, long expectedRevision, long expectedVersion, String url, String ca,
+            InspectionCredentialVerifier.Identity identity, Instant tokenExpiresAt, String actor) {
+        boolean renewable = identity.selfRenewable();
+        String status = renewable ? "READY" : "PERMISSION_DENIED";
+        String msg = renewable ? null
+                : "Inspection identity verified, but the ServiceAccount lacks RBAC to renew its own token (resources: [serviceaccounts/token], resourceNames: ["
+                        + identity.serviceAccountName() + "], verbs: [create] in namespace " + identity.accountNamespace() + ").";
+        int updated = database.update("""
+                UPDATE system_connection
+                SET account_name = ?,
+                    account_uid = ?,
+                    account_namespace = ?,
+                    auto_renewable = ?,
+                    token_expires_at = ?,
+                    renewal_status = ?,
+                    renewal_message = ?,
+                    next_retry_at = NULL,
+                    consecutive_failures = 0,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE target_id = ? AND revision = ? AND version = ?
+                  AND kubernetes_url = ? AND kubernetes_ca = ?
+                """, identity.accountName(), identity.accountUid(), identity.accountNamespace(),
+                renewable, toOffset(tokenExpiresAt), status, truncate(msg, 500),
+                targetId, expectedRevision, expectedVersion, url, ca);
+        if (updated != 1) return false;
+        audit.record(actor, renewable ? "INSPECTION_CREDENTIAL_ENROLLED" : "INSPECTION_CREDENTIAL_VERIFIED", targetId);
+        return true;
+    }
+
     String targetNamespace(UUID targetId) {
         return targets.get(targetId).namespace();
     }
+
     @Transactional
     boolean applyRenewedToken(UUID targetId, long expectedVersion, long expectedRevision, String url, String ca,
                               String runnerNamespace, String accountName, String accountUid,
@@ -238,6 +497,7 @@ public class ConnectionStore {
         audit.record(actor, auditAction, targetId);
         return true;
     }
+
     /** Material for the execution client, which separately enforces an explicit revision-bound grant. */
     public KubernetesMaterial kubernetesMaterial(UUID id) {
         var stored = readWorker(id);
@@ -245,9 +505,10 @@ public class ConnectionStore {
             return projects == null ? null : projects.readWorkerKubeForNamespace(targets.get(id).namespace());
         }
         var worker = stored.view;
-        return new KubernetesMaterial(worker.revision(), worker.url(), worker.ca(),
+        return new KubernetesMaterial(worker.revision(), worker.version(), worker.url(), worker.ca(),
                 cipher.open(stored.token, id + (worker.legacy() ? ":kube" : ":execution")));
     }
+
     public KubernetesMaterial inspectionKubernetesMaterial(UUID id) {
         Stored stored = read(id);
         if (stored == null) {
@@ -255,12 +516,15 @@ public class ConnectionStore {
         }
         return inspectionMaterial(id, stored);
     }
+
     private KubernetesMaterial inspectionMaterial(UUID id, Stored stored) {
-        return stored==null?null:new KubernetesMaterial(stored.revision,stored.kubeUrl,stored.kubeCa,cipher.open(stored.kubeToken,id+":kube"));
+        return stored == null ? null : new KubernetesMaterial(stored.revision, stored.version, stored.kubeUrl, stored.kubeCa, cipher.open(stored.kubeToken, id + ":kube"));
     }
+
     private void certificate(String value) {
         validateCertificate(value);
     }
+
     static void validateCertificate(String value) {
         if (value == null || value.isBlank()) return;
         // CA fields are returned as public metadata; never accept private-key or kubeconfig material here.
@@ -271,37 +535,163 @@ public class ConnectionStore {
                 throw ConnectionProblem.invalid();
         } catch (CertificateException invalid) { throw ConnectionProblem.invalid(); }
     }
+
+    static SharedPrometheusProxy parseSharedPrometheusProxy(String promUrl) {
+        if (promUrl == null || promUrl.isBlank()) return null;
+        try {
+            String path = URI.create(promUrl.trim()).getPath();
+            if (path == null) return null;
+            var matcher = K8S_SERVICE_PROXY_PATH.matcher(path);
+            if (!matcher.matches()) return null;
+            return new SharedPrometheusProxy(matcher.group(1), matcher.group(2));
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+    }
+
+    static Instant resolveInitialTokenExpiry(String rawToken, Instant declaredExpiry) {
+        Instant jwtExp = JwtExpiry.extractExpiry(rawToken);
+        if (jwtExp != null && declaredExpiry != null) {
+            return jwtExp.isBefore(declaredExpiry) ? jwtExp : declaredExpiry;
+        }
+        return jwtExp != null ? jwtExp : declaredExpiry;
+    }
+
+    static void validatePrometheusAuthMode(String authMode, String kubeUrl, String promUrl) {
+        if (!"SHARED_KUBERNETES".equals(authMode)) return;
+        if (promUrl == null || promUrl.isBlank()) {
+            throw new ConnectionProblem(400, "SHARED_PROMETHEUS_URL_REQUIRED",
+                    "Enter a Kubernetes Service proxy Prometheus URL when using shared Kubernetes credentials.");
+        }
+        if (!origin(promUrl).equals(origin(kubeUrl))) {
+            throw new ConnectionProblem(400, "SHARED_PROMETHEUS_ORIGIN_MISMATCH",
+                    "Shared Kubernetes credential mode requires Prometheus to use the same Kubernetes API server origin.");
+        }
+        if (parseSharedPrometheusProxy(promUrl) == null) {
+            throw new ConnectionProblem(400, "SHARED_PROMETHEUS_ORIGIN_MISMATCH",
+                    "Shared Kubernetes credential mode requires an authorized Kubernetes Service proxy path (/api/v1/namespaces/<ns>/services/<svc>/proxy).");
+        }
+    }
+
     @Transactional
     public View save(UUID id, ConnectionInput input, String actor) {
+        return save(id, input, null, actor);
+    }
+
+    @Transactional
+    public View save(UUID id, ConnectionInput input, InspectionCredentialVerifier.Identity verifiedIdentity, String actor) {
         var target = lockTarget(id, input.targetRevision());
         if (!cipher.available()) throw ConnectionProblem.unavailable();
-        validateWorkerEndpoint(input.kubernetesUrl(), input.kubernetesCa());
-        if (!input.prometheusUrl().isBlank()) policy.validate(input.prometheusUrl(), true);
-        certificate(input.prometheusCa());
+        String kubeUrl = input.kubernetesUrl();
+        String kubeCa = input.kubernetesCa();
+        String promUrl = input.prometheusUrl();
+        String promCa = input.prometheusCa();
+        String promAuthMode = input.normalizedPrometheusAuthMode();
+
+        validateWorkerEndpoint(kubeUrl, kubeCa);
+        if (!promUrl.isBlank()) policy.validate(promUrl, true);
+        certificate(promCa);
+        validatePrometheusAuthMode(promAuthMode, kubeUrl, promUrl);
+
         Stored previous = read(id);
         if ((previous == null ? 0 : previous.revision) != input.revision()) throw ConnectionProblem.conflict();
-        if (previous != null && ((!origin(previous.kubeUrl).equals(origin(input.kubernetesUrl())) && input.kubernetesToken().isEmpty())
-                || (!input.prometheusUrl().isBlank() && !previous.promToken.isEmpty()
-                && !origin(previous.promUrl).equals(origin(input.prometheusUrl())) && input.prometheusToken().isEmpty())))
-            throw new ConnectionProblem(400,"REPLACEMENT_TOKEN_REQUIRED","Enter a replacement token when changing an authenticated endpoint.");
-        String kubeToken = input.kubernetesToken().isEmpty() ? previous == null ? "" : previous.kubeToken : cipher.seal(input.kubernetesToken(), id + ":kube");
+        if (previous != null && ((!origin(previous.kubeUrl).equals(origin(kubeUrl)) && input.kubernetesToken().isEmpty())
+                || ("INDEPENDENT".equals(promAuthMode) && !promUrl.isBlank() && !previous.promToken.isEmpty()
+                && !origin(previous.promUrl).equals(origin(promUrl)) && input.prometheusToken().isEmpty())))
+            throw new ConnectionProblem(400, "REPLACEMENT_TOKEN_REQUIRED", "Enter a replacement token when changing an authenticated endpoint.");
+
+        boolean kubeTokenProvided = !input.kubernetesToken().isEmpty();
+        boolean kubeEndpointChanged = previous != null && (!previous.kubeUrl.equals(kubeUrl) || !previous.kubeCa.equals(kubeCa));
+        String kubeToken = !kubeTokenProvided ? (previous == null ? "" : previous.kubeToken) : cipher.seal(input.kubernetesToken(), id + ":kube");
         if (kubeToken.isEmpty()) throw ConnectionProblem.invalid();
-        String promToken = input.prometheusUrl().isBlank() ? "" : input.prometheusToken().isEmpty()
-                ? previous == null ? "" : previous.promToken : cipher.seal(input.prometheusToken(), id + ":prom");
+
+        String promToken;
+        long nextPromVersion;
+        if ("SHARED_KUBERNETES".equals(promAuthMode) || promUrl.isBlank()) {
+            promToken = "";
+            nextPromVersion = previous == null ? 1 : previous.promVersion;
+        } else if (!input.prometheusToken().isEmpty()) {
+            promToken = cipher.seal(input.prometheusToken(), id + ":prom");
+            nextPromVersion = previous == null ? 1 : previous.promVersion + 1;
+        } else {
+            promToken = previous == null ? "" : previous.promToken;
+            nextPromVersion = previous == null ? 1 : previous.promVersion;
+        }
+
+        long nextVersion = previous == null ? 1 : (kubeTokenProvided ? previous.version + 1 : previous.version);
+        Instant declaredExpiry = input.parsedTokenExpiresAt();
+        Instant tokenExpiresAt = kubeTokenProvided
+                ? resolveInitialTokenExpiry(input.kubernetesToken(), declaredExpiry)
+                : (previous == null ? null : previous.tokenExpiresAt);
+
+        String accountName;
+        String accountUid;
+        String accountNamespace;
+        boolean autoRenewable;
+        String renewalStatus;
+        String renewalMessage;
+        Instant lastRenewedAt;
+        if (verifiedIdentity != null) {
+            accountName = verifiedIdentity.accountName();
+            accountUid = verifiedIdentity.accountUid();
+            accountNamespace = verifiedIdentity.accountNamespace();
+            autoRenewable = verifiedIdentity.selfRenewable();
+            renewalStatus = autoRenewable ? "READY" : "PERMISSION_DENIED";
+            renewalMessage = autoRenewable ? null
+                    : "Inspection identity verified, but the ServiceAccount lacks RBAC to renew its own token (resources: [serviceaccounts/token], resourceNames: ["
+                            + verifiedIdentity.serviceAccountName() + "], verbs: [create] in namespace " + verifiedIdentity.accountNamespace() + ").";
+            lastRenewedAt = previous != null && !kubeTokenProvided ? previous.lastRenewedAt : null;
+        } else if (previous != null && !kubeTokenProvided && !kubeEndpointChanged) {
+            accountName = previous.accountName;
+            accountUid = previous.accountUid;
+            accountNamespace = previous.accountNamespace;
+            autoRenewable = previous.autoRenewable;
+            renewalStatus = previous.renewalStatus;
+            renewalMessage = previous.renewalMessage;
+            lastRenewedAt = previous.lastRenewedAt;
+        } else {
+            accountName = null;
+            accountUid = null;
+            accountNamespace = null;
+            autoRenewable = false;
+            renewalStatus = "NOT_ENROLLED";
+            renewalMessage = null;
+            lastRenewedAt = null;
+        }
+
         if (previous == null) {
             try {
-                database.update("INSERT INTO system_connection(target_id,kubernetes_url,kubernetes_ca,kubernetes_token,prometheus_url,prometheus_ca,prometheus_token) VALUES (?,?,?,?,?,?,?)",
-                        id, input.kubernetesUrl(), input.kubernetesCa(), kubeToken, input.prometheusUrl(), input.prometheusCa(), promToken);
+                database.update("""
+                        INSERT INTO system_connection(
+                            target_id, version, prometheus_version, prometheus_auth_mode,
+                            kubernetes_url, kubernetes_ca, kubernetes_token,
+                            prometheus_url, prometheus_ca, prometheus_token,
+                            account_name, account_uid, account_namespace, auto_renewable,
+                            token_expires_at, renewal_status, renewal_message, last_renewed_at,
+                            next_retry_at, consecutive_failures)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)
+                        """, id, nextVersion, nextPromVersion, promAuthMode,
+                        kubeUrl, kubeCa, kubeToken, promUrl, promCa, promToken,
+                        accountName, accountUid, accountNamespace, autoRenewable,
+                        toOffset(tokenExpiresAt), renewalStatus, truncate(renewalMessage, 500), toOffset(lastRenewedAt));
             } catch (DuplicateKeyException conflict) { throw ConnectionProblem.conflict(); }
         } else {
             if (database.update("""
-                    UPDATE system_connection SET revision=revision+1,kubernetes_url=?,kubernetes_ca=?,kubernetes_token=?,
-                        prometheus_url=?,prometheus_ca=?,prometheus_token=?,updated_at=CURRENT_TIMESTAMP
+                    UPDATE system_connection
+                    SET revision=revision+1, version=?, prometheus_version=?, prometheus_auth_mode=?,
+                        kubernetes_url=?, kubernetes_ca=?, kubernetes_token=?,
+                        prometheus_url=?, prometheus_ca=?, prometheus_token=?,
+                        account_name=?, account_uid=?, account_namespace=?, auto_renewable=?,
+                        token_expires_at=?, renewal_status=?, renewal_message=?, last_renewed_at=?,
+                        next_retry_at=NULL, consecutive_failures=0, updated_at=CURRENT_TIMESTAMP
                     WHERE target_id=? AND revision=?
-                    """, input.kubernetesUrl(), input.kubernetesCa(), kubeToken,
-                    input.prometheusUrl(), input.prometheusCa(), promToken, id, input.revision()) != 1) throw ConnectionProblem.conflict();
+                    """, nextVersion, nextPromVersion, promAuthMode,
+                    kubeUrl, kubeCa, kubeToken, promUrl, promCa, promToken,
+                    accountName, accountUid, accountNamespace, autoRenewable,
+                    toOffset(tokenExpiresAt), renewalStatus, truncate(renewalMessage, 500), toOffset(lastRenewedAt),
+                    id, input.revision()) != 1) throw ConnectionProblem.conflict();
         }
-        String monitorRef = input.prometheusUrl().isBlank() ? null : id.toString();
+        String monitorRef = promUrl.isBlank() ? null : id.toString();
         if (!id.toString().equals(target.credentialRef()) || !Objects.equals(monitorRef, target.monitoringRef())) {
             if (runs.hasActiveOrUnresolvedRun(id)) throw connectionInUse();
             targets.bindConnection(id, input.targetRevision(), monitorRef != null);
@@ -309,15 +699,34 @@ public class ConnectionStore {
         audit.record(actor, "CONNECTION_SAVED", id);
         return view(id);
     }
+
+    /** Removes a target-level override so the service returns to inheriting its project connection. */
+    @Transactional
+    public View deleteConnection(UUID id, String actor) {
+        var target = targets.get(id);
+        database.queryForList("SELECT id FROM registered_target WHERE id=? FOR UPDATE", UUID.class, id);
+        if (runs.hasActiveOrUnresolvedRun(id)) throw connectionInUse();
+        int deleted = database.update("DELETE FROM system_connection WHERE target_id=?", id);
+        if (deleted > 0) {
+            if (target.credentialRef() != null || target.monitoringRef() != null) {
+                targets.clearConnection(id, target.revision());
+            }
+            audit.record(actor, "CONNECTION_REMOVED", id);
+        }
+        return view(id);
+    }
+
     String validateWorkerEndpoint(String url, String ca) {
         return validateClusterEndpoint(policy, url, ca);
     }
+
     static String validateClusterEndpoint(EndpointPolicy policy, String url, String ca) {
         var uri = policy.validate(url, true);
         if (uri.getPath() != null && !uri.getPath().isEmpty() && !"/".equals(uri.getPath())) throw ConnectionProblem.invalid();
         validateCertificate(ca);
         return origin(url);
     }
+
     @Transactional
     public View saveExecutionCredential(UUID id, ConnectionApi.ExecutionCredential input, String endpoint,
                                         WorkerCredentialVerifier.Identity identity, boolean boundVerification, String actor) {
@@ -342,34 +751,53 @@ public class ConnectionStore {
         audit.record(actor, renewal ? "EXECUTION_CREDENTIAL_RENEWED" : "EXECUTION_CREDENTIAL_SAVED", id);
         return view(id);
     }
+
     static boolean sameWorkerEndpoint(WorkerView previous, ConnectionApi.ExecutionCredential input, String endpoint) {
         return previous != null && previous.url().equals(endpoint) && previous.ca().equals(input.ca())
                 && input.namespace().equals(previous.namespace()) && previous.accountUid() != null;
     }
+
     private boolean renewable(WorkerView previous, ConnectionApi.ExecutionCredential input, String endpoint,
                               WorkerCredentialVerifier.Identity identity) {
         return sameWorkerEndpoint(previous, input, endpoint) && previous.accountName().equals(identity.name())
                 && previous.accountUid().equals(identity.uid());
     }
+
     void recordMigratedWorkerIdentity(UUID id, WorkerView worker, String namespace, WorkerCredentialVerifier.Identity identity) {
         database.update("""
                 UPDATE worker_connection SET account_name=?,account_uid=?,runner_namespace=?
                 WHERE target_id=? AND version=? AND legacy=TRUE AND account_uid IS NULL
                 """, identity.name(), identity.uid(), namespace, id, worker.version());
     }
+
     private Target lockTarget(UUID id, long expectedRevision) {
         database.queryForList("SELECT id FROM registered_target WHERE id=? FOR UPDATE", UUID.class, id);
         var target = targets.get(id);
         if (target.archivedAt() != null || target.revision() != expectedRevision) throw ConnectionProblem.conflict();
         return target;
     }
+
     private ConnectionProblem connectionInUse() {
         return new ConnectionProblem(409, "CONNECTION_IN_USE",
                 "During a run or unresolved cleanup, renew the same verified worker account and keep its endpoint and CA.");
     }
+
     static String origin(String value) {
         if (value == null || value.isBlank()) return "";
         var uri = URI.create(value.trim());
         return uri.getScheme() + "://" + uri.getRawAuthority();
+    }
+
+    private static Instant toInstant(OffsetDateTime value) {
+        return value == null ? null : value.toInstant();
+    }
+
+    private static OffsetDateTime toOffset(Instant value) {
+        return value == null ? null : OffsetDateTime.ofInstant(value, ZoneOffset.UTC);
+    }
+
+    private static String truncate(String value, int maxLen) {
+        if (value == null) return null;
+        return value.length() <= maxLen ? value : value.substring(0, maxLen);
     }
 }
