@@ -1,6 +1,7 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
+import type { PrometheusAuthMode } from '../targets/connection-types';
 import type { Target } from '../targets/types';
 
 export type ServerProjectWorker = {
@@ -29,6 +30,19 @@ export type ServerProject = {
   prometheusCa?: string;
   hasPrometheusToken: boolean;
   worker: ServerProjectWorker | null;
+  connectionVersion?: number;
+  prometheusVersion?: number;
+  prometheusAuthMode?: PrometheusAuthMode;
+  inspectionAccountName?: string | null;
+  inspectionAccountUid?: string | null;
+  inspectionAutoRenewable?: boolean;
+  kubernetesTokenExpiresAt?: string | null;
+  kubernetesTokenExpiringSoon?: boolean | null;
+  prometheusTokenExpiresAt?: string | null;
+  prometheusTokenExpiringSoon?: boolean | null;
+  inspectionRenewalStatus?: string | null;
+  inspectionRenewalMessage?: string | null;
+  inspectionLastRenewedAt?: string | null;
 };
 
 export type StoredProjectMeta = {
@@ -49,8 +63,22 @@ export type Project = {
   defaultBaseUrl?: string;
   hasClusterConnection: boolean;
   connectionRevision: number;
+  connectionVersion: number;
   prometheusUrl?: string;
   prometheusCa?: string;
+  hasPrometheusToken: boolean;
+  prometheusAuthMode: PrometheusAuthMode;
+  prometheusVersion: number;
+  inspectionAccountName?: string | null;
+  inspectionAccountUid?: string | null;
+  inspectionAutoRenewable: boolean;
+  kubernetesTokenExpiresAt?: string | null;
+  kubernetesTokenExpiringSoon?: boolean | null;
+  prometheusTokenExpiresAt?: string | null;
+  prometheusTokenExpiringSoon?: boolean | null;
+  inspectionRenewalStatus: string;
+  inspectionRenewalMessage?: string | null;
+  inspectionLastRenewedAt?: string | null;
   hasWorkerConnection: boolean;
   workerVersion: number;
   workerUrl?: string;
@@ -170,8 +198,22 @@ export function deriveProjects(
       defaultBaseUrl: sp.defaultBaseUrl || undefined,
       hasClusterConnection: Boolean(sp.hasClusterConnection),
       connectionRevision: sp.connectionRevision ?? 0,
+      connectionVersion: sp.connectionVersion ?? (sp.hasClusterConnection ? 1 : 0),
       prometheusUrl: sp.prometheusUrl || undefined,
       prometheusCa: sp.prometheusCa || undefined,
+      hasPrometheusToken: Boolean(sp.hasPrometheusToken),
+      prometheusAuthMode: sp.prometheusAuthMode === 'SHARED_KUBERNETES' ? 'SHARED_KUBERNETES' : 'INDEPENDENT',
+      prometheusVersion: sp.prometheusVersion ?? (sp.hasClusterConnection ? 1 : 0),
+      inspectionAccountName: sp.inspectionAccountName ?? null,
+      inspectionAccountUid: sp.inspectionAccountUid ?? null,
+      inspectionAutoRenewable: Boolean(sp.inspectionAutoRenewable),
+      kubernetesTokenExpiresAt: sp.kubernetesTokenExpiresAt ?? null,
+      kubernetesTokenExpiringSoon: sp.kubernetesTokenExpiringSoon ?? null,
+      prometheusTokenExpiresAt: sp.prometheusTokenExpiresAt ?? null,
+      prometheusTokenExpiringSoon: sp.prometheusTokenExpiringSoon ?? null,
+      inspectionRenewalStatus: sp.inspectionRenewalStatus || 'NOT_ENROLLED',
+      inspectionRenewalMessage: sp.inspectionRenewalMessage ?? null,
+      inspectionLastRenewedAt: sp.inspectionLastRenewedAt ?? null,
       hasWorkerConnection: Boolean(sp.worker),
       workerVersion: sp.worker?.version ?? 0,
       workerUrl: sp.worker?.url || undefined,
@@ -194,6 +236,12 @@ export function deriveProjects(
       defaultBaseUrl: meta.defaultBaseUrl,
       hasClusterConnection: false,
       connectionRevision: 0,
+      connectionVersion: 0,
+      hasPrometheusToken: false,
+      prometheusAuthMode: 'INDEPENDENT',
+      prometheusVersion: 0,
+      inspectionAutoRenewable: false,
+      inspectionRenewalStatus: 'NOT_ENROLLED',
       hasWorkerConnection: false,
       workerVersion: 0,
       persisted: false,
@@ -215,6 +263,12 @@ export function deriveProjects(
         productionLocked: target.environment === 'PRODUCTION',
         hasClusterConnection: false,
         connectionRevision: 0,
+        connectionVersion: 0,
+        hasPrometheusToken: false,
+        prometheusAuthMode: 'INDEPENDENT',
+        prometheusVersion: 0,
+        inspectionAutoRenewable: false,
+        inspectionRenewalStatus: 'NOT_ENROLLED',
         hasWorkerConnection: false,
         workerVersion: 0,
         persisted: false,

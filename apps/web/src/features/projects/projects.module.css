@@ -275,6 +275,78 @@
   border-color: var(--success-border);
 }
 
+.status[data-tone='info'] {
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-color: var(--primary);
+}
+
+.status[data-tone='warning'] {
+  color: var(--warning);
+  background: var(--warning-soft);
+  border-color: var(--warning-border);
+}
+
+.status[data-tone='danger'] {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+}
+
+.renewalBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.renewalMeta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.renewalMeta strong {
+  font-size: var(--text-control);
+  color: var(--ink);
+}
+
+.renewalMeta small {
+  font-size: var(--text-metadata);
+  color: var(--muted);
+  white-space: normal;
+  max-width: none;
+}
+
+.renewalActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.selectField {
+  display: grid;
+  gap: 6px;
+  font-size: var(--text-control);
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.selectField select {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius-md);
+  background: var(--chrome);
+  color: var(--ink);
+  font-size: var(--text-control);
+}
+
 .actionsHeader,
 .actionsCell {
   text-align: right;

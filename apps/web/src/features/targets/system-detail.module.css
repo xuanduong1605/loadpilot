@@ -1,3 +1,79 @@
+.unifiedBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.unifiedSummary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  min-width: 0;
+}
+
+.unifiedText {
+  margin: 0;
+  font-size: var(--text-metadata);
+  color: var(--muted);
+}
+
+.unifiedActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.capabilityGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 18px;
+  margin-top: 10px;
+}
+
+.capabilityCard {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+
+.capabilityHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.capabilityHead strong {
+  font-size: var(--text-control);
+  color: var(--ink);
+}
+
+.capabilityCard p {
+  margin: 0;
+  font-size: var(--text-metadata);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.capabilityMeta {
+  font-size: 12px;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+
 .overview { display: grid; gap: 20px; }
 .controls { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
 .checked { margin: 0; font-size: var(--text-metadata); color: var(--muted); }
@@ -338,7 +414,7 @@
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .metric { gap: 12px; }
   .resourcePanel { padding: 16px; }
-  .diagnostics { grid-template-columns: minmax(0, 1fr); }
+  .diagnostics, .capabilityGrid { grid-template-columns: minmax(0, 1fr); }
   .controls { align-items: flex-start; }
   .controlActions { width: 100%; }
 }

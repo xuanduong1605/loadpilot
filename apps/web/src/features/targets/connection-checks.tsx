@@ -20,7 +20,7 @@ export type Check = {
 
 const CheckContext = createContext<{
   checks: Readonly<Record<string, Check | undefined>>;
-  inspect: (target: Target, connectionRevision?: number) => Promise<void>;
+  inspect: (target: Target, connectionRevision?: number, options?: { background?: boolean }) => Promise<void>;
   invalidate: (id: string) => void;
 } | null>(null);
 
@@ -43,7 +43,7 @@ export function ConnectionChecks({ children }: { children: ReactNode }) {
     setChecks(previous => ({ ...previous, [id]: undefined }));
   }, []);
 
-  const inspect = useCallback((target: Target, connectionRevision?: number): Promise<void> => {
+  const inspect = useCallback((target: Target, connectionRevision?: number, options?: { background?: boolean }): Promise<void> => {
     const { id, revision } = target;
     if (target.archivedAt) return Promise.resolve();
     const existing = requests.current.get(id);
@@ -81,7 +81,8 @@ export function ConnectionChecks({ children }: { children: ReactNode }) {
           finish({ unconfigured: true, snapshot: undefined, error: undefined, busy: false, busyMessage: undefined });
           return;
         }
-        const snapshot = await api<Inspection>(`/api/integrations/targets/${id}/status`, { headers: { 'X-Loadpilot-Interactive': 'true' } });
+        const headers = options?.background ? undefined : { 'X-Loadpilot-Interactive': 'true' };
+        const snapshot = await api<Inspection>(`/api/integrations/targets/${id}/status`, headers ? { headers } : undefined);
         if (snapshot.targetId !== id || snapshot.targetRevision !== revision || snapshot.connectionRevision !== expected)
           throw new Error('The service or connection changed. Refresh and check again.');
         backoff.current.delete(id);
@@ -126,15 +127,19 @@ export function connectionStatus(check: Check | undefined) {
   if (check?.pending) return { label: 'Connecting', tone: 'warning' };
   if (check?.busy) {
     return check.snapshot
-      ? { label: 'Platform busy (stale sample)', tone: 'warning' }
-      : { label: 'Platform busy', tone: 'neutral' };
+      ? { label: 'Reconnecting', tone: 'warning' }
+      : { label: 'Reconnecting', tone: 'warning' };
   }
-  if (check?.error) return { label: 'Connection error', tone: 'danger' };
+  if (check?.error) return { label: 'Action required', tone: 'danger' };
   if (check?.unconfigured) return { label: 'Not connected', tone: 'warning' };
   if (!check?.snapshot) return { label: 'Not checked', tone: 'warning' };
-  const { api, kubernetes, prometheus } = check.snapshot;
+  const { api, kubernetes, metrics, prometheus } = check.snapshot;
   if (kubernetes.state === 'NOT_CONFIGURED') return { label: 'Not connected', tone: 'warning' };
-  return api.state === 'READY' && kubernetes.state === 'READY' && ['READY', 'NOT_CONFIGURED'].includes(prometheus.state)
-    ? { label: 'Connected', tone: 'success' }
-    : { label: 'Connection error', tone: 'danger' };
+  if (['OFFLINE', 'TIMEOUT', 'HTTP_ERROR'].includes(kubernetes.state)) return { label: 'Reconnecting', tone: 'warning' };
+  if (kubernetes.state !== 'READY') return { label: 'Action required', tone: 'danger' };
+  const apiOk = api.state === 'READY' || api.state === 'DESTINATION_DENIED';
+  const metricsOk = metrics.state === 'READY';
+  const promOk = ['READY', 'NOT_CONFIGURED', 'NOT_COLLECTED'].includes(prometheus.state);
+  if (apiOk && metricsOk && promOk) return { label: 'Connected', tone: 'success' };
+  return { label: 'Partially available', tone: 'warning' };
 }

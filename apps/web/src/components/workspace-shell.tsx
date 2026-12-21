@@ -150,7 +150,7 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
       <Link
         key={href}
         href={href}
-        prefetch={href === '/' ? false : undefined}
+        prefetch={false}
         aria-label={label}
         title={expanded ? undefined : label}
         aria-current={active ? 'page' : undefined}

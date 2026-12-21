@@ -8,10 +8,13 @@ import { PageHeading } from '../../components/console-ui';
 import { Icon } from '../../components/icon';
 import { useSystemScope } from '../../components/system-scope';
 import { ApiError, api, mutate } from '../../lib/api';
+import { formatUtcDateTime } from '../../lib/format';
+import { cleanUserMessage } from '../../lib/user-errors';
 import { CONNECTION_FILE_LIMIT, readConnectionFile } from '../targets/connection-file';
-import type { ConnectionPolicy } from '../targets/connection-types';
+import type { ConnectionPolicy, InspectionRenewalResult, PrometheusAuthMode } from '../targets/connection-types';
 import { isDnsLabel, isValidBearerToken, validateEndpointUrl, validatePemCertificate } from '../targets/registration-validation';
 import { credentialTransportEligibility, SECURE_TRANSPORT_REJECTION_MESSAGE } from '../targets/transport-eligibility';
+import { ClusterOnboardingWizard } from './cluster-onboarding-wizard';
 import { removeStoredProject, saveProjectMeta, type Project } from './project-store';
 import styles from './projects.module.css';
 
@@ -22,10 +25,37 @@ function summarizeServices(project: Project): string {
   return rest > 0 ? `${names.join(', ')} +${rest} more` : names.join(', ');
 }
 
-function summarizeConnection(project: Project): string {
-  if (project.hasWorkerConnection) return 'Cluster & worker ready';
-  if (project.hasClusterConnection) return 'Read-only inspection';
-  return 'Not configured';
+function projectConnectionBadge(project: Project): { label: string; tone: 'success' | 'info' | 'warning' | 'danger' | 'neutral'; sub: string } {
+  if (!project.hasClusterConnection) {
+    return { label: 'Not connected', tone: 'neutral', sub: '' };
+  }
+  const status = project.inspectionRenewalStatus || 'NOT_ENROLLED';
+  const expMs = project.kubernetesTokenExpiresAt ? Date.parse(project.kubernetesTokenExpiresAt) : NaN;
+  const expired = Number.isFinite(expMs) && expMs <= Date.now();
+  if (expired || status === 'ACTION_REQUIRED') {
+    return { label: 'Action required', tone: 'danger', sub: expired ? 'Inspection token expired' : 'Re-authorization needed' };
+  }
+  if (status === 'RENEWING') {
+    return { label: 'Renewing', tone: 'info', sub: 'Rotating inspection token…' };
+  }
+  if (status === 'RECONNECTING') {
+    return { label: 'Reconnecting', tone: 'warning', sub: 'Retrying cluster connection' };
+  }
+  if (status === 'PERMISSION_DENIED') {
+    return { label: 'Partially available', tone: 'warning', sub: 'Renewal RBAC needed' };
+  }
+  if (project.inspectionAutoRenewable) {
+    return {
+      label: 'Connected',
+      tone: 'success',
+      sub: project.hasWorkerConnection ? 'Auto-renewing · Worker ready' : 'Auto-renewing inspection',
+    };
+  }
+  return {
+    label: 'Connected',
+    tone: 'warning',
+    sub: 'Legacy token · Enable auto-renewal',
+  };
 }
 
 export function ProjectsWorkspace() {
@@ -51,15 +81,28 @@ export function ProjectsWorkspace() {
   const [listError, setListError] = useState('');
   const [confirmDeleteNs, setConfirmDeleteNs] = useState<string | null>(null);
 
+  // Connect-once cluster onboarding wizard
+  const [wizardState, setWizardState] = useState<{ open: boolean; project?: Project | null; mode: 'onboard' | 'migrate' }>({
+    open: params.get('wizard') === '1',
+    project: null,
+    mode: 'onboard',
+  });
+
   // Shared Project Cluster & Worker connection drawer
   const [connectNs, setConnectNs] = useState<string | null>(null);
   const [kubeUrl, setKubeUrl] = useState('');
   const [kubeToken, setKubeToken] = useState('');
   const [kubeCa, setKubeCa] = useState('');
+  const [promAuthMode, setPromAuthMode] = useState<PrometheusAuthMode>('INDEPENDENT');
   const [promUrl, setPromUrl] = useState('');
   const [promCa, setPromCa] = useState('');
   const [promToken, setPromToken] = useState('');
+  const [verifyOnSave, setVerifyOnSave] = useState(true);
   const [readOnlyAck, setReadOnlyAck] = useState(false);
+  const [renewingInspection, setRenewingInspection] = useState(false);
+  const [verifyingInspection, setVerifyingInspection] = useState(false);
+  const [disconnectingConn, setDisconnectingConn] = useState(false);
+  const [inspectionActionResult, setInspectionActionResult] = useState<InspectionRenewalResult | null>(null);
 
   const [includeWorker, setIncludeWorker] = useState(false);
   const [workerUrl, setWorkerUrl] = useState('');
@@ -133,13 +176,16 @@ export function ProjectsWorkspace() {
   function openConnect(project: Project) {
     setCreating(false);
     setEditingNs(null);
+    setWizardState({ open: false, project: null, mode: 'onboard' });
     setConnectNs(project.namespace);
     setKubeUrl(project.clusterUrl ?? '');
     setKubeToken('');
     setKubeCa(project.clusterCa ?? '');
+    setPromAuthMode(project.prometheusAuthMode ?? 'INDEPENDENT');
     setPromUrl(project.prometheusUrl ?? '');
     setPromCa(project.prometheusCa ?? '');
     setPromToken('');
+    setVerifyOnSave(true);
     setReadOnlyAck(project.hasClusterConnection);
     setIncludeWorker(false);
     setWorkerUrl(project.workerUrl ?? project.clusterUrl ?? '');
@@ -149,6 +195,56 @@ export function ProjectsWorkspace() {
     setWorkerAck(false);
     setConnError('');
     setConnNotice('');
+    setInspectionActionResult(null);
+  }
+
+  async function verifyProjectInspection(project: Project) {
+    if (verifyingInspection || renewingInspection) return;
+    setVerifyingInspection(true);
+    setConnError('');
+    setInspectionActionResult(null);
+    try {
+      const outcome = await mutate<InspectionRenewalResult>(
+        `/api/projects/${encodeURIComponent(project.namespace)}/connection/verify`, 'POST', {});
+      setInspectionActionResult(outcome);
+      window.dispatchEvent(new Event('loadpilot:projects-changed'));
+    } catch (reason) {
+      setConnError(reason instanceof Error ? cleanUserMessage(reason.message) : 'Could not verify inspection access.');
+    } finally {
+      setVerifyingInspection(false);
+    }
+  }
+
+  async function renewProjectInspection(project: Project) {
+    if (renewingInspection || verifyingInspection) return;
+    setRenewingInspection(true);
+    setConnError('');
+    setInspectionActionResult(null);
+    try {
+      const outcome = await mutate<InspectionRenewalResult>(
+        `/api/projects/${encodeURIComponent(project.namespace)}/connection/renew`, 'POST', {});
+      setInspectionActionResult(outcome);
+      window.dispatchEvent(new Event('loadpilot:projects-changed'));
+    } catch (reason) {
+      setConnError(reason instanceof Error ? cleanUserMessage(reason.message) : 'Could not renew inspection token.');
+    } finally {
+      setRenewingInspection(false);
+    }
+  }
+
+  async function disconnectProjectCluster(project: Project) {
+    if (disconnectingConn) return;
+    setDisconnectingConn(true);
+    setConnError('');
+    try {
+      await mutate(`/api/projects/${encodeURIComponent(project.namespace)}/connection`, 'DELETE', undefined);
+      window.dispatchEvent(new Event('loadpilot:projects-changed'));
+      setConnectNs(null);
+    } catch (reason) {
+      setConnError(reason instanceof Error ? cleanUserMessage(reason.message) : 'Could not disconnect cluster.');
+    } finally {
+      setDisconnectingConn(false);
+    }
   }
 
   function closeForm() {
@@ -287,8 +383,10 @@ export function ProjectsWorkspace() {
         kubernetesToken: kubeToken.trim(),
         prometheusUrl: promUrl.trim(),
         prometheusCa: promCa.trim(),
-        prometheusToken: promToken.trim(),
+        prometheusToken: promAuthMode === 'SHARED_KUBERNETES' ? '' : promToken.trim(),
+        prometheusAuthMode: promUrl.trim() ? promAuthMode : 'INDEPENDENT',
         readOnlyAcknowledged: readOnlyAck,
+        verifyAndEnroll: verifyOnSave,
       });
 
       if (includeWorker) {
@@ -334,15 +432,30 @@ export function ProjectsWorkspace() {
               : undefined
         }
         actions={
-          !showingForm && (
-            <Button onClick={openCreate}>
-              <Icon name="plus" width={15} height={15} />New project
-            </Button>
+          !showingForm && !wizardState.open && (
+            <div className={styles.formActions}>
+              <Button onClick={() => { setCreating(false); setEditingNs(null); setConnectNs(null); setWizardState({ open: true, project: null, mode: 'onboard' }); }}>
+                <Icon name="activity" width={15} height={15} />Connect cluster
+              </Button>
+              <Button variant="secondary" onClick={openCreate}>
+                <Icon name="plus" width={15} height={15} />New project
+              </Button>
+            </div>
           )
         }
       />
 
-      {showingForm ? (
+      {wizardState.open ? (
+        <ClusterOnboardingWizard
+          initialProject={wizardState.project}
+          mode={wizardState.mode}
+          onClose={() => setWizardState({ open: false, project: null, mode: 'onboard' })}
+          onComplete={ns => {
+            setSelectedProjectNamespace(ns);
+            refresh();
+          }}
+        />
+      ) : showingForm ? (
         <form className={styles.formPanel} onSubmit={event => void submitProject(event)} noValidate aria-busy={savingMeta}>
           <div className={styles.formBody}>
             <div className={styles.formGrid}>
@@ -407,7 +520,10 @@ export function ProjectsWorkspace() {
             <section className={styles.emptyPanel}>
               <h2>No projects yet</h2>
               <div className={styles.formActions}>
-                <Button onClick={openCreate}>
+                <Button onClick={() => setWizardState({ open: true, project: null, mode: 'onboard' })}>
+                  <Icon name="activity" width={15} height={15} />Connect cluster
+                </Button>
+                <Button variant="secondary" onClick={openCreate}>
                   <Icon name="plus" width={15} height={15} />New project
                 </Button>
               </div>
@@ -505,17 +621,38 @@ export function ProjectsWorkspace() {
                               </td>
 
                               <td className={styles.context}>
-                                <span
-                                  className={styles.status}
-                                  data-tone={project.hasClusterConnection ? 'success' : 'neutral'}
-                                >
-                                  {project.hasClusterConnection ? 'Connected' : 'Not connected'}
-                                </span>
-                                {project.hasClusterConnection && <small>{summarizeConnection(project)}</small>}
+                                {(() => {
+                                  const badge = projectConnectionBadge(project);
+                                  return (
+                                    <>
+                                      <span className={styles.status} data-tone={badge.tone}>
+                                        {badge.label}
+                                      </span>
+                                      {badge.sub && <small>{badge.sub}</small>}
+                                    </>
+                                  );
+                                })()}
                               </td>
 
                               <td className={styles.actionsCell}>
                                 <div className={styles.rowActions}>
+                                  {!project.hasClusterConnection ? (
+                                    <button
+                                      type="button"
+                                      className={styles.actionBtn}
+                                      onClick={() => setWizardState({ open: true, project, mode: 'onboard' })}
+                                    >
+                                      <Icon name="activity" width={13} height={13} />Connect wizard
+                                    </button>
+                                  ) : !project.inspectionAutoRenewable ? (
+                                    <button
+                                      type="button"
+                                      className={styles.actionBtn}
+                                      onClick={() => setWizardState({ open: true, project, mode: 'migrate' })}
+                                    >
+                                      <Icon name="refresh" width={13} height={13} />Enable auto-renewal
+                                    </button>
+                                  ) : null}
                                   <Link
                                     className={styles.actionBtn}
                                     href={`/targets/detail/?new=1&project=${encodeURIComponent(project.namespace)}`}
@@ -529,7 +666,7 @@ export function ProjectsWorkspace() {
                                     onClick={() => (isConnecting ? setConnectNs(null) : openConnect(project))}
                                   >
                                     <Icon name="lock" width={13} height={13} />
-                                    {project.hasClusterConnection ? 'Cluster' : 'Connect'}
+                                    {project.hasClusterConnection ? 'Cluster' : 'Manual'}
                                   </button>
                                   <button type="button" className={styles.actionBtn} onClick={() => openEdit(project)}>
                                     Edit
@@ -600,6 +737,58 @@ export function ProjectsWorkspace() {
                                     {policy && !policy.encryptionAvailable && (
                                       <Notice title="Connection setup is unavailable" tone="error">Ask the platform operator to configure the connection encryption key.</Notice>
                                     )}
+                                    {project.hasClusterConnection && (
+                                      <div className={styles.renewalBanner}>
+                                        <div className={styles.renewalMeta}>
+                                          <strong>
+                                            {project.inspectionAutoRenewable
+                                              ? `Automatic token renewal active (v${project.connectionVersion})`
+                                              : 'Legacy manual inspection token'}
+                                          </strong>
+                                          <small>
+                                            {project.inspectionAccountName ? `${project.inspectionAccountName} · ` : ''}
+                                            {project.kubernetesTokenExpiresAt
+                                              ? `Expires ${formatUtcDateTime(project.kubernetesTokenExpiresAt)}`
+                                              : 'Expiry not recorded'}
+                                            {project.inspectionLastRenewedAt
+                                              ? ` · Last renewed ${formatUtcDateTime(project.inspectionLastRenewedAt)}`
+                                              : ''}
+                                          </small>
+                                        </div>
+                                        <div className={styles.renewalActions}>
+                                          {!project.inspectionAutoRenewable && (
+                                            <Button variant="secondary" busy={verifyingInspection} disabled={renewingInspection} onClick={() => void verifyProjectInspection(project)}>
+                                              Verify &amp; enable auto-renewal
+                                            </Button>
+                                          )}
+                                          {project.inspectionAutoRenewable && (
+                                            <Button variant="secondary" busy={renewingInspection} disabled={verifyingInspection} onClick={() => void renewProjectInspection(project)}>
+                                              Renew token now
+                                            </Button>
+                                          )}
+                                          <Button variant="secondary" disabled={disconnectingConn} onClick={() => void disconnectProjectCluster(project)}>
+                                            Disconnect
+                                          </Button>
+                                        </div>
+                                      </div>
+                                    )}
+
+                                    {inspectionActionResult && (
+                                      <Notice
+                                        title={inspectionActionResult.renewed
+                                          ? 'Inspection token renewed'
+                                          : inspectionActionResult.autoRenewable
+                                            ? 'Automatic renewal enabled'
+                                            : 'Inspection verification update'}
+                                        tone={inspectionActionResult.renewed || inspectionActionResult.autoRenewable ? 'info' : 'warning'}
+                                      >
+                                        {cleanUserMessage(inspectionActionResult.message)}
+                                        {inspectionActionResult.tokenExpiresAt && (
+                                          <> Valid until {formatUtcDateTime(inspectionActionResult.tokenExpiresAt)}.</>
+                                        )}
+                                      </Notice>
+                                    )}
+
                                     {connNotice && <Notice title="Bundle imported">{connNotice}</Notice>}
 
                                     <div className={styles.formGrid}>
@@ -623,6 +812,14 @@ export function ProjectsWorkspace() {
                                     </div>
 
                                     <label className={styles.lockRow}>
+                                      <input type="checkbox" checked={verifyOnSave} onChange={event => setVerifyOnSave(event.target.checked)} />
+                                      <span>
+                                        <strong>Verify identity &amp; enable automatic token renewal</strong>
+                                        <small>Checks ServiceAccount identity and self-renewal RBAC on save.</small>
+                                      </span>
+                                    </label>
+
+                                    <label className={styles.lockRow}>
                                       <input type="checkbox" checked={readOnlyAck} onChange={event => setReadOnlyAck(event.target.checked)} />
                                       <span>Read-only inspection token scoped to {project.namespace}</span>
                                     </label>
@@ -639,33 +836,49 @@ export function ProjectsWorkspace() {
                                             onChange={event => setKubeCa(event.target.value)}
                                           />
                                         </label>
+                                        <label className={styles.selectField}>
+                                          <span>Prometheus authentication mode</span>
+                                          <select
+                                            value={promAuthMode}
+                                            onChange={event => setPromAuthMode(event.target.value === 'SHARED_KUBERNETES' ? 'SHARED_KUBERNETES' : 'INDEPENDENT')}
+                                          >
+                                            <option value="INDEPENDENT">Independent endpoint &amp; token</option>
+                                            <option value="SHARED_KUBERNETES">Shared Kubernetes Service proxy (renews with cluster token)</option>
+                                          </select>
+                                        </label>
                                         <div className={styles.formGrid}>
                                           <TextField
                                             id={`proj-prom-url-${project.namespace}`}
-                                            label="Prometheus URL (https)"
+                                            label={promAuthMode === 'SHARED_KUBERNETES' ? 'Prometheus K8s proxy URL (https)' : 'Prometheus URL (https)'}
                                             type="url"
                                             value={promUrl}
-                                            placeholder="https://127.0.0.1:19090"
+                                            placeholder={promAuthMode === 'SHARED_KUBERNETES'
+                                              ? 'https://127.0.0.1:16443/api/v1/namespaces/monitoring/services/prometheus:9090/proxy'
+                                              : 'https://127.0.0.1:19090'}
                                             onChange={event => setPromUrl(event.target.value)}
                                           />
-                                          <TextField
-                                            id={`proj-prom-token-${project.namespace}`}
-                                            label="Prometheus bearer token (optional)"
-                                            type="password"
-                                            autoComplete="off"
-                                            value={promToken}
-                                            onChange={event => setPromToken(event.target.value)}
-                                          />
+                                          {promAuthMode === 'INDEPENDENT' && (
+                                            <TextField
+                                              id={`proj-prom-token-${project.namespace}`}
+                                              label="Prometheus bearer token (optional)"
+                                              type="password"
+                                              autoComplete="off"
+                                              value={promToken}
+                                              onChange={event => setPromToken(event.target.value)}
+                                            />
+                                          )}
                                         </div>
-                                        <label className={styles.textareaField}>
-                                          <span>Prometheus CA certificate (PEM, optional)</span>
-                                          <textarea
-                                            rows={2}
-                                            value={promCa}
-                                            placeholder="-----BEGIN CERTIFICATE-----"
-                                            onChange={event => setPromCa(event.target.value)}
-                                          />
-                                        </label>
+                                        {promAuthMode === 'INDEPENDENT' && (
+                                          <label className={styles.textareaField}>
+                                            <span>Prometheus CA certificate (PEM, optional)</span>
+                                            <textarea
+                                              rows={2}
+                                              value={promCa}
+                                              placeholder="-----BEGIN CERTIFICATE-----"
+                                              onChange={event => setPromCa(event.target.value)}
+                                            />
+                                          </label>
+                                        )}
                                       </div>
                                     </details>
 
