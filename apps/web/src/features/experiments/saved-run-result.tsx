@@ -256,6 +256,129 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
     ? capabilities.analysisFields.join(', ')
     : 'configured SLO thresholds, measurement window, HTTP counts, latency percentiles, error rate, and throughput';
 
+  const hasFinalVerdict = Boolean(verdict?.evaluation);
+  const tailPreview = wholeSummary
+    ? [
+        wholeSummary.httpDurationMs.p90 != null ? `p90 ${number.format(wholeSummary.httpDurationMs.p90)} ms` : null,
+        `p95 ${number.format(wholeSummary.httpDurationMs.p95)} ms`,
+        wholeSummary.httpDurationMs.p99 != null ? `p99 ${number.format(wholeSummary.httpDurationMs.p99)} ms` : null,
+        `${number.format(wholeSummary.httpRequests)} reqs`,
+      ].filter(Boolean).join(' · ')
+    : humanize(result.resultState);
+
+  const rawSummaryCards = (
+    <div className={partial ? runStyles.resultsGrid : runStyles.resultsSingle}>
+      <section className={hasFinalVerdict ? runStyles.subPanel : runStyles.card} aria-labelledby="saved-run-result-title">
+        <div className={hasFinalVerdict ? runStyles.subPanelHead : runStyles.cardHead}>
+          <div className={runStyles.cardTitleRow}>
+            <Icon name="checkCircle" width={15} height={15} />
+            <h2 id="saved-run-result-title">Whole-run k6 summary</h2>
+          </div>
+          <StatusBadge tone={wholeSummary ? 'success' : 'neutral'}>{humanize(result.resultState)}</StatusBadge>
+        </div>
+        <div className={hasFinalVerdict ? runStyles.subPanelBody : runStyles.cardBody}>
+          {whole && wholeSummary ? <>
+            <dl className={partial ? runStyles.kvGrid : runStyles.kvGrid3}>
+              <div className={partial ? `${runStyles.kvItem} ${runStyles.kvItemWide}` : runStyles.kvItem}>
+                <dt>Execution window</dt>
+                <dd className={runStyles.kvMono} title={`${whole.startedAt} → ${whole.finishedAt}`}>{formatUtcWindowRange(whole.startedAt, whole.finishedAt)}</dd>
+              </div>
+              <div className={runStyles.kvItem}>
+                <dt>HTTP requests</dt>
+                <dd className={runStyles.kvMono}>{number.format(wholeSummary.httpRequests)}</dd>
+              </div>
+              <div className={runStyles.kvItem}>
+                <dt>Whole-run rate</dt>
+                <dd className={runStyles.kvMono}>{wholeRps != null ? `${number.format(wholeRps)} req/s` : 'Not reported'}</dd>
+              </div>
+              <div className={runStyles.kvItem}>
+                <dt>p90 / p95 / p99</dt>
+                <dd className={runStyles.kvMono}>
+                  {wholeSummary.httpDurationMs.p90 != null ? number.format(wholeSummary.httpDurationMs.p90) : '—'}
+                  {' / '}
+                  {number.format(wholeSummary.httpDurationMs.p95)}
+                  {' / '}
+                  {wholeSummary.httpDurationMs.p99 != null ? number.format(wholeSummary.httpDurationMs.p99) : '—'} ms
+                </dd>
+              </div>
+              <div className={runStyles.kvItem}>
+                <dt>Failure rate</dt>
+                <dd className={runStyles.kvMono}>{percent.format(wholeSummary.k6HttpFailureRate)}</dd>
+              </div>
+              <div className={runStyles.kvItem}>
+                <dt>Iterations / dropped</dt>
+                <dd className={runStyles.kvMono}>
+                  {wholeSummary.iterations != null ? number.format(wholeSummary.iterations) : 'Not reported'}
+                  {' / '}
+                  {wholeSummary.droppedIterations != null
+                    ? number.format(wholeSummary.droppedIterations)
+                    : (
+                      <>
+                        <span>Not reported</span>{' '}
+                        <button
+                          type="button"
+                          className={runStyles.inlineHelpButton}
+                          aria-expanded={showDroppedNote}
+                          aria-controls="whole-run-dropped-help"
+                          onClick={() => setShowDroppedNote(open => !open)}
+                        >
+                          {showDroppedNote ? 'Hide note' : 'Why?'}
+                        </button>
+                        {showDroppedNote && (
+                          <p id="whole-run-dropped-help" className={runStyles.inlineHelpNote}>
+                            k6 omits this count when no iterations were dropped or when the summary did not emit it. Check the SLO verdict above for the post-warm-up dropped count.
+                          </p>
+                        )}
+                      </>
+                    )}
+                </dd>
+              </div>
+            </dl>
+            <p className={runStyles.cardNote}>Includes warm-up; the measurement window owns the SLO verdict.</p>
+          </> : (
+            <p className={runStyles.cardNote}>
+              Whole-run evidence is currently <strong>{result.resultState.toLowerCase().replaceAll('_', ' ')}</strong>.
+              {result.status === 'CANCELLED' ? ' Run cancelled.' : result.status === 'FAILED' ? ' Run ended.' : !completed && ' Complete or stop the run for final collection.'}
+            </p>
+          )}
+        </div>
+      </section>
+
+      {partial && (
+        <section className={hasFinalVerdict ? runStyles.subPanel : runStyles.card} aria-labelledby="partial-window-title">
+          <div className={hasFinalVerdict ? runStyles.subPanelHead : runStyles.cardHead}>
+            <div className={runStyles.cardTitleRow}>
+              <Icon name="activity" width={15} height={15} />
+              <h2 id="partial-window-title">Partial HTTP window</h2>
+            </div>
+            <StatusBadge tone="info">Recorded</StatusBadge>
+          </div>
+          <div className={hasFinalVerdict ? runStyles.subPanelBody : runStyles.cardBody}>
+            <dl className={runStyles.kvGrid}>
+              <div className={`${runStyles.kvItem} ${runStyles.kvItemWide}`}>
+                <dt>Sample window</dt>
+                <dd className={runStyles.kvMono} title={`${partial.windowFrom} → ${partial.windowUntil}`}>{formatUtcWindowRange(partial.windowFrom, partial.windowUntil)}</dd>
+              </div>
+              <div className={runStyles.kvItem}>
+                <dt>Achieved rate</dt>
+                <dd className={runStyles.kvMono}>{number.format(partial.requestsPerSecond)} req/s</dd>
+              </div>
+              <div className={runStyles.kvItem}>
+                <dt>Sampled requests</dt>
+                <dd className={runStyles.kvMono}>{number.format(partial.requestCount)}</dd>
+              </div>
+              <div className={runStyles.kvItem}>
+                <dt>p95 / Error rate</dt>
+                <dd className={runStyles.kvMono}>{number.format(partial.p95LatencyMs)} ms · {percent.format(partial.errorRatio)}</dd>
+              </div>
+            </dl>
+            <p className={runStyles.cardNote}>In-flight sample; separate from whole-run summary.</p>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+
   return (
     <div className={runStyles.resultsStack}>
       <SloVerdictCard
@@ -271,124 +394,32 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
         onVerdict={handleVerdict}
       />
 
-      <div className={partial ? runStyles.resultsGrid : runStyles.resultsSingle}>
-        <section className={runStyles.card} aria-labelledby="saved-run-result-title">
-          <div className={runStyles.cardHead}>
-            <div className={runStyles.cardTitleRow}>
+      {hasFinalVerdict ? (
+        <details className={runStyles.provenanceDrawer}>
+          <summary className={runStyles.provenanceSummary}>
+            <span className={runStyles.provenanceSummaryLeft}>
               <Icon name="checkCircle" width={15} height={15} />
-              <h2 id="saved-run-result-title">Whole-run k6 summary</h2>
-            </div>
-            <StatusBadge tone={wholeSummary ? 'success' : 'neutral'}>{humanize(result.resultState)}</StatusBadge>
+              Whole-run k6 summary{partial ? ' & partial window' : ''}
+            </span>
+            <span className={runStyles.provenancePreview}>{tailPreview}</span>
+          </summary>
+          <div className={runStyles.provenanceBody}>
+            {rawSummaryCards}
           </div>
-          <div className={runStyles.cardBody}>
-            {whole && wholeSummary ? <>
-              <dl className={partial ? runStyles.kvGrid : runStyles.kvGridWide}>
-                <div className={partial ? `${runStyles.kvItem} ${runStyles.kvItemWide}` : runStyles.kvItem}>
-                  <dt>Execution window</dt>
-                  <dd title={`${whole.startedAt} → ${whole.finishedAt}`}>{formatUtcWindowRange(whole.startedAt, whole.finishedAt)}</dd>
-                </div>
-                <div className={runStyles.kvItem}>
-                  <dt>HTTP requests</dt>
-                  <dd>{number.format(wholeSummary.httpRequests)}</dd>
-                </div>
-                <div className={runStyles.kvItem}>
-                  <dt>Whole-run rate</dt>
-                  <dd>{wholeRps != null ? `${number.format(wholeRps)} req/s` : 'Not reported'}</dd>
-                </div>
-                <div className={runStyles.kvItem}>
-                  <dt>p90 / p95 / p99</dt>
-                  <dd>
-                    {wholeSummary.httpDurationMs.p90 != null ? number.format(wholeSummary.httpDurationMs.p90) : '—'}
-                    {' / '}
-                    {number.format(wholeSummary.httpDurationMs.p95)}
-                    {' / '}
-                    {wholeSummary.httpDurationMs.p99 != null ? number.format(wholeSummary.httpDurationMs.p99) : '—'} ms
-                  </dd>
-                </div>
-                <div className={runStyles.kvItem}>
-                  <dt>Failure rate</dt>
-                  <dd>{percent.format(wholeSummary.k6HttpFailureRate)}</dd>
-                </div>
-                <div className={runStyles.kvItem}>
-                  <dt>Iterations / dropped</dt>
-                  <dd>
-                    {wholeSummary.iterations != null ? number.format(wholeSummary.iterations) : 'Not reported'}
-                    {' / '}
-                    {wholeSummary.droppedIterations != null
-                      ? number.format(wholeSummary.droppedIterations)
-                      : (
-                        <>
-                          <span>Not reported</span>{' '}
-                          <button
-                            type="button"
-                            className={runStyles.inlineHelpButton}
-                            aria-expanded={showDroppedNote}
-                            aria-controls="whole-run-dropped-help"
-                            onClick={() => setShowDroppedNote(open => !open)}
-                          >
-                            {showDroppedNote ? 'Hide note' : 'Why?'}
-                          </button>
-                          {showDroppedNote && (
-                            <p id="whole-run-dropped-help" className={runStyles.inlineHelpNote}>
-                              k6 omits this count when no iterations were dropped or when the summary did not emit it. Check the SLO verdict above for the post-warm-up dropped count.
-                            </p>
-                          )}
-                        </>
-                      )}
-                  </dd>
-                </div>
-              </dl>
-              <p className={runStyles.cardNote}>Includes warm-up; the measurement window owns the SLO verdict.</p>
-            </> : (
-              <p className={runStyles.cardNote}>
-                Whole-run evidence is currently <strong>{result.resultState.toLowerCase().replaceAll('_', ' ')}</strong>.
-                {result.status === 'CANCELLED' ? ' Run cancelled.' : result.status === 'FAILED' ? ' Run ended.' : !completed && ' Complete or stop the run for final collection.'}
-              </p>
-            )}
-          </div>
-        </section>
-
-        {partial && (
-          <section className={runStyles.card} aria-labelledby="partial-window-title">
-            <div className={runStyles.cardHead}>
-              <div className={runStyles.cardTitleRow}>
-                <Icon name="activity" width={15} height={15} />
-                <h2 id="partial-window-title">Partial HTTP window</h2>
-              </div>
-              <StatusBadge tone="info">Recorded</StatusBadge>
-            </div>
-            <div className={runStyles.cardBody}>
-              <dl className={runStyles.kvGrid}>
-                <div className={`${runStyles.kvItem} ${runStyles.kvItemWide}`}>
-                  <dt>Sample window</dt>
-                  <dd title={`${partial.windowFrom} → ${partial.windowUntil}`}>{formatUtcWindowRange(partial.windowFrom, partial.windowUntil)}</dd>
-                </div>
-                <div className={runStyles.kvItem}>
-                  <dt>Achieved rate</dt>
-                  <dd>{number.format(partial.requestsPerSecond)} req/s</dd>
-                </div>
-                <div className={runStyles.kvItem}>
-                  <dt>Sampled requests</dt>
-                  <dd>{number.format(partial.requestCount)}</dd>
-                </div>
-                <div className={runStyles.kvItem}>
-                  <dt>p95 / Error rate</dt>
-                  <dd>{number.format(partial.p95LatencyMs)} ms · {percent.format(partial.errorRatio)}</dd>
-                </div>
-              </dl>
-              <p className={runStyles.cardNote}>In-flight sample; separate from whole-run summary.</p>
-            </div>
-          </section>
-        )}
-      </div>
+        </details>
+      ) : rawSummaryCards}
 
       {canAnalyze && result.verdict !== 'EVALUATING' && (
         <section className={runStyles.card} aria-labelledby="ai-analysis-title">
           <div className={runStyles.aiBar}>
-            <div className={runStyles.aiBarLead}>
-              <Icon name="sparkles" width={15} height={15} />
-              <h2 id="ai-analysis-title">AI evidence analysis</h2>
-              <span className={runStyles.cardNote}>Advisory only · cannot alter SLO verdicts</span>
+            <div className={runStyles.aiBarText}>
+              <div className={runStyles.aiBarLead}>
+                <Icon name="sparkles" width={15} height={15} />
+                <h2 id="ai-analysis-title">AI evidence analysis</h2>
+              </div>
+              <p id="run-analysis-disclosure" className={runStyles.cardNote} title={`Redacted fields sent: ${analysisFields}`}>
+                Advisory only · uses redacted metrics and cannot alter SLO verdicts.
+              </p>
             </div>
             <div className={runStyles.aiBarActions}>
               <Button busy={analyzing === 'single'} disabled={analyzing === 'comparison'}
@@ -403,19 +434,18 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
             </div>
           </div>
 
-          <div className={runStyles.cardBody}>
-            <p id="run-analysis-disclosure" className={runStyles.cardNote}>
-              Uses redacted run evidence ({analysisFields}) — no tokens, credentials, or raw request payloads. Results are saved in assistant history.
-            </p>
-            {analysisError && !analysisError.comparisonRunId && (
-              <Notice title="Cannot open run analysis" tone="error">{analysisError.message}</Notice>
-            )}
-            {showCompare && completed && (wholeSummary?.httpRequests ?? 0) > 0 && (
-              <RunComparisonPicker key={runId} baseline={runId} busy={analyzing === 'comparison'}
-                disabled={Boolean(analyzing)} error={analysisError?.comparisonRunId ? analysisError : undefined}
-                analyze={id => void analyze(id)} />
-            )}
-          </div>
+          {((analysisError && !analysisError.comparisonRunId) || (showCompare && completed && (wholeSummary?.httpRequests ?? 0) > 0)) && (
+            <div className={`${runStyles.cardBody} ${runStyles.aiBodyDivider}`}>
+              {analysisError && !analysisError.comparisonRunId && (
+                <Notice title="Cannot open run analysis" tone="error">{analysisError.message}</Notice>
+              )}
+              {showCompare && completed && (wholeSummary?.httpRequests ?? 0) > 0 && (
+                <RunComparisonPicker key={runId} baseline={runId} busy={analyzing === 'comparison'}
+                  disabled={Boolean(analyzing)} error={analysisError?.comparisonRunId ? analysisError : undefined}
+                  analyze={id => void analyze(id)} />
+              )}
+            </div>
+          )}
         </section>
       )}
     </div>

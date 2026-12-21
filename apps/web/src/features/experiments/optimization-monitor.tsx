@@ -161,29 +161,29 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
               <StatusBadge tone={tone(s.conclusion)}>{humanize(s.conclusion)}</StatusBadge>
             </div>
             <div className={runStyles.cardBody}>
-              <dl className={runStyles.kpiGrid}>
-                <div>
+              <dl className={runStyles.kvGrid3}>
+                <div className={runStyles.kvItem}>
                   <dt>Best tested candidate</dt>
-                  <dd>{s.recommendedReplicas != null && s.recommendedCpuMillicores != null ? `${s.recommendedReplicas}× ${s.recommendedCpuMillicores} mCPU` : 'None feasible'}</dd>
+                  <dd className={runStyles.kvMono}>{s.recommendedReplicas != null && s.recommendedCpuMillicores != null ? `${s.recommendedReplicas}× ${s.recommendedCpuMillicores} mCPU` : 'None feasible'}</dd>
                 </div>
-                <div>
+                <div className={runStyles.kvItem}>
                   <dt>Allocated CPU proxy</dt>
-                  <dd>{s.bestAllocatedCpuMillicores != null ? `${s.bestAllocatedCpuMillicores} mCPU` : '—'}</dd>
+                  <dd className={runStyles.kvMono}>{s.bestAllocatedCpuMillicores != null ? `${s.bestAllocatedCpuMillicores} mCPU` : '—'}</dd>
                 </div>
-                <div>
+                <div className={runStyles.kvItem}>
                   <dt>Original workload</dt>
-                  <dd>{wk ? `${wk.originalFields.replicas}× ${wk.originalFields.cpuRequestMillicores} mCPU` : '—'}</dd>
+                  <dd className={runStyles.kvMono}>{wk ? `${wk.originalFields.replicas}× ${wk.originalFields.cpuRequestMillicores} mCPU` : '—'}</dd>
                 </div>
-                <div>
+                <div className={runStyles.kvItem}>
                   <dt>Restoration state</dt>
                   <dd>{humanize(s.restorationState)}</dd>
                 </div>
-                <div>
+                <div className={runStyles.kvItem}>
                   <dt>Updated</dt>
-                  <dd>{formatUtcDateTime(s.updatedAt)}</dd>
+                  <dd className={runStyles.kvMono}>{formatUtcDateTime(s.updatedAt)}</dd>
                 </div>
               </dl>
-              {s.stopReason && <p className={runStyles.note}><strong>Summary:</strong> {s.stopReason}</p>}
+              {s.stopReason && <p className={runStyles.cardNote}><strong>Summary:</strong> {s.stopReason}</p>}
               {wk?.conflictReason && <Notice title="Workload control issue" tone="error">{cleanUserMessage(wk.conflictReason)}</Notice>}
             </div>
           </section>
@@ -218,13 +218,13 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
                     <tbody>
                       {session.candidates.map(c => (
                         <tr key={c.candidateIndex}>
-                          <td>#{c.candidateIndex}</td>
-                          <td className={runStyles.contextMono}>{c.spec.replicas}× {c.spec.cpuMillicores} mCPU</td>
-                          <td className={runStyles.contextMono}>{c.spec.replicas * c.spec.cpuMillicores} mCPU</td>
-                          <td className={runStyles.contextMono}>{c.testedLoadRate} iter/s</td>
+                          <td className={runStyles.metricCell}>#{c.candidateIndex}</td>
+                          <td className={runStyles.metricCell}>{c.spec.replicas}× {c.spec.cpuMillicores} mCPU</td>
+                          <td className={runStyles.metricCell}>{c.spec.replicas * c.spec.cpuMillicores} mCPU</td>
+                          <td className={runStyles.metricCell}>{c.testedLoadRate} iter/s</td>
                           <td><StatusBadge tone={c.rolloutSucceeded ? 'success' : 'danger'}>{c.rolloutSucceeded ? 'Ready' : 'Failed'}</StatusBadge></td>
                           <td><StatusBadge tone={tone(c.verdict)}>{humanize(c.verdict)}</StatusBadge></td>
-                          <td className={runStyles.contextMono}>
+                          <td className={runStyles.metricCell}>
                             {c.measuredP95LatencyMs != null ? `${c.measuredP95LatencyMs.toFixed(1)} ms` : '—'}
                             {' · '}
                             {c.measuredErrorRatio != null ? `${(c.measuredErrorRatio * 100).toFixed(2)}%` : '—'}

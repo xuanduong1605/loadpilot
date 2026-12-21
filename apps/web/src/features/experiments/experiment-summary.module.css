@@ -106,9 +106,10 @@
 
 .resourceTargets dd { margin: 0; }
 .resourceTargets .amount { font-size: var(--text-subheading); }
+.resourceTargets .operator { font-size: var(--text-metadata); }
 
 .amount {
-  font-size: 1.35rem;
+  font-size: var(--text-page-title);
   font-weight: 600;
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
@@ -116,7 +117,7 @@
   line-height: 1.25;
 }
 
-.operator { font-size: 0.85em; color: var(--muted); font-weight: 500; }
+.operator { font-size: var(--text-subheading); color: var(--muted); font-weight: 500; }
 .unit { font-size: var(--text-metadata); white-space: nowrap; color: var(--muted); font-weight: 400; }
 .unset { color: var(--muted); font-size: var(--text-control); font-family: var(--font-sans); font-weight: 400; }
 
@@ -156,8 +157,8 @@
 
 .rows dd {
   margin: 0;
-  font-size: var(--text-body);
-  font-weight: 600;
+  font-size: var(--text-control);
+  font-weight: 500;
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
   color: var(--ink);
@@ -176,6 +177,9 @@
 }
 
 .disclosure summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
   cursor: pointer;
   font-size: var(--text-metadata);
   font-weight: 500;
@@ -274,4 +278,11 @@
   .targets > div + div { padding-inline-start: 0; border-inline-start: 0; padding-top: 12px; border-top: 1px solid var(--line-subtle); }
   .rows, .resourceTargets { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .sectionHead, .sectionBody, .more summary, .moreBody { padding-inline: 14px; }
+}
+
+@media (max-width: 600px) {
+  .disclosure summary,
+  .more summary {
+    min-height: 44px;
+  }
 }

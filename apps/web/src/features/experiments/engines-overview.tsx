@@ -101,9 +101,9 @@ export function EnginesOverview() {
                   {adaptive.map((s, index) => (
                     <tr key={s.id}>
                       <td>
-                        <Link href={`/experiments/monitor/?adaptive=${encodeURIComponent(s.id)}`}>Session #{adaptive.length - index}</Link>
+                        <Link className={runStyles.tableLink} href={`/experiments/monitor/?adaptive=${encodeURIComponent(s.id)}`}>Session #{adaptive.length - index}</Link>
                       </td>
-                      <td className={runStyles.contextMono}>
+                      <td className={runStyles.metricCell}>
                         {s.highestValidPassRate != null && s.lowestValidFailRate != null
                           ? `[${s.highestValidPassRate}, ${s.lowestValidFailRate}) iter/s`
                           : s.highestValidPassRate != null
@@ -112,7 +112,7 @@ export function EnginesOverview() {
                               ? `< ${s.lowestValidFailRate} iter/s`
                               : 'Pending'}
                       </td>
-                      <td>{s.usedTrials}</td>
+                      <td className={runStyles.metricCell}>{s.usedTrials}</td>
                       <td><StatusBadge tone={badgeTone(s.conclusion)}>{humanize(s.conclusion)}</StatusBadge></td>
                       <td><StatusBadge tone={badgeTone(s.status)}>{humanize(s.status)}</StatusBadge></td>
                     </tr>
@@ -149,14 +149,14 @@ export function EnginesOverview() {
                   {optimizations.map((o, index) => (
                     <tr key={o.id}>
                       <td>
-                        <Link href={`/experiments/monitor/?optimization=${encodeURIComponent(o.id)}`}>Session #{optimizations.length - index}</Link>
+                        <Link className={runStyles.tableLink} href={`/experiments/monitor/?optimization=${encodeURIComponent(o.id)}`}>Session #{optimizations.length - index}</Link>
                       </td>
-                      <td className={runStyles.contextMono}>
+                      <td className={runStyles.metricCell}>
                         {o.recommendedReplicas != null && o.recommendedCpuMillicores != null
                           ? `${o.recommendedReplicas}× ${o.recommendedCpuMillicores} mCPU`
                           : 'None feasible'}
                       </td>
-                      <td className={runStyles.contextMono}>
+                      <td className={runStyles.metricCell}>
                         {o.bestAllocatedCpuMillicores != null ? `${o.bestAllocatedCpuMillicores} mCPU` : '—'}
                       </td>
                       <td><StatusBadge tone={badgeTone(o.conclusion)}>{humanize(o.conclusion)}</StatusBadge></td>
@@ -194,9 +194,9 @@ export function EnginesOverview() {
                 <tbody>
                   {workloads.map(w => (
                     <tr key={w.id}>
-                      <td className={runStyles.contextMono}>{w.scope.namespace}/{w.scope.deployment}:{w.scope.container}</td>
-                      <td className={runStyles.contextMono}>{w.originalFields.replicas}× {w.originalFields.cpuRequestMillicores} mCPU</td>
-                      <td className={runStyles.contextMono}>
+                      <td className={runStyles.metricCell}>{w.scope.namespace}/{w.scope.deployment}:{w.scope.container}</td>
+                      <td className={runStyles.metricCell}>{w.originalFields.replicas}× {w.originalFields.cpuRequestMillicores} mCPU</td>
+                      <td className={runStyles.metricCell}>
                         {w.appliedFields ? `${w.appliedFields.replicas}× ${w.appliedFields.cpuRequestMillicores} mCPU` : 'Unchanged'}
                       </td>
                       <td><StatusBadge tone={badgeTone(w.mutationState)}>{humanize(w.mutationState)}</StatusBadge></td>

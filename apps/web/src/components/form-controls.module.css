@@ -20,6 +20,7 @@
 
 @media (max-width: 600px) {
   .button {
+    min-height: 44px;
     white-space: normal;
     text-align: center;
   }
@@ -217,6 +218,7 @@
 .textLink {
   display: inline-flex;
   align-items: center;
+  min-height: 24px;
   gap: 5px;
   color: var(--primary);
   font-size: var(--text-control);
@@ -228,4 +230,10 @@
   color: var(--primary-hover);
   text-decoration: underline;
   text-underline-offset: 4px;
+}
+
+@media (max-width: 600px) {
+  .textLink {
+    min-height: 44px;
+  }
 }

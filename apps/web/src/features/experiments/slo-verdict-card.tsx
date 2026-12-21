@@ -8,6 +8,7 @@ import { Button, Notice } from '../../components/form-controls';
 import controls from '../../components/form-controls.module.css';
 import { StatusBadge } from '../../components/console-ui';
 import { Icon } from '../../components/icon';
+import { formatConditionLabel, formatConditionSource, formatVerdictSummary } from './slo-format';
 import runStyles from './run-monitor.module.css';
 
 export type VerdictCondition = {
@@ -241,6 +242,7 @@ export function SloVerdictCard({
 
   const evalData = view.evaluation;
   const ev = view.evidence;
+  const runReports = reports.filter(item => item.runId === runId);
 
   return (
     <section className={runStyles.card} aria-labelledby="slo-verdict-title">
@@ -258,17 +260,35 @@ export function SloVerdictCard({
           )}
           <div className={runStyles.exportGroup} role="group" aria-label="Export report">
             <span className={runStyles.exportLabel}>
-              <Icon name="download" width={13} height={13} />Export:
+              <Icon name="download" width={13} height={13} />Export
             </span>
-            <Button variant="secondary" busy={exporting === 'html'} disabled={Boolean(exporting)} onClick={() => void exportReport('html')}>
+            <button
+              type="button"
+              className={runStyles.exportBtn}
+              disabled={Boolean(exporting)}
+              aria-busy={exporting === 'html' || undefined}
+              onClick={() => void exportReport('html')}
+            >
               {view.outcome === 'EVALUATING' ? 'Interim HTML' : 'HTML'}
-            </Button>
-            <Button variant="secondary" busy={exporting === 'json'} disabled={Boolean(exporting)} onClick={() => void exportReport('json')}>
+            </button>
+            <button
+              type="button"
+              className={runStyles.exportBtn}
+              disabled={Boolean(exporting)}
+              aria-busy={exporting === 'json' || undefined}
+              onClick={() => void exportReport('json')}
+            >
               {view.outcome === 'EVALUATING' ? 'Interim JSON' : 'JSON'}
-            </Button>
-            <Button variant="secondary" busy={exporting === 'csv'} disabled={Boolean(exporting)} onClick={() => void exportReport('csv')}>
+            </button>
+            <button
+              type="button"
+              className={runStyles.exportBtn}
+              disabled={Boolean(exporting)}
+              aria-busy={exporting === 'csv' || undefined}
+              onClick={() => void exportReport('csv')}
+            >
               {view.outcome === 'EVALUATING' ? 'Interim CSV' : 'CSV'}
-            </Button>
+            </button>
           </div>
         </div>
       </div>
@@ -277,29 +297,10 @@ export function SloVerdictCard({
         {evalError && <Notice title="SLO evaluation failed" tone="error">{evalError}</Notice>}
         {exportError && <Notice title="Report export failed" tone="error">{exportError}</Notice>}
 
-        {reportError && <Button variant="secondary" onClick={() => setReportRevision(value => value + 1)}>Retry report history</Button>}
-        {reports.some(item => item.runId === runId) && (
-          <details open={reports.some(item => item.captureState === 'INTERIM')}>
-            <summary>Saved reports ({reports.length})</summary>
-            <ul>
-              {reports.filter(item => item.runId === runId).map(item => (
-                <li key={item.id}>
-                  <StatusBadge tone={item.captureState === 'FINAL' ? 'success' : 'warning'}>
-                    {humanize(item.captureState)}
-                  </StatusBadge>{' '}
-                  {formatUtcDateTime(item.createdAt)} · {humanize(item.executionStatus)} · {humanize(item.sloVerdict)} ·{' '}
-                  <a href={`/api/reports/${encodeURIComponent(item.id)}/export?format=html`}>HTML</a>{' / '}
-                  <a href={`/api/reports/${encodeURIComponent(item.id)}/export?format=json`}>JSON</a>{' / '}
-                  <a href={`/api/reports/${encodeURIComponent(item.id)}/export?format=csv`}>CSV</a>
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
         {view.outcome === 'EVALUATING' ? (
-          <p role="status">The worker finished. Loadpilot is collecting the measurement window. Reports exported now are interim snapshots.</p>
+          <p className={runStyles.cardNote} role="status">The worker finished. Loadpilot is collecting the measurement window. Reports exported now are interim snapshots.</p>
         ) : !evalData && view.executionStatus === 'CANCELLED' ? (
-          <p>Unavailable — run cancelled. No final SLO verdict is expected.</p>
+          <p className={runStyles.cardNote}>Unavailable — run cancelled. No final SLO verdict is expected.</p>
         ) : !evalData ? (
           <div className={runStyles.aiBar}>
             <div className={runStyles.cardNote}>
@@ -346,10 +347,12 @@ export function SloVerdictCard({
           </div>
         ) : (
           <div className={runStyles.verdictBody}>
-            <p className={runStyles.cardNote}>
-              {evalData.summary}
-              {view.evaluatedAt && <> · Evaluated {formatUtcDateTime(view.evaluatedAt)}</>}
-            </p>
+            <div className={runStyles.verdictLead}>
+              <p className={runStyles.verdictSummary}>{formatVerdictSummary(evalData.summary)}</p>
+              {view.evaluatedAt && (
+                <span className={runStyles.verdictTimestamp}>Evaluated {formatUtcDateTime(view.evaluatedAt)}</span>
+              )}
+            </div>
 
             {!evalData.validity.valid && evalData.validity.reasons.length > 0 && (
               <Notice title="Evidence validity gate not met" tone="info">
@@ -357,65 +360,32 @@ export function SloVerdictCard({
               </Notice>
             )}
 
-            {ev?.captureNote && (
-              <p className={runStyles.cardNote}>{ev.captureNote}</p>
-            )}
-
-            <dl className={runStyles.kvGridWide}>
+            <dl className={runStyles.scopeStrip} aria-label="Evaluated measurement window">
               {ev?.windowStartAt && ev?.windowEndAt && (
-                <div className={runStyles.kvItem}>
-                  <dt>Evaluated window</dt>
-                  <dd title={`${ev.windowStartAt} → ${ev.windowEndAt}`}>{formatUtcWindowRange(ev.windowStartAt, ev.windowEndAt)}</dd>
+                <div className={runStyles.scopeItem}>
+                  <dt>Window</dt>
+                  <dd className={runStyles.kvMono} title={`${ev.windowStartAt} → ${ev.windowEndAt}`}>
+                    {formatUtcWindowRange(ev.windowStartAt, ev.windowEndAt)}
+                    {ev.warmupExcluded ? ' · post-warm-up' : ' · incl. warm-up'}
+                  </dd>
                 </div>
               )}
               {ev?.totalRequests != null && (
-                <div className={runStyles.kvItem}>
-                  <dt>Window HTTP requests</dt>
-                  <dd>
+                <div className={runStyles.scopeItem}>
+                  <dt>Requests</dt>
+                  <dd className={runStyles.kvMono}>
                     {fmtNum(ev.totalRequests, 0)}
                     {ev.failedRequests != null ? ` (${fmtNum(ev.failedRequests, 0)} failed)` : ''}
                   </dd>
                 </div>
               )}
-              <div className={runStyles.kvItem}>
-                <dt>Requested vs achieved load</dt>
-                <dd>
+              <div className={runStyles.scopeItem}>
+                <dt>Requested → achieved</dt>
+                <dd className={runStyles.kvMono}>
                   {ev?.requestedLoadRate != null ? `${fmtNum(ev.requestedLoadRate)} ` : '— '}
                   → {ev?.achievedLoadRate != null ? `${fmtNum(ev.achievedLoadRate)} ${ev.requestedLoadUnit ?? ''}` : '—'}
                 </dd>
               </div>
-              <div className={runStyles.kvItem}>
-                <dt>Total / successful throughput</dt>
-                <dd>{fmtNum(evalData.totalThroughputRps)} / {fmtNum(evalData.successfulThroughputRps)} req/s</dd>
-              </div>
-              <div className={runStyles.kvItem}>
-                <dt>Coverage &amp; freshness</dt>
-                <dd>
-                  {evalData.validity.coverageRatio != null ? `${fmtNum(evalData.validity.coverageRatio * 100, 1)}%` : '—'}
-                  {' · '}
-                  {evalData.validity.freshnessSeconds != null ? `${evalData.validity.freshnessSeconds} s` : '—'}
-                </dd>
-              </div>
-              <div className={runStyles.kvItem}>
-                <dt>Algorithm &amp; warm-up</dt>
-                <dd>{view.algorithmVersion} · {ev?.warmupExcluded ? 'Warm-up excluded' : 'Includes warm-up'}</dd>
-              </div>
-              <div className={runStyles.kvItem}>
-                <dt>Iterations / dropped</dt>
-                <dd>
-                  {ev?.iterations != null ? fmtNum(ev.iterations, 0) : 'Not reported'}
-                  {' / '}
-                  {ev?.droppedIterations != null ? fmtNum(ev.droppedIterations, 0) : 'Not reported'}
-                </dd>
-              </div>
-              {(ev?.checksPassed != null || ev?.checksFailed != null) && (
-                <div className={runStyles.kvItem}>
-                  <dt>Fixture checks</dt>
-                  <dd>
-                    {fmtNum(ev.checksPassed ?? 0, 0)} passed / {fmtNum(ev.checksFailed ?? 0, 0)} failed
-                  </dd>
-                </div>
-              )}
             </dl>
 
             <div className={runStyles.tableWrap}>
@@ -430,25 +400,115 @@ export function SloVerdictCard({
                   </tr>
                 </thead>
                 <tbody>
-                  {evalData.conditions.map(c => (
-                    <tr key={c.metric}>
-                      <td>{c.label}</td>
-                      <td className={runStyles.contextMono}>
-                        {c.unit === 'ratio' && c.actualValue != null
-                          ? `${fmtNum(c.actualValue * 100)}%`
-                          : c.actualValue != null ? `${fmtNum(c.actualValue)} ${c.unit}` : 'Unavailable'}
-                      </td>
-                      <td className={runStyles.contextMono}>
-                        {c.operator} {c.unit === 'ratio' ? `${fmtNum(c.thresholdValue * 100)}%` : `${fmtNum(c.thresholdValue)} ${c.unit}`}
-                      </td>
-                      <td>{c.source}</td>
-                      <td><StatusBadge tone={outcomeTone(c.status)}>{humanize(c.status)}</StatusBadge></td>
-                    </tr>
-                  ))}
+                  {evalData.conditions.map(c => {
+                    const label = formatConditionLabel(c.label);
+                    const source = formatConditionSource(c.source);
+                    return (
+                      <tr key={c.metric}>
+                        <td>
+                          <span className={runStyles.condLabel}>{label.label}</span>
+                          {label.detail && <span className={runStyles.condSub}>{label.detail}</span>}
+                        </td>
+                        <td className={runStyles.metricCell}>
+                          {c.unit === 'ratio' && c.actualValue != null
+                            ? `${fmtNum(c.actualValue * 100)}%`
+                            : c.actualValue != null ? `${fmtNum(c.actualValue)} ${c.unit}` : 'Unavailable'}
+                        </td>
+                        <td className={runStyles.thresholdCell}>
+                          {c.operator} {c.unit === 'ratio' ? `${fmtNum(c.thresholdValue * 100)}%` : `${fmtNum(c.thresholdValue)} ${c.unit}`}
+                        </td>
+                        <td title={c.source}>
+                          <span className={runStyles.sourcePrimary}>{source.primary}</span>
+                          {source.detail && <span className={runStyles.condSub}>{source.detail}</span>}
+                        </td>
+                        <td><StatusBadge tone={outcomeTone(c.status)}>{humanize(c.status)}</StatusBadge></td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
+
+            <details className={runStyles.cardDisclosure}>
+              <summary className={runStyles.cardDisclosureSummary}>
+                <span>Evaluation diagnostics</span>
+                <span className={runStyles.disclosureMeta}>
+                  {view.algorithmVersion}
+                  {evalData.validity.coverageRatio != null ? ` · ${fmtNum(evalData.validity.coverageRatio * 100, 1)}% coverage` : ''}
+                  {evalData.validity.freshnessSeconds != null ? ` · ${evalData.validity.freshnessSeconds} s lag` : ''}
+                </span>
+              </summary>
+              <div className={runStyles.cardDisclosureBody}>
+                {ev?.captureNote && <p className={runStyles.cardNote}>{ev.captureNote}</p>}
+                <dl className={runStyles.kvGrid3}>
+                  <div className={runStyles.kvItem}>
+                    <dt>Total / successful throughput</dt>
+                    <dd className={runStyles.kvMono}>{fmtNum(evalData.totalThroughputRps)} / {fmtNum(evalData.successfulThroughputRps)} req/s</dd>
+                  </div>
+                  <div className={runStyles.kvItem}>
+                    <dt>Coverage &amp; freshness</dt>
+                    <dd className={runStyles.kvMono}>
+                      {evalData.validity.coverageRatio != null ? `${fmtNum(evalData.validity.coverageRatio * 100, 1)}%` : '—'}
+                      {' · '}
+                      {evalData.validity.freshnessSeconds != null ? `${evalData.validity.freshnessSeconds} s` : '—'}
+                    </dd>
+                  </div>
+                  <div className={runStyles.kvItem}>
+                    <dt>Algorithm &amp; warm-up</dt>
+                    <dd>{view.algorithmVersion} · {ev?.warmupExcluded ? 'Warm-up excluded' : 'Includes warm-up'}</dd>
+                  </div>
+                  <div className={runStyles.kvItem}>
+                    <dt>Iterations / dropped</dt>
+                    <dd className={runStyles.kvMono}>
+                      {ev?.iterations != null ? fmtNum(ev.iterations, 0) : 'Not reported'}
+                      {' / '}
+                      {ev?.droppedIterations != null ? fmtNum(ev.droppedIterations, 0) : 'Not reported'}
+                    </dd>
+                  </div>
+                  {(ev?.checksPassed != null || ev?.checksFailed != null) && (
+                    <div className={runStyles.kvItem}>
+                      <dt>Fixture checks</dt>
+                      <dd className={runStyles.kvMono}>
+                        {fmtNum(ev.checksPassed ?? 0, 0)} passed / {fmtNum(ev.checksFailed ?? 0, 0)} failed
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+              </div>
+            </details>
           </div>
+        )}
+
+        {reportError && (
+          <div>
+            <Button variant="secondary" onClick={() => setReportRevision(value => value + 1)}>Retry report history</Button>
+          </div>
+        )}
+        {runReports.length > 0 && (
+          <details className={runStyles.cardDisclosure} open={runReports.some(item => item.captureState === 'INTERIM')}>
+            <summary className={runStyles.cardDisclosureSummary}>
+              <span>Saved reports ({runReports.length})</span>
+              <span className={runStyles.disclosureMeta}>Immutable export snapshots</span>
+            </summary>
+            <ul className={runStyles.reportList}>
+              {runReports.map(item => (
+                <li key={item.id} className={runStyles.reportRow}>
+                  <span className={runStyles.reportMeta}>
+                    <StatusBadge tone={item.captureState === 'FINAL' ? 'success' : 'warning'}>
+                      {humanize(item.captureState)}
+                    </StatusBadge>
+                    <span className={runStyles.kvMono}>{formatUtcDateTime(item.createdAt)}</span>
+                    <span>{humanize(item.executionStatus)} · {humanize(item.sloVerdict)}</span>
+                  </span>
+                  <span className={runStyles.reportLinks}>
+                    <a className={runStyles.reportLink} href={`/api/reports/${encodeURIComponent(item.id)}/export?format=html`}>HTML</a>
+                    <a className={runStyles.reportLink} href={`/api/reports/${encodeURIComponent(item.id)}/export?format=json`}>JSON</a>
+                    <a className={runStyles.reportLink} href={`/api/reports/${encodeURIComponent(item.id)}/export?format=csv`}>CSV</a>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
       </div>
     </section>

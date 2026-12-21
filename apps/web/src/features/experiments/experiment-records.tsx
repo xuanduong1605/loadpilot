@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Button, Notice } from '../../components/form-controls';
 import { StatusBadge } from '../../components/console-ui';
 import { Icon, type IconName } from '../../components/icon';
@@ -74,23 +74,27 @@ export function snapshotOption(entry: Entry) {
   return `${entry.targetName ?? 'Unnamed service'} · ${recordLabel(entry)}${version} (${formatUtcDateTime(entry.listedAt)})`;
 }
 
-export function useExperimentRecords(kind: Kind, limit = 20) {
-  return useRecordPages(`/api/experiments/library?kind=${kind}&limit=${limit}`, limit);
+export function useExperimentRecords(kind: Kind, limit = 20, enabled = true) {
+  return useRecordPages(`/api/experiments/library?kind=${kind}&limit=${limit}`, limit, enabled);
 }
 
 export function useRunComparisonRecords(baseline: string) {
-  return useRecordPages(`/api/assistant/runs/${encodeURIComponent(baseline)}/comparison-options`, 20);
+  return useRecordPages(`/api/assistant/runs/${encodeURIComponent(baseline)}/comparison-options`, 20, true);
 }
 
-function useRecordPages(path: string, limit: number) {
+function useRecordPages(path: string, limit: number, enabled: boolean) {
   const [items, setItems] = useState<Entry[]>([]);
   const [offset, setOffset] = useState(0);
   const [retry, setRetry] = useState(0);
   const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (!enabled) {
+      setLoading(false);
+      return;
+    }
     let active = true;
     const controller = new AbortController();
     setLoading(true);
@@ -105,7 +109,7 @@ function useRecordPages(path: string, limit: number) {
       .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : 'Cannot load these experiments.'); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; controller.abort(); };
-  }, [path, offset, retry]);
+  }, [path, offset, retry, enabled]);
 
   return { items, hasMore, loading, error, more: () => setOffset(value => value + limit), retry: () => setRetry(value => value + 1) };
 }
@@ -228,19 +232,20 @@ function RecordRow({
               if (entry.throughputRps != null && Number.isFinite(entry.throughputRps)) {
                 metricBits.push(`${entry.throughputRps.toLocaleString('en', { maximumFractionDigits: 1 })} req/s`);
               }
-              if (entry.cleanupVerified) {
-                metricBits.push('Cleanup verified');
-              }
+              const showCleanup = Boolean(entry.cleanupVerified);
               const showDraftLink = Boolean(draftIdForLink || !titleRepeatsSource);
-              if (!showDraftLink && metricBits.length === 0) return null;
+              if (!showDraftLink && !showCleanup && metricBits.length === 0) return null;
               return (
                 <span className={styles.subline}>
                   {metricBits.length > 0 && (
                     <span className={styles.metricSummary}>{metricBits.join(' · ')}</span>
                   )}
+                  {showCleanup && (
+                    <span>{metricBits.length > 0 ? '· ' : ''}Cleanup verified</span>
+                  )}
                   {showDraftLink && (
                     <span>
-                      {metricBits.length > 0 ? '· ' : ''}
+                      {(metricBits.length > 0 || showCleanup) ? '· ' : ''}
                       {draftIdForLink ? (
                         <Link href={`/experiments/new/?draft=${encodeURIComponent(draftIdForLink)}`} className={styles.draftRefLink}>
                           {titleRepeatsSource ? 'Open draft' : `From ${runDisplay!.sourceName}`}
@@ -384,11 +389,14 @@ type DraftConfigItem = { kind: 'DRAFTS' | 'SNAPSHOTS'; entry: Entry };
 export function ExperimentHub() {
   const { selectedProject, scopedSystems } = useSystemScope();
   const names = useExperimentNames();
-  const runs = useExperimentRecords('RUNS', 20);
-  const drafts = useExperimentRecords('DRAFTS', 20);
-  const snapshots = useExperimentRecords('SNAPSHOTS', 20);
-
   const [tab, setTab] = useState<'RESULTS' | 'DRAFTS'>('RESULTS');
+  const [draftsTabOpened, setDraftsTabOpened] = useState(false);
+  const runs = useExperimentRecords('RUNS', 20, true);
+  const drafts = useExperimentRecords('DRAFTS', 20, true);
+  const snapshots = useExperimentRecords('SNAPSHOTS', 20, draftsTabOpened || tab === 'DRAFTS');
+  const resultsTabRef = useRef<HTMLButtonElement>(null);
+  const draftsTabRef = useRef<HTMLButtonElement>(null);
+
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [draftTypeFilter, setDraftTypeFilter] = useState<'ALL' | 'DRAFTS' | 'SNAPSHOTS'>('ALL');
@@ -442,16 +450,33 @@ export function ExperimentHub() {
   const draftsError = drafts.error || snapshots.error;
   const draftsHasMore = drafts.hasMore || snapshots.hasMore;
 
-  function selectTab(next: 'RESULTS' | 'DRAFTS') {
+  function selectTab(next: 'RESULTS' | 'DRAFTS', moveFocus = false) {
+    if (next === 'DRAFTS') setDraftsTabOpened(true);
     setTab(next);
     setStatusFilter('');
     setDraftTypeFilter('ALL');
+    if (moveFocus) {
+      (next === 'RESULTS' ? resultsTabRef : draftsTabRef).current?.focus();
+    }
+  }
+
+  function onTabKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      event.preventDefault();
+      selectTab(tab === 'RESULTS' ? 'DRAFTS' : 'RESULTS', true);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      selectTab('RESULTS', true);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      selectTab('DRAFTS', true);
+    }
   }
 
   function refreshAll() {
     runs.retry();
     drafts.retry();
-    snapshots.retry();
+    if (draftsTabOpened || tab === 'DRAFTS') snapshots.retry();
   }
 
   return (
@@ -459,11 +484,16 @@ export function ExperimentHub() {
       <div className={styles.toolbar}>
         <div className={styles.segmented} role="tablist" aria-label="Experiment categories">
           <button
+            ref={resultsTabRef}
+            id="experiments-tab-runs"
             type="button"
             role="tab"
             aria-selected={tab === 'RESULTS'}
+            aria-controls="experiments-panel-runs"
+            tabIndex={tab === 'RESULTS' ? 0 : -1}
             className={styles.segment}
             onClick={() => selectTab('RESULTS')}
+            onKeyDown={onTabKeyDown}
           >
             <span>Runs</span>
             <span className={styles.segmentCount}>
@@ -471,16 +501,23 @@ export function ExperimentHub() {
             </span>
           </button>
           <button
+            ref={draftsTabRef}
+            id="experiments-tab-drafts"
             type="button"
             role="tab"
             aria-selected={tab === 'DRAFTS'}
+            aria-controls="experiments-panel-drafts"
+            tabIndex={tab === 'DRAFTS' ? 0 : -1}
             className={styles.segment}
             onClick={() => selectTab('DRAFTS')}
+            onKeyDown={onTabKeyDown}
           >
             <span>Drafts &amp; snapshots</span>
-            <span className={styles.segmentCount}>
-              {draftsLoading && combinedDraftConfigs.length === 0 ? '…' : `${combinedDraftConfigs.length}${!selectedProject && draftsHasMore ? '+' : ''}`}
-            </span>
+            {(draftsTabOpened || tab === 'DRAFTS') && (
+              <span className={styles.segmentCount}>
+                {draftsLoading && combinedDraftConfigs.length === 0 ? '…' : `${combinedDraftConfigs.length}${!selectedProject && draftsHasMore ? '+' : ''}`}
+              </span>
+            )}
           </button>
         </div>
 
@@ -530,7 +567,7 @@ export function ExperimentHub() {
       </div>
 
       {tab === 'RESULTS' ? (
-        <div role="tabpanel" aria-label="Run results">
+        <div id="experiments-panel-runs" role="tabpanel" aria-labelledby="experiments-tab-runs">
           {filteredRuns.length > 0 && (
             <ul className={`${styles.records} ${styles.recordsFlush}`}>
               {filteredRuns.map(entry => (
@@ -582,7 +619,7 @@ export function ExperimentHub() {
           )}
         </div>
       ) : (
-        <div role="tabpanel" aria-label="Drafts and snapshots">
+        <div id="experiments-panel-drafts" role="tabpanel" aria-labelledby="experiments-tab-drafts">
           {filteredDraftConfigs.length > 0 && (
             <ul className={`${styles.records} ${styles.recordsFlush}`}>
               {filteredDraftConfigs.map(({ kind, entry }) => (

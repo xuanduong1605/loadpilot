@@ -181,15 +181,15 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
               </StatusBadge>
             </div>
             <div className={runStyles.cardBody}>
-              <dl className={runStyles.kpiGrid}>
-                <div><dt>Observed interval</dt><dd>{intervalLabel}</dd></div>
-                <div><dt>Current / next rate</dt><dd>{s.nextProposedRate != null ? `${s.nextProposedRate} iter/s` : 'Completed'}</dd></div>
-                <div><dt>Trials used</dt><dd>{s.usedTrials} / {cfg.maximumTrials}</dd></div>
-                <div><dt>Remaining budget</dt><dd>{remainingBudget} s / {cfg.totalBudgetSeconds} s</dd></div>
-                <div><dt>Algorithm</dt><dd>{s.algorithmVersion}</dd></div>
-                <div><dt>Updated</dt><dd>{formatUtcDateTime(s.updatedAt)}</dd></div>
+              <dl className={runStyles.kvGrid3}>
+                <div className={runStyles.kvItem}><dt>Observed interval</dt><dd className={runStyles.kvMono}>{intervalLabel}</dd></div>
+                <div className={runStyles.kvItem}><dt>Current / next rate</dt><dd className={runStyles.kvMono}>{s.nextProposedRate != null ? `${s.nextProposedRate} iter/s` : 'Completed'}</dd></div>
+                <div className={runStyles.kvItem}><dt>Trials used</dt><dd className={runStyles.kvMono}>{s.usedTrials} / {cfg.maximumTrials}</dd></div>
+                <div className={runStyles.kvItem}><dt>Remaining budget</dt><dd className={runStyles.kvMono}>{remainingBudget} s / {cfg.totalBudgetSeconds} s</dd></div>
+                <div className={runStyles.kvItem}><dt>Algorithm</dt><dd className={runStyles.kvMono}>{s.algorithmVersion}</dd></div>
+                <div className={runStyles.kvItem}><dt>Updated</dt><dd className={runStyles.kvMono}>{formatUtcDateTime(s.updatedAt)}</dd></div>
               </dl>
-              {s.stopReason && <p className={runStyles.note}><strong>Stop reason:</strong> {s.stopReason}</p>}
+              {s.stopReason && <p className={runStyles.cardNote}><strong>Stop reason:</strong> {s.stopReason}</p>}
               {s.activeRunId && (
                 <Notice title={`Trial #${s.activeTrialIndex ?? s.usedTrials + 1} is running`}>
                   Executing bounded single-run trial at {s.nextProposedRate} iter/s.{' '}
@@ -245,15 +245,15 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
                         const runId = session.trialRunIds?.[String(trial.trialIndex)];
                         return (
                           <tr key={trial.trialIndex}>
-                            <td>#{trial.trialIndex}</td>
-                            <td className={runStyles.contextMono}>{trial.requestedRate} iter/s</td>
-                            <td className={runStyles.contextMono}>{trial.achievedRate != null ? `${trial.achievedRate.toFixed(2)} iter/s` : 'Unverified'}</td>
+                            <td className={runStyles.metricCell}>#{trial.trialIndex}</td>
+                            <td className={runStyles.metricCell}>{trial.requestedRate} iter/s</td>
+                            <td className={runStyles.metricCell}>{trial.achievedRate != null ? `${trial.achievedRate.toFixed(2)} iter/s` : 'Unverified'}</td>
                             <td><StatusBadge tone={tone(trial.outcome)}>{humanize(trial.outcome)}</StatusBadge></td>
                             <td>{trial.generatorSaturated ? 'Saturated (inconclusive)' : 'Healthy'}</td>
-                            <td>{trial.elapsedSeconds} s</td>
+                            <td className={runStyles.metricCell}>{trial.elapsedSeconds} s</td>
                             <td>
                               {runId ? (
-                                <Link href={`/experiments/monitor/?run=${encodeURIComponent(runId)}`}>
+                                <Link className={runStyles.tableLink} href={`/experiments/monitor/?run=${encodeURIComponent(runId)}`}>
                                   View run →
                                 </Link>
                               ) : '—'}

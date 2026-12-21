@@ -147,7 +147,12 @@ export function LiveMonitor() {
     setConfirmStop(false); setStopError(''); setStopping(false);
   }, [runId]);
 
-  useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 5000); return () => window.clearInterval(timer); }, []);
+  const isTerminalStatus = run ? terminal(run.status) : false;
+  useEffect(() => {
+    if (isTerminalStatus) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 5000);
+    return () => window.clearInterval(timer);
+  }, [isTerminalStatus]);
 
   useEffect(() => {
     if (!runId || !UUID_PATTERN.test(runId)) return;
@@ -417,7 +422,7 @@ export function LiveMonitor() {
             )}
             {run && isFinished && snapshot?.inputs.draftId && (
               <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
-                Clone as new draft
+                Clone draft
               </Link>
             )}
             {run && (
@@ -547,7 +552,7 @@ export function LiveMonitor() {
                 </span>
               </div>
               <div className={runStyles.contextChip}>
-                <span>Scheduled {fmtNum(requestedRate)} {requestedUnitLabel}</span>
+                <span>Scheduled <span className={runStyles.contextValue}>{fmtNum(requestedRate)} {requestedUnitLabel}</span></span>
                 {showWorkerInStrip && (
                   <>
                     <span className={runStyles.contextSep} aria-hidden="true">·</span>
@@ -563,18 +568,18 @@ export function LiveMonitor() {
                 <dd className={runStyles.kpiValue}>
                   {headlineLatency != null ? <>{fmtNum(headlineLatency)}<span className={runStyles.kpiUnit}>ms</span></> : '—'}
                 </dd>
-                <span className={runStyles.kpiSub}>
+                <dd className={runStyles.kpiSub}>
                   {sloThreshold != null ? `Target ${sloPercentile.toLowerCase()} ≤ ${fmtNum(sloThreshold)} ms` : 'Target unavailable'}
                   {' · '}
                   {latencyScope}
-                </span>
+                </dd>
               </div>
               <div className={runStyles.kpiCard} data-empty={headlineRps == null ? 'true' : undefined}>
                 <dt className={runStyles.kpiLabel}><Icon name="activity" width={14} height={14} />Achieved Throughput</dt>
                 <dd className={runStyles.kpiValue}>
                   {headlineRps != null ? <>{fmtNum(headlineRps)}<span className={runStyles.kpiUnit}>req/s</span></> : '—'}
                 </dd>
-                <span className={runStyles.kpiSub}>
+                <dd className={runStyles.kpiSub}>
                   {throughput.count != null
                     ? `${throughput.count.toLocaleString('en')} requests${rpsScope ? ` · ${rpsScope}` : ''}`
                     : rpsScope
@@ -582,14 +587,14 @@ export function LiveMonitor() {
                       : run.status === 'CANCELLED'
                         ? 'Unavailable — run cancelled'
                         : requestedRate != null ? `Scheduled ${fmtNum(requestedRate)} ${requestedUnitLabel}` : isFinished ? 'Unavailable' : 'Awaiting samples'}
-                </span>
+                </dd>
               </div>
               <div className={runStyles.kpiCard} data-empty={headlineError == null ? 'true' : undefined}>
                 <dt className={runStyles.kpiLabel}><Icon name="shield" width={14} height={14} />Error Rate</dt>
                 <dd className={runStyles.kpiValue}>{fmtPct(headlineError)}</dd>
-                <span className={runStyles.kpiSub}>
+                <dd className={runStyles.kpiSub}>
                   {sloMaxError != null ? `Max allowed ≤ ${fmtPct(sloMaxError)}` : 'Max unavailable'}
-                </span>
+                </dd>
               </div>
               {showResourceKpis && (
                 <>
@@ -598,22 +603,22 @@ export function LiveMonitor() {
                     <dd className={runStyles.kpiValue}>
                       {cpuMillicores != null ? <>{fmtNum(cpuMillicores)}<span className={runStyles.kpiUnit}>mCPU</span></> : '—'}
                     </dd>
-                    <span className={runStyles.kpiSub}>
+                    <dd className={runStyles.kpiSub}>
                       {isFinished && !cpuReady && cpuMillicores != null
                         ? 'Measurement window peak'
                         : cpuRequestSum != null ? `${fmtNum(cpuRequestSum)} mCPU requested` : cpuReady && metrics?.resources.container ? `Container: ${metrics.resources.container}` : resourceKpiHint}
-                    </span>
+                    </dd>
                   </div>
                   <div className={runStyles.kpiCard} data-empty={memoryMiB == null ? 'true' : undefined}>
                     <dt className={runStyles.kpiLabel}><Icon name="memory" width={14} height={14} />{isFinished && !cpuReady ? 'Peak Target Memory' : 'Target Memory'}</dt>
                     <dd className={runStyles.kpiValue}>
                       {memoryMiB != null ? <>{fmtNum(memoryMiB)}<span className={runStyles.kpiUnit}>MiB</span></> : '—'}
                     </dd>
-                    <span className={runStyles.kpiSub}>
+                    <dd className={runStyles.kpiSub}>
                       {isFinished && !cpuReady && memoryMiB != null
                         ? 'Measurement window peak'
                         : cpuReady && metrics?.resources.pods.length ? `${metrics.resources.pods.length} pods · ${metrics.resources.source}` : resourceKpiHint}
-                    </span>
+                    </dd>
                   </div>
                 </>
               )}

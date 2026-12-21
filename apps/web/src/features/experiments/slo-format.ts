@@ -1,0 +1,109 @@
+export type FormattedLabel = {
+  label: string;
+  detail?: string;
+};
+
+export type FormattedSource = {
+  primary: string;
+  detail?: string;
+};
+
+const ENUM_LABELS: Record<string, string> = {
+  HTTP_200_399_WITHOUT_TRANSPORT_ERROR: 'HTTP 200–399, no transport error',
+  MAXIMUM_OF_POD_SUM_OVER_MEASUREMENT_WINDOW: 'Peak pod sum',
+};
+
+function humanizeEnum(token: string): string {
+  if (ENUM_LABELS[token]) return ENUM_LABELS[token];
+  const words = token.toLowerCase().replaceAll('_', ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * Removes raw backend enum constants (e.g. HTTP_200_399_WITHOUT_TRANSPORT_ERROR)
+ * from condition labels while preserving the underlying definition as secondary detail.
+ */
+export function formatConditionLabel(rawLabel: string): FormattedLabel {
+  const trimmed = rawLabel.trim();
+  const enumParen = trimmed.match(/^(.*?)\s*\(([A-Z][A-Z0-9_]{4,})\)\s*$/);
+  if (enumParen) {
+    return {
+      label: enumParen[1].trim(),
+      detail: humanizeEnum(enumParen[2]),
+    };
+  }
+  const cleaned = trimmed.replace(/\b[A-Z][A-Z0-9]{2,}_[A-Z0-9_]{3,}\b/g, humanizeEnum);
+  return { label: cleaned };
+}
+
+/**
+ * Formats verbose backend evidence source strings into scannable primary + secondary labels,
+ * stripping internal aggregation enums and Deployment UUIDs from the primary table view.
+ */
+export function formatConditionSource(rawSource: string): FormattedSource {
+  const trimmed = rawSource.trim();
+  if (!trimmed) return { primary: 'Unavailable' };
+
+  const podMetrics = trimmed.match(/^Kubernetes PodMetrics\s*\((.+)\)$/i);
+  if (podMetrics) {
+    const inside = podMetrics[1];
+    const samplesMatch = inside.match(/(\d+)\s+valid\s+samples\s+across\s+([^\s,;)]+)/i);
+    const podsMatch = inside.match(/\bpods\s*=\s*(\d+)/i);
+    const parts: string[] = [];
+    if (podsMatch) {
+      const count = Number(podsMatch[1]);
+      parts.push(`Peak across ${count} ${count === 1 ? 'pod' : 'pods'}`);
+    } else if (/MAXIMUM_OF_POD_SUM/i.test(inside)) {
+      parts.push('Peak pod sum');
+    }
+    if (samplesMatch) {
+      parts.push(`${samplesMatch[1]} samples (${samplesMatch[2]})`);
+    }
+    return {
+      primary: 'Kubernetes PodMetrics',
+      detail: parts.length > 0 ? parts.join(' · ') : undefined,
+    };
+  }
+
+  const k6PostWarmup = trimmed.match(/^k6 JSON\s*\/\s*completed Pod log\s*\(([^)]+)\)$/i);
+  if (k6PostWarmup) {
+    const scope = k6PostWarmup[1].trim();
+    return {
+      primary: 'k6 completed log',
+      detail: scope.charAt(0).toUpperCase() + scope.slice(1),
+    };
+  }
+
+  // Generic sanitizer: strip Deployment/workload UUIDs and humanize screaming-snake tokens
+  const stripped = trimmed
+    .replace(/,?\s*\buid\s*=\s*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
+    .replace(/\b[A-Z][A-Z0-9]{2,}_[A-Z0-9_]{3,}\b/g, humanizeEnum)
+    .replace(/\(\s*;\s*/g, '(')
+    .replace(/;\s*\)/g, ')')
+    .replace(/,\s*\)/g, ')')
+    .replace(/\(\s*\)/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  const parenSplit = stripped.match(/^(.*?)\s*\(([^)]+)\)$/);
+  if (parenSplit) {
+    return {
+      primary: parenSplit[1].trim(),
+      detail: parenSplit[2].trim(),
+    };
+  }
+  return { primary: stripped };
+}
+
+/**
+ * Normalizes over-precise 3–4 decimal backend floats in summary prose
+ * (e.g. "53.7408 ms > threshold 1.0000 ms") so they match formatted table values.
+ */
+export function formatVerdictSummary(summary: string): string {
+  return summary.replace(/\b(\d+\.\d{3,})\b/g, match => {
+    const n = Number(match);
+    if (!Number.isFinite(n)) return match;
+    return n.toLocaleString('en', { maximumFractionDigits: 2 });
+  });
+}

@@ -1177,13 +1177,31 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
               )}
               {readiness.ready && (
                 <>
-                  <div className={styles.grid}>
-                    <label>Min CPU (mCPU)<input type="number" min={50} max={16000} value={minCpu} onChange={e => setMinCpu(e.target.value)} /></label>
-                    <label>Max CPU (mCPU)<input type="number" min={50} max={16000} value={maxCpu} onChange={e => setMaxCpu(e.target.value)} /></label>
-                    <label>CPU step (mCPU)<input type="number" min={50} max={4000} value={cpuStep} onChange={e => setCpuStep(e.target.value)} /></label>
-                    <label>Min replicas<input type="number" min={1} max={50} value={minReplicas} onChange={e => setMinReplicas(e.target.value)} /></label>
-                    <label>Max replicas<input type="number" min={1} max={50} value={maxReplicas} onChange={e => setMaxReplicas(e.target.value)} /></label>
-                    <label>Max candidates<input type="number" min={1} max={30} value={maxCandidates} onChange={e => setMaxCandidates(e.target.value)} /></label>
+                  <div className={styles.boundFields3}>
+                    <div className={controls.field}>
+                      <label htmlFor="opt-min-cpu">Min CPU (mCPU)</label>
+                      <input id="opt-min-cpu" className={controls.input} type="number" min={50} max={16000} value={minCpu} onChange={e => setMinCpu(e.target.value)} />
+                    </div>
+                    <div className={controls.field}>
+                      <label htmlFor="opt-max-cpu">Max CPU (mCPU)</label>
+                      <input id="opt-max-cpu" className={controls.input} type="number" min={50} max={16000} value={maxCpu} onChange={e => setMaxCpu(e.target.value)} />
+                    </div>
+                    <div className={controls.field}>
+                      <label htmlFor="opt-cpu-step">CPU step (mCPU)</label>
+                      <input id="opt-cpu-step" className={controls.input} type="number" min={50} max={4000} value={cpuStep} onChange={e => setCpuStep(e.target.value)} />
+                    </div>
+                    <div className={controls.field}>
+                      <label htmlFor="opt-min-replicas">Min replicas</label>
+                      <input id="opt-min-replicas" className={controls.input} type="number" min={1} max={50} value={minReplicas} onChange={e => setMinReplicas(e.target.value)} />
+                    </div>
+                    <div className={controls.field}>
+                      <label htmlFor="opt-max-replicas">Max replicas</label>
+                      <input id="opt-max-replicas" className={controls.input} type="number" min={1} max={50} value={maxReplicas} onChange={e => setMaxReplicas(e.target.value)} />
+                    </div>
+                    <div className={controls.field}>
+                      <label htmlFor="opt-max-candidates">Max candidates</label>
+                      <input id="opt-max-candidates" className={controls.input} type="number" min={1} max={30} value={maxCandidates} onChange={e => setMaxCandidates(e.target.value)} />
+                    </div>
                   </div>
                   <label className={summary.acknowledge}>
                     <input type="checkbox" disabled={starting} checked={authorized} onChange={e => setAuthorized(e.target.checked)} />
