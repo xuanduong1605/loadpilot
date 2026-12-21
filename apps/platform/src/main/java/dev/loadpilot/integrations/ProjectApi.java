@@ -60,7 +60,13 @@ public class ProjectApi {
             @NotBlank @Size(max = 2048) String baseUrl,
             @NotBlank @Size(max = 253) @Pattern(regexp = DNS_SUBDOMAIN) String deployment,
             @NotBlank @Size(max = 63) @Pattern(regexp = DNS_LABEL) String container,
-            @Pattern(regexp = "^(?:|DEVELOPMENT|STAGING|PRODUCTION)$") String environment) {}
+            @Pattern(regexp = "^(?:|DEVELOPMENT|STAGING|PRODUCTION)$") String environment,
+            @Size(max = 63) @Pattern(regexp = "^(?:|" + DNS_LABEL + ")$") String monitoringServiceName,
+            @Size(max = 128) @Pattern(regexp = "[^\\p{Cntrl}]*") String monitoringServiceUid) {
+        public BatchServiceItem(String name, String baseUrl, String deployment, String container, String environment) {
+            this(name, baseUrl, deployment, container, environment, null, null);
+        }
+    }
 
     public record BatchServicesInput(@NotEmpty @Size(max = 50) List<@Valid BatchServiceItem> services) {}
 
@@ -188,7 +194,8 @@ public class ProjectApi {
             try {
                 // Register with null credentialRef/monitoringRef so every service inherits project_connection automatically.
                 Target saved = targets.create(new TargetInput(
-                        name, item.baseUrl().trim(), env, ns, deployment, container, null, null, null), who);
+                        name, item.baseUrl().trim(), env, ns, deployment, container, null, null, null,
+                        item.monitoringServiceName(), item.monitoringServiceUid()), who);
                 created.add(saved);
             } catch (DuplicateKeyException dup) {
                 skipped.add(name);

@@ -30,6 +30,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -555,6 +556,104 @@ class InspectionTokenRenewalIntegrationTest {
         }
     }
 
+    @Test
+    void v46PersistsVerifiedMonitoringServiceBindingRevalidatesUidAndRejectsUnrelatedServices() throws Exception {
+        Fixture active = ensureFixture();
+        String ns = "lp-v46-" + UUID.randomUUID().toString().substring(0, 8);
+        String saUser = "system:serviceaccount:" + ns + ":loadpilot-reader";
+        String saUid = "uid-" + ns;
+        Instant exp = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS);
+        String tok = jwt(exp, "v46-tok-" + ns);
+        active.register(ns, tok, saUser, saUid, true, tok, exp);
+        active.catalogServiceUid = "svc-uid-v46-1";
+
+        try {
+            mvc.perform(put("/api/projects/" + ns).with(csrf())
+                            .contentType("application/json")
+                            .content("{\"name\":\"V46 Lab\",\"defaultBaseUrl\":\"\",\"productionLocked\":false}"))
+                    .andExpect(status().isOk());
+
+            String proxyUrl = active.origin + "/api/v1/namespaces/" + ns + "/services/prometheus:9090/proxy";
+            mvc.perform(put("/api/projects/" + ns + "/connection").with(csrf())
+                            .secure(true)
+                            .contentType("application/json")
+                            .content(JSON.writeValueAsString(Map.of(
+                                    "revision", 0,
+                                    "kubernetesUrl", active.origin,
+                                    "kubernetesCa", active.ca,
+                                    "kubernetesToken", tok,
+                                    "prometheusUrl", proxyUrl,
+                                    "prometheusCa", "",
+                                    "prometheusToken", "",
+                                    "prometheusAuthMode", "SHARED_KUBERNETES",
+                                    "readOnlyAcknowledged", true,
+                                    "verifyAndEnroll", true))))
+                    .andExpect(status().isOk());
+
+            // Discovery returns serviceUid for catalog-api
+            mvc.perform(get("/api/projects/" + ns + "/discover-services"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.services[?(@.serviceName=='catalog-api')].serviceUid").value(hasItem("svc-uid-v46-1")));
+
+            // Batch register persists monitoringServiceName + monitoringServiceUid
+            var batchResp = mvc.perform(post("/api/projects/" + ns + "/services/batch").with(csrf())
+                            .contentType("application/json")
+                            .content(JSON.writeValueAsString(Map.of("services", List.of(Map.of(
+                                    "name", "Catalog Service",
+                                    "baseUrl", "http://192.0.2.2:8081",
+                                    "deployment", "deploy-1",
+                                    "container", "app",
+                                    "monitoringServiceName", "catalog-api",
+                                    "monitoringServiceUid", "svc-uid-v46-1"))))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.created[0].monitoringServiceName").value("catalog-api"))
+                    .andExpect(jsonPath("$.created[0].monitoringServiceUid").value("svc-uid-v46-1"))
+                    .andReturn();
+            String targetId = JSON.readTree(batchResp.getResponse().getContentAsString()).at("/created/0/id").asText();
+
+            // Metrics catalog discovers Service-scoped http_server_requests_seconds_count cleanly
+            mvc.perform(get("/api/integrations/targets/" + targetId + "/metrics/catalog?refresh=true"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.serviceBinding.status").value("VERIFIED"))
+                    .andExpect(jsonPath("$.serviceBinding.serviceName").value("catalog-api"))
+                    .andExpect(jsonPath("$.metrics[?(@.id=='prom:http_server_requests_seconds_count')].scope").value(hasItem("SERVICE")))
+                    .andExpect(jsonPath("$.capabilities[?(@.id=='application_metrics')].status").value(hasItem("AVAILABLE")))
+                    .andExpect(jsonPath("$.capabilities[?(@.id=='filesystem')].reasonCode").value(hasItem("CADVISOR_METRICS_MISSING")));
+
+            // Unrelated Service in the same namespace is rejected by PUT /metrics/service-binding
+            mvc.perform(put("/api/integrations/targets/" + targetId + "/metrics/service-binding").with(csrf())
+                            .contentType("application/json")
+                            .content("{\"targetRevision\":1,\"serviceName\":\"unrelated-api\"}"))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.code").value("SERVICE_BINDING_INVALID"));
+
+            // Simulate Kubernetes Service recreation (UID changed) -> catalog fails closed with UID_CHANGED until re-verified
+            active.catalogServiceUid = "svc-uid-v46-2";
+            mvc.perform(get("/api/integrations/targets/" + targetId + "/metrics/catalog?refresh=true"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.serviceBinding.status").value("UID_CHANGED"))
+                    .andExpect(jsonPath("$.serviceBinding.reasonCode").value("SERVICE_BINDING_UID_CHANGED"));
+
+            // Re-verify binding via PUT /metrics/service-binding -> persists new UID & restores Service-scoped discovery
+            mvc.perform(put("/api/integrations/targets/" + targetId + "/metrics/service-binding").with(csrf())
+                            .contentType("application/json")
+                            .content("{\"targetRevision\":1,\"serviceName\":\"catalog-api\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.target.monitoringServiceName").value("catalog-api"))
+                    .andExpect(jsonPath("$.target.monitoringServiceUid").value("svc-uid-v46-2"))
+                    .andExpect(jsonPath("$.target.revision").value(2));
+
+            mvc.perform(get("/api/integrations/targets/" + targetId + "/metrics/catalog?refresh=true"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.serviceBinding.status").value("VERIFIED"))
+                    .andExpect(jsonPath("$.serviceBinding.serviceUid").value("svc-uid-v46-2"));
+        } finally {
+            db.update("DELETE FROM registered_target WHERE namespace = ?", ns);
+            db.update("DELETE FROM project_connection WHERE namespace = ?", ns);
+            db.update("DELETE FROM project WHERE namespace = ?", ns);
+        }
+    }
+
     private static String jwt(Instant exp, String jti) {
         var enc = Base64.getUrlEncoder().withoutPadding();
         String header = enc.encodeToString("{\"alg\":\"RS256\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8));
@@ -574,6 +673,7 @@ class InspectionTokenRenewalIntegrationTest {
         private final Map<String, TokenEntry> tokens = new ConcurrentHashMap<>();
         private final Set<String> rejectedPromTokens = ConcurrentHashMap.newKeySet();
         final AtomicInteger tokenRequests = new AtomicInteger();
+        volatile String catalogServiceUid = "svc-uid-catalog-default";
 
         Fixture() throws Exception {
             var k8sCert = new HeldCertificate.Builder()
@@ -629,15 +729,37 @@ class InspectionTokenRenewalIntegrationTest {
                         send(exchange, 200, "Prometheus Ready");
                         return;
                     }
+                    if (path.endsWith("/proxy/api/v1/metadata")) {
+                        send(exchange, 200, "{\"status\":\"success\",\"data\":{}}");
+                        return;
+                    }
+                    if (path.endsWith("/proxy/api/v1/series")) {
+                        String rawQ = exchange.getRequestURI().getRawQuery();
+                        String dec = rawQ == null ? "" : URLDecoder.decode(rawQ, StandardCharsets.UTF_8);
+                        String nsSeries = entry.namespace();
+                        if (dec.contains("service=\"catalog-api\"") && dec.contains("pod=\"\"")) {
+                            send(exchange, 200, "{\"status\":\"success\",\"data\":[{\"__name__\":\"http_server_requests_seconds_count\",\"namespace\":\"" + nsSeries + "\",\"service\":\"catalog-api\",\"uri\":\"/\"}]}");
+                        } else {
+                            send(exchange, 200, "{\"status\":\"success\",\"data\":[]}");
+                        }
+                        return;
+                    }
                     if (path.endsWith("/proxy/api/v1/query")) {
+                        String rawQ = exchange.getRequestURI().getRawQuery();
+                        String dec = rawQ == null ? "" : URLDecoder.decode(rawQ, StandardCharsets.UTF_8);
+                        if (dec.contains("http_server_requests_seconds_count") && dec.contains("service=\"catalog-api\"")) {
+                            send(exchange, 200, "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[" + Instant.now().getEpochSecond() + ",\"9.5\"]}]}}");
+                            return;
+                        }
                         send(exchange, 200, "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[]}}");
                         return;
                     }
                     String ns = entry.namespace();
                     if (path.equals("/api/v1/namespaces/" + ns + "/services")) {
                         send(exchange, 200, "{\"apiVersion\":\"v1\",\"kind\":\"ServiceList\",\"items\":["
-                                + "{\"metadata\":{\"name\":\"prometheus\",\"namespace\":\"" + ns + "\"},\"spec\":{\"type\":\"ClusterIP\",\"ports\":[{\"name\":\"http\",\"port\":9090,\"protocol\":\"TCP\"}]}},"
-                                + "{\"metadata\":{\"name\":\"catalog-api\",\"namespace\":\"" + ns + "\"},\"spec\":{\"type\":\"ClusterIP\",\"selector\":{\"app\":\"deploy-1\"},\"ports\":[{\"name\":\"http\",\"port\":8080,\"protocol\":\"TCP\"}]}}"
+                                + "{\"metadata\":{\"name\":\"prometheus\",\"namespace\":\"" + ns + "\",\"uid\":\"svc-uid-prom\"},\"spec\":{\"type\":\"ClusterIP\",\"ports\":[{\"name\":\"http\",\"port\":9090,\"protocol\":\"TCP\"}]}},"
+                                + "{\"metadata\":{\"name\":\"catalog-api\",\"namespace\":\"" + ns + "\",\"uid\":\"" + catalogServiceUid + "\"},\"spec\":{\"type\":\"ClusterIP\",\"selector\":{\"app\":\"deploy-1\"},\"ports\":[{\"name\":\"http\",\"port\":8080,\"protocol\":\"TCP\"}]}},"
+                                + "{\"metadata\":{\"name\":\"unrelated-api\",\"namespace\":\"" + ns + "\",\"uid\":\"svc-uid-other\"},\"spec\":{\"type\":\"ClusterIP\",\"selector\":{\"app\":\"other-deploy\"},\"ports\":[{\"name\":\"http\",\"port\":8080,\"protocol\":\"TCP\"}]}}"
                                 + "]}");
                         return;
                     }

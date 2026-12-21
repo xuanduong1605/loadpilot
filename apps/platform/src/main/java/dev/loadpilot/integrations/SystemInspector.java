@@ -1,5 +1,6 @@
 package dev.loadpilot.integrations;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.targets.Target;
@@ -19,6 +20,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
+import java.util.stream.Collectors;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -101,7 +103,25 @@ public class SystemInspector {
                                     WorkerCredentialVerifier.Check worker, Workload workload, List<Pod> pods) {}
     public record DiscoveredService(
             String serviceName, String namespace, int port, String portName, String scheme,
-            String url, String type, Map<String, String> selector) {}
+            String url, String type, Map<String, String> selector,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String serviceUid) {
+        public DiscoveredService(
+                String serviceName, String namespace, int port, String portName, String scheme,
+                String url, String type, Map<String, String> selector) {
+            this(serviceName, namespace, port, portName, scheme, url, type, selector, null);
+        }
+    }
+    public record VerifiedService(
+            String name, String uid, String namespace, Map<String, String> selector) {}
+    public record ServiceBindingResolution(
+            String status, String reasonCode, String message, boolean persisted,
+            @JsonInclude(JsonInclude.Include.NON_NULL) VerifiedService verified,
+            List<VerifiedService> candidates) {
+        public boolean isVerified() { return "VERIFIED".equals(status) && verified != null; }
+        public static ServiceBindingResolution unbound(String reasonCode, String message) {
+            return new ServiceBindingResolution("UNBOUND", reasonCode, message, false, null, List.of());
+        }
+    }
     public record DiscoveredDeployment(String name, List<String> containers, Map<String, String> labels) {}
     public record DiscoveredMonitoring(
             String serviceName, String namespace, int port, String scheme,
@@ -235,6 +255,7 @@ public class SystemInspector {
             for (V1Service svc : serviceList.getItems()) {
                 if (svc.getMetadata() == null || svc.getMetadata().getName() == null || svc.getSpec() == null) continue;
                 String svcName = svc.getMetadata().getName();
+                String svcUid = svc.getMetadata().getUid();
                 String type = svc.getSpec().getType() != null ? svc.getSpec().getType() : "ClusterIP";
                 if ("ExternalName".equalsIgnoreCase(type)) continue;
                 Map<String, String> selector = svc.getSpec().getSelector() == null ? Map.of() : Map.copyOf(svc.getSpec().getSelector());
@@ -250,7 +271,7 @@ public class SystemInspector {
                     String scheme = isHttps ? "https" : "http";
                     boolean omitPort = (isHttps && port == 443) || (!isHttps && port == 80);
                     String url = scheme + "://" + svcName + "." + namespace + ".svc.cluster.local" + (omitPort ? "" : ":" + port);
-                    discovered.add(new DiscoveredService(svcName, namespace, port, portName, scheme, url, type, selector));
+                    discovered.add(new DiscoveredService(svcName, namespace, port, portName, scheme, url, type, selector, svcUid));
                 }
             }
             List<DiscoveredDeployment> deployments = new ArrayList<>();
@@ -614,6 +635,239 @@ public class SystemInspector {
             return new Kubernetes(failed, check("UNAVAILABLE", "Resource metrics need a successful Kubernetes inspection.", "Kubernetes PodMetrics", null), null, List.of());
         }
     }
+    /**
+     * Resolves and verifies the authorized Kubernetes Service backing a target Deployment's owned Pods.
+     * Never falls back to namespace-only matching or empty-selector/ExternalName Services.
+     */
+    public ServiceBindingResolution resolveMonitoringService(Target target, ConnectionStore.Material config) {
+        if (target == null) {
+            return ServiceBindingResolution.unbound("NO_MATCHING_SERVICE", "Target is required to resolve Kubernetes Service binding.");
+        }
+        if (config == null || config.kubernetesUnavailable()
+                || config.kubernetesUrl() == null || config.kubernetesUrl().isBlank()
+                || config.kubernetesToken() == null || config.kubernetesToken().isBlank()) {
+            return new ServiceBindingResolution("NOT_CONFIGURED", "KUBERNETES_NOT_CONFIGURED",
+                    "Configure read-only Kubernetes inspection credentials to verify Service bindings.",
+                    false, null, List.of());
+        }
+        ServiceCandidateLookup lookup = lookupVerifiedServiceCandidates(target, config);
+        if (lookup.authRejected()) {
+            ConnectionStore.Material refreshed = reloadMaterial(target.id(), true);
+            if (refreshed != null && !refreshed.kubernetesUnavailable()
+                    && (refreshed.version() != config.version()
+                            || !Objects.equals(refreshed.kubernetesToken(), config.kubernetesToken()))) {
+                lookup = lookupVerifiedServiceCandidates(target, refreshed);
+            }
+        }
+        return evaluateBinding(target, lookup, true);
+    }
+
+    /**
+     * Verifies an explicit operator Service selection (or re-verification after UID rotation) live against Kubernetes.
+     */
+    public VerifiedService verifyMonitoringServiceSelection(UUID targetId, String rawServiceName) {
+        String serviceName = rawServiceName == null ? "" : rawServiceName.trim();
+        if (serviceName.isEmpty() || !DNS_LABEL.matcher(serviceName).matches()) {
+            throw new ConnectionProblem(400, "SERVICE_BINDING_INVALID",
+                    "Monitoring Service name must be a valid Kubernetes DNS label.");
+        }
+        acquireCapacity("preview");
+        try {
+            Target target = targets.get(targetId);
+            if (target.archivedAt() != null) throw ConnectionProblem.conflict();
+            ConnectionStore.Material config = connections.material(targetId);
+            if (config == null || config.kubernetesUnavailable()
+                    || config.kubernetesUrl() == null || config.kubernetesUrl().isBlank()) {
+                throw new ConnectionProblem(422, "KUBERNETES_NOT_CONFIGURED",
+                        "Connect a Kubernetes cluster before binding a monitoring Service.");
+            }
+            ServiceCandidateLookup lookup = lookupVerifiedServiceCandidates(target, config);
+            if (lookup.authRejected()) {
+                ConnectionStore.Material refreshed = reloadMaterial(targetId, true);
+                if (refreshed != null && !refreshed.kubernetesUnavailable()
+                        && (refreshed.version() != config.version()
+                                || !Objects.equals(refreshed.kubernetesToken(), config.kubernetesToken()))) {
+                    lookup = lookupVerifiedServiceCandidates(target, refreshed);
+                }
+            }
+            if (lookup.errorStatus() != null) {
+                throw new ConnectionProblem(
+                        "FORBIDDEN".equals(lookup.errorStatus()) || "UNAUTHORIZED".equals(lookup.errorStatus()) ? 403 : 422,
+                        lookup.errorReasonCode(), lookup.errorMessage());
+            }
+            return lookup.candidates().stream()
+                    .filter(c -> serviceName.equals(c.name()))
+                    .findFirst()
+                    .orElseThrow(() -> new ConnectionProblem(422, "SERVICE_BINDING_INVALID",
+                            "Kubernetes Service '" + serviceName + "' does not have a nonempty selector matching Deployment '"
+                                    + target.deployment() + "' owned Pods in namespace '" + target.namespace() + "'."));
+        } finally {
+            capacity.release();
+        }
+    }
+
+    private record ServiceCandidateLookup(
+            List<VerifiedService> candidates,
+            boolean noOwnedPods,
+            String errorStatus,
+            String errorReasonCode,
+            String errorMessage,
+            boolean authRejected) {}
+
+    private ServiceCandidateLookup lookupVerifiedServiceCandidates(Target target, ConnectionStore.Material config) {
+        String ns = target.namespace();
+        String depName = target.deployment();
+        try (var transport = new ReadOnlyHttp(policy, config.kubernetesUrl(), config.kubernetesCa(), config.kubernetesToken(), true)) {
+            var apps = new AppsV1Api(transport.api());
+            var core = new CoreV1Api(transport.api());
+            V1Deployment deployment = apps.readNamespacedDeployment(depName, ns).execute();
+            if (deployment.getMetadata() == null || deployment.getMetadata().getUid() == null || deployment.getSpec() == null
+                    || !ns.equals(deployment.getMetadata().getNamespace()) || !depName.equals(deployment.getMetadata().getName())) {
+                return new ServiceCandidateLookup(List.of(), false, "UNAVAILABLE", "SERVICE_BINDING_UNAVAILABLE",
+                        "Deployment metadata could not be verified for Service binding.", false);
+            }
+            V1ReplicaSetList sets = apps.listNamespacedReplicaSet(ns).limit(200).execute();
+            V1PodList pods = core.listNamespacedPod(ns).limit(200).execute();
+            V1ServiceList services = core.listNamespacedService(ns).limit(200).execute();
+            if (isTruncated(sets.getMetadata()) || isTruncated(pods.getMetadata()) || isTruncated(services.getMetadata())) {
+                return new ServiceCandidateLookup(List.of(), false, "UNAVAILABLE", "SERVICE_BINDING_INCOMPLETE",
+                        "Namespace exceeds the 200-object inspection limit; Kubernetes Service ownership could not be verified.", false);
+            }
+
+            String depUid = deployment.getMetadata().getUid();
+            Set<String> ownerReplicaSets = new HashSet<>();
+            for (V1ReplicaSet set : sets.getItems()) {
+                if (owned(set.getMetadata(), depUid, "Deployment")
+                        && ns.equals(set.getMetadata().getNamespace())
+                        && set.getMetadata().getUid() != null) {
+                    ownerReplicaSets.add(set.getMetadata().getUid());
+                }
+            }
+
+            Map<String, String> templateLabels = deployment.getSpec().getTemplate() != null
+                    && deployment.getSpec().getTemplate().getMetadata() != null
+                    && deployment.getSpec().getTemplate().getMetadata().getLabels() != null
+                    ? deployment.getSpec().getTemplate().getMetadata().getLabels()
+                    : Map.of();
+
+            List<Map<String, String>> ownedPodLabels = new ArrayList<>();
+            for (V1Pod pod : pods.getItems()) {
+                if (pod.getMetadata() == null || !ns.equals(pod.getMetadata().getNamespace())
+                        || ownerReplicaSets.stream().noneMatch(owner -> owned(pod.getMetadata(), owner, "ReplicaSet"))) {
+                    continue;
+                }
+                if (pod.getSpec() == null || pod.getSpec().getContainers() == null
+                        || pod.getSpec().getContainers().stream().noneMatch(c -> target.container().equals(c.getName()))) {
+                    continue;
+                }
+                ownedPodLabels.add(pod.getMetadata().getLabels() == null ? Map.of() : pod.getMetadata().getLabels());
+            }
+            if (ownedPodLabels.isEmpty()) {
+                return new ServiceCandidateLookup(List.of(), true, null, null, null, false);
+            }
+
+            List<VerifiedService> verified = new ArrayList<>();
+            for (V1Service svc : services.getItems()) {
+                if (svc.getMetadata() == null || svc.getSpec() == null) continue;
+                String svcName = svc.getMetadata().getName();
+                String svcNs = svc.getMetadata().getNamespace();
+                String svcUid = svc.getMetadata().getUid();
+                if (svcName == null || !DNS_LABEL.matcher(svcName).matches()) continue;
+                if (svcNs != null && !ns.equals(svcNs)) continue;
+                if (svcUid == null || svcUid.isBlank()) continue;
+                String type = svc.getSpec().getType() == null ? "ClusterIP" : svc.getSpec().getType();
+                if ("ExternalName".equalsIgnoreCase(type)) continue;
+                Map<String, String> selector = svc.getSpec().getSelector();
+                if (selector == null || selector.isEmpty()) continue;
+                if (!selectorMatches(selector, templateLabels)) continue;
+                boolean allPodsMatch = ownedPodLabels.stream().allMatch(labels -> selectorMatches(selector, labels));
+                if (!allPodsMatch) continue;
+                verified.add(new VerifiedService(svcName, svcUid.trim(), ns, Map.copyOf(selector)));
+            }
+            verified.sort(Comparator.comparing(VerifiedService::name));
+            return new ServiceCandidateLookup(List.copyOf(verified), false, null, null, null, false);
+        } catch (Exception error) {
+            Check check = failureWithTokenHint(error, "Kubernetes core/v1 Services", config.kubernetesToken());
+            boolean auth = isAuthRejected(check);
+            String reasonCode = auth ? "KUBERNETES_AUTH_REJECTED"
+                    : "FORBIDDEN".equals(check.state()) ? "SERVICE_BINDING_FORBIDDEN" : "SERVICE_BINDING_UNAVAILABLE";
+            return new ServiceCandidateLookup(List.of(), false, check.state(), reasonCode, check.message(), auth);
+        }
+    }
+
+    private static ServiceBindingResolution evaluateBinding(
+            Target target, ServiceCandidateLookup lookup, boolean honorPersisted) {
+        if (lookup.errorStatus() != null) {
+            String mapped = ("FORBIDDEN".equals(lookup.errorStatus()) || "UNAUTHORIZED".equals(lookup.errorStatus())
+                    || "TOKEN_EXPIRED".equals(lookup.errorStatus())) ? "FORBIDDEN" : "UNAVAILABLE";
+            return new ServiceBindingResolution(mapped, lookup.errorReasonCode(), lookup.errorMessage(),
+                    false, null, List.of());
+        }
+        if (lookup.noOwnedPods()) {
+            return new ServiceBindingResolution("UNBOUND", "NO_OWNED_PODS",
+                    "No running Pods owned by Deployment '" + target.deployment() + "' were found to verify Kubernetes Service ownership.",
+                    false, null, List.of());
+        }
+        List<VerifiedService> candidates = lookup.candidates();
+        String persistedName = honorPersisted && target.monitoringServiceName() != null && !target.monitoringServiceName().isBlank()
+                ? target.monitoringServiceName().trim()
+                : null;
+        String persistedUid = honorPersisted && target.monitoringServiceUid() != null && !target.monitoringServiceUid().isBlank()
+                ? target.monitoringServiceUid().trim()
+                : null;
+
+        if (persistedName != null) {
+            VerifiedService match = candidates.stream()
+                    .filter(c -> persistedName.equals(c.name()))
+                    .findFirst()
+                    .orElse(null);
+            if (match == null) {
+                return new ServiceBindingResolution("UNBOUND", "SERVICE_BINDING_MISMATCH",
+                        "Persisted monitoring Service '" + persistedName + "' no longer has a nonempty selector matching Deployment '"
+                                + target.deployment() + "' owned Pods in namespace '" + target.namespace() + "'. Re-verify or choose a matching Service.",
+                        true, null, candidates);
+            }
+            if (persistedUid != null && !persistedUid.equals(match.uid())) {
+                return new ServiceBindingResolution("UID_CHANGED", "SERVICE_BINDING_UID_CHANGED",
+                        "Kubernetes Service '" + persistedName + "' UID changed since binding. Re-verify the monitoring Service before querying Service-scoped metrics.",
+                        true, null, candidates);
+            }
+            return new ServiceBindingResolution("VERIFIED", "OK",
+                    "Verified persisted Kubernetes Service " + target.namespace() + "/" + match.name() + ".",
+                    true, match, candidates);
+        }
+
+        if (candidates.size() == 1) {
+            VerifiedService only = candidates.getFirst();
+            return new ServiceBindingResolution("VERIFIED", "OK",
+                    "Automatically verified unambiguous Kubernetes Service " + target.namespace() + "/" + only.name() + ".",
+                    false, only, candidates);
+        }
+        if (candidates.size() > 1) {
+            String names = candidates.stream().map(VerifiedService::name).collect(Collectors.joining(", "));
+            return new ServiceBindingResolution("AMBIGUOUS", "SERVICE_BINDING_AMBIGUOUS",
+                    "Multiple Kubernetes Services (" + names + ") match Deployment '" + target.deployment()
+                            + "' in namespace '" + target.namespace() + "'. Select one Service explicitly to enable Service-scoped metrics.",
+                    false, null, candidates);
+        }
+        return new ServiceBindingResolution("UNBOUND", "NO_MATCHING_SERVICE",
+                "No Kubernetes Service with a nonempty selector matched Deployment '" + target.deployment()
+                        + "' owned Pods in namespace '" + target.namespace() + "'.",
+                false, null, List.of());
+    }
+
+    private static boolean isTruncated(V1ListMeta meta) {
+        return meta != null && meta.getContinue() != null && !meta.getContinue().isEmpty();
+    }
+
+    private static boolean selectorMatches(Map<String, String> selector, Map<String, String> labels) {
+        if (selector == null || selector.isEmpty() || labels == null || labels.isEmpty()) return false;
+        for (var entry : selector.entrySet()) {
+            if (!Objects.equals(entry.getValue(), labels.get(entry.getKey()))) return false;
+        }
+        return true;
+    }
+
     private boolean owned(V1ObjectMeta metadata, String uid, String kind) {
         return metadata != null && metadata.getOwnerReferences() != null && metadata.getOwnerReferences().stream()
                 .anyMatch(owner -> uid.equals(owner.getUid()) && kind.equals(owner.getKind()) && Boolean.TRUE.equals(owner.getController()));

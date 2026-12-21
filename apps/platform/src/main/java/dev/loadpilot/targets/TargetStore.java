@@ -21,7 +21,8 @@ public class TargetStore {
             row.getString("base_url"), row.getString("environment"), row.getString("namespace"), row.getString("deployment"),
             row.getString("container"), row.getString("credential_ref"), row.getString("monitoring_ref"), row.getLong("revision"),
             row.getObject("created_at", OffsetDateTime.class).toInstant(), row.getObject("updated_at", OffsetDateTime.class).toInstant(),
-            row.getObject("archived_at", OffsetDateTime.class) == null ? null : row.getObject("archived_at", OffsetDateTime.class).toInstant());
+            row.getObject("archived_at", OffsetDateTime.class) == null ? null : row.getObject("archived_at", OffsetDateTime.class).toInstant(),
+            row.getString("monitoring_service_name"), row.getString("monitoring_service_uid"));
 
     public TargetStore(JdbcTemplate database, TargetAudit audit) { this.database = database; this.audit = audit; }
     public record Page(List<Target> items, long total, int offset, int limit) {}
@@ -54,7 +55,7 @@ public class TargetStore {
         for (String label : input.deployment().split("\\.")) if (label.length() > 63) throw TargetProblem.invalid("deployment");
     }
 
-    private String reference(String value) { return value == null || value.isEmpty() ? null : value; }
+    private String reference(String value) { return value == null || value.isBlank() ? null : value.trim(); }
 
     private boolean hasActiveOrUnresolvedRun(UUID id) {
         return Boolean.TRUE.equals(database.queryForObject("""
@@ -78,9 +79,11 @@ public class TargetStore {
     public Target create(TargetInput input, String actor) {
         validate(input);
         UUID id = UUID.randomUUID();
-        database.update("INSERT INTO registered_target(id,name,base_url,environment,namespace,deployment,container,credential_ref,monitoring_ref) VALUES (?,?,?,?,?,?,?,?,?)",
+        String svcName = reference(input.monitoringServiceName());
+        String svcUid = svcName == null ? null : reference(input.monitoringServiceUid());
+        database.update("INSERT INTO registered_target(id,name,base_url,environment,namespace,deployment,container,credential_ref,monitoring_ref,monitoring_service_name,monitoring_service_uid) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 id, input.name().trim(), input.baseUrl(), input.environment(), input.namespace(), input.deployment(), input.container(),
-                reference(input.credentialRef()), reference(input.monitoringRef()));
+                reference(input.credentialRef()), reference(input.monitoringRef()), svcName, svcUid);
         ensureProject(input.namespace());
         audit.record(actor, "TARGET_CREATED", id);
         return get(id);
@@ -98,9 +101,16 @@ public class TargetStore {
         if (id.toString().equals(previous.credentialRef()) && (!Objects.equals(reference(input.credentialRef()), previous.credentialRef())
                 || !Objects.equals(reference(input.monitoringRef()), previous.monitoringRef())))
             throw TargetProblem.invalid("connection references (use connection settings)");
-        int updated = database.update("UPDATE registered_target SET name=?,base_url=?,environment=?,namespace=?,deployment=?,container=?,credential_ref=?,monitoring_ref=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND archived_at IS NULL",
+        boolean scopeChanged = !previous.namespace().equals(input.namespace()) || !previous.deployment().equals(input.deployment());
+        String nextSvcName = reference(input.monitoringServiceName());
+        String nextSvcUid = nextSvcName == null ? null : reference(input.monitoringServiceUid());
+        if (nextSvcName == null && !scopeChanged) {
+            nextSvcName = previous.monitoringServiceName();
+            nextSvcUid = previous.monitoringServiceUid();
+        }
+        int updated = database.update("UPDATE registered_target SET name=?,base_url=?,environment=?,namespace=?,deployment=?,container=?,credential_ref=?,monitoring_ref=?,monitoring_service_name=?,monitoring_service_uid=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND archived_at IS NULL",
                 input.name().trim(), input.baseUrl(), input.environment(), input.namespace(), input.deployment(), input.container(),
-                reference(input.credentialRef()), reference(input.monitoringRef()), id, input.revision());
+                reference(input.credentialRef()), reference(input.monitoringRef()), nextSvcName, nextSvcUid, id, input.revision());
         if (updated == 0) { get(id); throw TargetProblem.conflict(); }
         if (!previous.namespace().equals(input.namespace())) ensureProject(input.namespace());
         audit.record(actor, "TARGET_UPDATED", id);
@@ -132,5 +142,27 @@ public class TargetStore {
     public void clearConnection(UUID id, long revision) {
         if (database.update("UPDATE registered_target SET credential_ref=NULL,monitoring_ref=NULL,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND archived_at IS NULL",
                 id, revision) == 0) throw TargetProblem.conflict();
+    }
+
+    @Transactional
+    public Target bindMonitoringService(UUID id, long revision, String serviceName, String serviceUid, String actor) {
+        if (revision < 1) throw TargetProblem.invalid("revision");
+        String normalizedName = reference(serviceName);
+        String normalizedUid = normalizedName == null ? null : reference(serviceUid);
+        if (normalizedName != null && !normalizedName.matches("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")) {
+            throw TargetProblem.invalid("monitoringServiceName");
+        }
+        if (normalizedUid != null && normalizedUid.length() > 128) {
+            throw TargetProblem.invalid("monitoringServiceUid");
+        }
+        database.queryForList("SELECT id FROM registered_target WHERE id=? FOR UPDATE", UUID.class, id);
+        Target existing = get(id);
+        if (existing.archivedAt() != null) throw TargetProblem.conflict();
+        int updated = database.update(
+                "UPDATE registered_target SET monitoring_service_name=?, monitoring_service_uid=?, revision=revision+1, updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND archived_at IS NULL",
+                normalizedName, normalizedUid, id, revision);
+        if (updated == 0) throw TargetProblem.conflict();
+        audit.record(actor == null || actor.isBlank() ? "system" : actor, "TARGET_MONITORING_SERVICE_BOUND", id);
+        return get(id);
     }
 }

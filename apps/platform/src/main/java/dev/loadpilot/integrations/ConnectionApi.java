@@ -1,5 +1,6 @@
 package dev.loadpilot.integrations;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import dev.loadpilot.targets.Target;
 import dev.loadpilot.targets.TargetStore;
 import jakarta.servlet.http.HttpServletRequest;
@@ -162,6 +163,33 @@ public class ConnectionApi {
             @RequestParam(required = false) String pod) {
         if (metricCatalog == null) throw ConnectionProblem.unavailable();
         return metricCatalog.querySeries(id, metricId, range, pod);
+    }
+
+    public record MonitoringServiceBindingInput(
+            @Min(1) long targetRevision,
+            @Size(max = 63) @Pattern(regexp = "|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?") String serviceName) {}
+
+    public record MonitoringServiceBindingResult(
+            Target target,
+            @JsonInclude(JsonInclude.Include.NON_NULL) SystemInspector.VerifiedService verifiedService) {}
+
+    @PutMapping("/targets/{id}/metrics/service-binding")
+    MonitoringServiceBindingResult bindMonitoringService(
+            @PathVariable UUID id,
+            @Valid @RequestBody MonitoringServiceBindingInput input,
+            Principal actor) {
+        if (targets == null) throw ConnectionProblem.unavailable();
+        String who = actor == null ? "system" : actor.getName();
+        String requested = input.serviceName() == null ? "" : input.serviceName().trim();
+        if (requested.isEmpty()) {
+            Target updated = targets.bindMonitoringService(id, input.targetRevision(), null, null, who);
+            if (metricCatalog != null) metricCatalog.evictTarget(id);
+            return new MonitoringServiceBindingResult(updated, null);
+        }
+        SystemInspector.VerifiedService verified = inspector.verifyMonitoringServiceSelection(id, requested);
+        Target updated = targets.bindMonitoringService(id, input.targetRevision(), verified.name(), verified.uid(), who);
+        if (metricCatalog != null) metricCatalog.evictTarget(id);
+        return new MonitoringServiceBindingResult(updated, verified);
     }
 
     public record ExecutionCredential(@Min(0) long version, @Min(1) long targetRevision,

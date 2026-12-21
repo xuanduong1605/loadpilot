@@ -11,4 +11,13 @@ public record TargetInput(
         @NotBlank @Size(max = 63) @Pattern(regexp = "[a-z0-9]([-a-z0-9]*[a-z0-9])?") String container,
         @Pattern(regexp = "[A-Za-z0-9._-]{0,100}") String credentialRef,
         @Pattern(regexp = "[A-Za-z0-9._-]{0,100}") String monitoringRef,
-        @Min(1) Long revision) {}
+        @Min(1) Long revision,
+        @Size(max = 63) @Pattern(regexp = "|[a-z0-9]([-a-z0-9]*[a-z0-9])?") String monitoringServiceName,
+        @Size(max = 128) @Pattern(regexp = "[^\\p{Cntrl}]*") String monitoringServiceUid) {
+    public TargetInput(String name, String baseUrl, String environment, String namespace,
+                       String deployment, String container, String credentialRef, String monitoringRef,
+                       Long revision) {
+        this(name, baseUrl, environment, namespace, deployment, container, credentialRef, monitoringRef,
+                revision, null, null);
+    }
+}
