@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -71,6 +72,26 @@ public class RunPartialResults {
             row.getObject("collected_at",OffsetDateTime.class).toInstant(),row.getInt("request_count"),row.getInt("error_count"),
             row.getDouble("requests_per_second"),row.getDouble("p95_latency_ms"),row.getDouble("error_ratio"),row.getString("source"),
             row.getString("algorithm"),"PARTIAL_HTTP_WINDOW_NOT_SLO"),run.attemptId(),run.id(),run.workerUid()).stream().findFirst().orElse(null);
+    }
+
+    /** One retained display window; never SLO evidence. */
+    public record Sample(Instant windowFrom,Instant windowUntil,int requestCount,double requestsPerSecond,double p95LatencyMs,double errorRatio) {}
+    /** firstRunningAt is when the platform first observed the worker running, so the real start can be slightly earlier. */
+    public record History(UUID runId,Instant firstRunningAt,List<Sample> samples) {}
+
+    @Transactional(readOnly=true)
+    public History history(RunIntents.Run run) {
+        var first=db.queryForObject("SELECT min(recorded_at) FROM experiment_worker_observation WHERE run_id=? AND attempt_id=? AND state='RUNNING'",
+            OffsetDateTime.class,run.id(),run.attemptId());
+        // An attempt lasts at most 3960 s and is sampled every 5 s; the limit only bounds the response.
+        var samples=db.query("""
+            SELECT w.window_from,w.window_until,w.request_count,w.requests_per_second,w.p95_latency_ms,w.error_ratio
+            FROM experiment_worker_http_window w JOIN experiment_execution_plan p ON p.id=w.plan_id
+            WHERE w.attempt_id=? AND p.run_id=? AND w.job_uid=? ORDER BY w.window_until DESC LIMIT 1000
+            """,(row,index)->new Sample(row.getObject("window_from",OffsetDateTime.class).toInstant(),
+            row.getObject("window_until",OffsetDateTime.class).toInstant(),row.getInt("request_count"),row.getDouble("requests_per_second"),
+            row.getDouble("p95_latency_ms"),row.getDouble("error_ratio")),run.attemptId(),run.id(),run.workerUid());
+        return new History(run.id(),first==null?null:first.toInstant(),samples.reversed());
     }
 
     static boolean sampling(RunIntents.Run run) {

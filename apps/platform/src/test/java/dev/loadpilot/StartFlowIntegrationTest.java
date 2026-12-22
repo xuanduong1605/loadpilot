@@ -115,6 +115,8 @@ class StartFlowIntegrationTest {
   UUID id=start(request);
   try {
    assertThat(queue.read(id).state()).isEqualTo("QUEUED");assertThat(server.requests).isEmpty();
+   mvc.perform(get("/api/experiments/runs/"+id+"/live-history")).andExpect(status().isOk())
+      .andExpect(jsonPath("$.firstRunningAt").doesNotExist()).andExpect(jsonPath("$.samples").isEmpty());
    mvc.perform(post("/api/experiments/runs").with(csrf()).contentType("application/json").content(json.writeValueAsString(request))).andExpect(status().isAccepted()).andExpect(jsonPath("$.id").value(id.toString()));
    assertThat(db.queryForObject("SELECT count(*) FROM experiment_start_workflow WHERE run_id=?",Integer.class,id)).isEqualTo(1);
    assertThat(processor.process(id)).isTrue();assertThat(queue.read(id).state()).isEqualTo("OBSERVING");assertThat(server.requests.stream().filter(s->s.startsWith("POST ")).count()).isEqualTo(3);assertThat(server.requests.stream().filter(s->s.startsWith("PATCH ")).count()).isEqualTo(1);
@@ -128,6 +130,11 @@ class StartFlowIntegrationTest {
    var retained=partialResults.latest(runs.get(id));
    assertThat(retained.requestCount()).isEqualTo(2);
    int requests=server.requests.size();sampler.poll();assertThat(server.requests).hasSize(requests);
+   mvc.perform(get("/api/experiments/runs/"+id+"/live-history")).andExpect(status().isOk())
+      .andExpect(jsonPath("$.runId").value(id.toString())).andExpect(jsonPath("$.firstRunningAt").isNotEmpty())
+      .andExpect(jsonPath("$.samples.length()").value(1)).andExpect(jsonPath("$.samples[0].requestCount").value(2))
+      .andExpect(jsonPath("$.samples[0].p95LatencyMs").value(290.0)).andExpect(jsonPath("$.samples[0].errorRatio").value(.5));
+   assertThat(server.requests).hasSize(requests);
    mvc.perform(get("/api/experiments/runs/"+id+"/metrics")).andExpect(status().isOk()).andExpect(jsonPath("$.http.state").value("READY")).andExpect(jsonPath("$.http.requestCount").value(2)).andExpect(jsonPath("$.http.p95LatencyMs").value(290.0)).andExpect(jsonPath("$.resources.cpuMillicores").value(50)).andExpect(jsonPath("$.verdict").value("UNEVALUATED"));
    mvc.perform(post("/api/experiments/runs/"+id+"/stop").with(csrf())).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("STOPPING"));
    monitorQueue.wake(id);monitor.process(id);assertThat(runs.get(id).status()).isEqualTo(RunLifecycle.Status.STOPPING);

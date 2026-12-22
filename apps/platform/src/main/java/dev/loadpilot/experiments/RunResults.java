@@ -22,6 +22,7 @@ public class RunResults {
         var run=runs.get(runId);var saved=saved(runId);
         return new View(runId,run.status().name(),run.verdict(),saved==null?run.status().terminal()?"NOT_COLLECTED":"WAITING":saved.evidence().availability(),saved,partial.latest(run));
     }
+    @Transactional(readOnly=true) public RunPartialResults.History liveHistory(UUID runId) {return partial.history(runs.get(runId));}
     @Transactional public Saved record(UUID runId,long revision,String jobUid,K6TerminalSummary.Collected collected) {
         if(db.queryForList("SELECT id FROM experiment_run WHERE id=? FOR UPDATE",UUID.class,runId).isEmpty()) throw new ExperimentDrafts.Problem(404,"Experiment run not found.");
         var run=runs.get(runId);var plan=plans.get(runId);var job=plans.workerJob(run);

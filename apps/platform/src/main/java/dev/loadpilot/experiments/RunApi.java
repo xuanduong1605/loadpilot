@@ -38,5 +38,6 @@ public class RunApi {
     @GetMapping("/{id}") public RunIntents.Run get(@PathVariable UUID id) { return runs.get(id); }
     @GetMapping("/{id}/metrics") public RunMetrics.View metrics(@PathVariable UUID id) { return metrics.read(id); }
     @GetMapping("/{id}/result") public RunResults.View result(@PathVariable UUID id) { return results.read(id); }
+    @GetMapping("/{id}/live-history") public RunPartialResults.History liveHistory(@PathVariable UUID id) { return results.liveHistory(id); }
     @PostMapping("/{id}/stop") public RunIntents.Run stop(@PathVariable UUID id, Principal actor) { return runs.stop(id,actor.getName()); }
 }
