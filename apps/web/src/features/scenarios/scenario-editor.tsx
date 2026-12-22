@@ -5,7 +5,6 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Button, Notice } from '../../components/form-controls';
 import { api, mutate } from '../../lib/api';
-import { formatRelativeTime } from '../../lib/format';
 import styles from './scenarios.module.css';
 import CodeEditor from './code-editor';
 import { useAssistantDock, useAssistantPageBridge } from '../../components/assistant-dock';
@@ -226,12 +225,11 @@ export function ScenarioEditor() {
   const badgeLabel = dirty ? 'Unsaved changes' : isApproved ? 'Approved' : current ? 'Unapproved' : 'New';
 
   const showOutputTray = !trayDismissed && (Boolean(error) || tooLarge || Boolean(review));
-  const requestSummary = matchedSystem ? `sends requests to ${matchedSystem.name}`
-    : origins.length && !systemsLoading ? `sends requests to ${origins[0]}, which is not a registered service` : '';
+  // The service is routine detail (Info panel); only an unregistered address needs attention up here.
+  const unregistered = origins.length > 0 && !matchedSystem && !systemsLoading;
   const summary = [
     current && `Version ${current.version}`,
-    current?.createdAt && `edited ${formatRelativeTime(current.createdAt, '').replace(/^[TY]/, first => first.toLowerCase())}`,
-    requestSummary,
+    unregistered && `${origins[0]} is not a registered service`,
   ].filter(Boolean).join(' · ');
 
   return <>
@@ -475,6 +473,12 @@ export function ScenarioEditor() {
                   <dt>Approval</dt>
                   <dd>{current.approved ? 'Approved (runtime checks apply at start)' : 'Unapproved'}</dd>
                 </div>
+                {origins.length > 0 && (
+                  <div>
+                    <dt>Sends requests to</dt>
+                    <dd>{matchedSystem?.name ?? origins[0]}</dd>
+                  </div>
+                )}
                 <div>
                   <dt>Saved by</dt>
                   <dd>{current.createdBy}</dd>

@@ -226,7 +226,11 @@ try {
   await send('Page.navigate', { url: `${base}/scenarios/` });
   await waitFor(() => evalExpr("document.querySelector('h1')?.textContent === 'Scripts'"), 'script library');
   await send('Page.navigate', { url: editorUrl });
-  await waitFor(async () => (await text()).includes('sends requests to Catalog'), 'service named in the header');
+  await waitFor(async () => (await text()).includes('Version 1'), 'version in the header');
+  assert.doesNotMatch(await text(), /edited |sends requests to/i, 'header stays short');
+  await click('Info');
+  await waitFor(async () => /Sends requests to\s+Catalog/.test(await text()), 'service named in the Info panel');
+  await click('Info');
   assert.equal((await text()).split(APPROVED.name).length - 1, 1, 'the script name appears once');
   assert.ok(await evalExpr("(() => { const s = document.querySelector('.cm-scroller'); return s.scrollWidth <= s.clientWidth; })()"), 'code wraps');
 
@@ -312,13 +316,13 @@ try {
   await evalExpr("sessionStorage.setItem('loadpilot:assistant-dock:open', '1')");
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await send('Page.navigate', { url: editorUrl });
-  await waitFor(async () => (await text()).includes('sends requests to Catalog'), 'phone layout');
+  await waitFor(async () => (await text()).includes('Version 1') && await evalExpr("document.querySelector('.cm-content') !== null"), 'phone layout');
   assert.equal(await evalExpr("Boolean(document.querySelector('#assistant-dock-panel'))"), false, 'assistant stays closed on phone load');
   assert.ok(await evalExpr('document.documentElement.scrollWidth <= 390'), 'no sideways scroll on a phone');
   await shot('editor-phone.png');
 
   assert.deepEqual(exceptions, [], `Unexpected page exceptions: ${exceptions.join('\n')}`);
-  console.log('PASS: script-editor-flow verified (service in header, visible Check result, one-box draft with diff, leave guard, Ctrl+S, literal templates, phone).');
+  console.log('PASS: script-editor-flow verified (short header, service in Info, visible Check result, one-box draft with diff, leave guard, Ctrl+S, literal templates, phone).');
   ws.close();
 } finally {
   chrome.kill();
