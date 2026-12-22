@@ -22,6 +22,7 @@ type Finding = { code: string; message: string; line: number; column: number };
 type ScriptReview = { id: string; version: number; sha256: string; syntaxValid: boolean; policyAccepted: boolean; policyVersion: string; parserVersion: string; runtimeCheckRequired: boolean; findings: Finding[]; execution?: { targetName: string; accepted: boolean; findings: Finding[] } };
 
 const TEMPLATE_TIMEOUT_MS = 2000;
+const SIZE_WARNING_BYTES = 65536 * 0.8;
 const starterTemplates = [
   { id: 'health-check', label: 'GET health check', path: '/health' },
   { id: 'browse-api', label: 'GET product list', path: '/products' },
@@ -365,7 +366,7 @@ export function ScenarioEditor() {
           <CodeEditor
             value={source}
             disabled={busy}
-            sourceSize={`${sourceBytes.toLocaleString()} / 65,536 B`}
+            sourceSize={sourceBytes > SIZE_WARNING_BYTES ? `${sourceBytes.toLocaleString()} / 65,536 bytes` : undefined}
             onChange={editSource}
             tray={showOutputTray ? (
               <section className={styles.outputTray} aria-label="Script checks and output">
@@ -428,7 +429,10 @@ export function ScenarioEditor() {
                           disabled={busy || dirty}
                           onChange={event => setAcknowledged(event.target.checked)}
                         />
-                        <span>I reviewed this exact script source. (k6 runtime checks still apply at run start.)</span>
+                        <span>
+                          I reviewed this exact script source.{' '}
+                          {review.execution ? '(k6 runtime checks still apply at run start.)' : 'It was not tested against a registered service.'}
+                        </span>
                       </label>
                       <Button
                         className={styles.compactButton}

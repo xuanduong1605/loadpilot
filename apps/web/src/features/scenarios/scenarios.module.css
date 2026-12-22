@@ -583,16 +583,6 @@
   color: var(--muted);
 }
 
-.langPill {
-  padding: 1px 7px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--primary);
-  font-size: var(--text-micro);
-  font-weight: 500;
-}
-
 /* On-Demand Right Drawer (AI Draft or Version Info) */
 .sideDrawer {
   width: 340px;
@@ -668,6 +658,7 @@
 .scriptDraftSource {
   min-width: 0;
   max-height: 260px;
+  font-variant-ligatures: none;
   margin: 0;
   padding: 10px;
   overflow: auto;

@@ -112,7 +112,8 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     try {
       const savedOpen = sessionStorage.getItem(OPEN_STORAGE_KEY);
-      if (savedOpen === '1') setOpenState(true);
+      // On narrow screens the panel covers the page, so it only opens when asked.
+      if (savedOpen === '1' && !window.matchMedia('(max-width: 999px)').matches) setOpenState(true);
       const savedWidth = Number(localStorage.getItem(WIDTH_STORAGE_KEY));
       if (Number.isFinite(savedWidth) && savedWidth >= MIN_DOCK_WIDTH && savedWidth <= MAX_DOCK_WIDTH) {
         setWidthState(savedWidth);

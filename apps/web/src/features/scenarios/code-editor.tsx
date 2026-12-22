@@ -6,7 +6,6 @@ import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { javascript, javascriptLanguage } from '@codemirror/lang-javascript';
 import { completeFromList } from '@codemirror/autocomplete';
-import { indentMore, indentLess } from '@codemirror/commands';
 import { openSearchPanel } from '@codemirror/search';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
@@ -32,7 +31,7 @@ export default function CodeEditor({
   value: string;
   onChange: (value: string) => void;
   disabled: boolean;
-  sourceSize: string;
+  sourceSize?: string;
   statusHint?: string;
   tray?: ReactNode;
 }) {
@@ -71,7 +70,7 @@ export default function CodeEditor({
           EditorView.contentAttributes.of({ 'aria-label': 'Script source', spellcheck: 'false' }),
           EditorView.theme({
             '&': { fontSize: 'var(--text-code)', backgroundColor: 'var(--chrome)', color: 'var(--ink)' },
-            '.cm-scroller': { fontFamily: 'var(--mono)', overflow: 'auto' },
+            '.cm-scroller': { fontFamily: 'var(--mono)', fontVariantLigatures: 'none', overflow: 'auto' },
             '.cm-content': { padding: '12px 0' },
             '.cm-gutters': { backgroundColor: 'var(--surface-subtle)', color: 'var(--muted)', borderColor: 'var(--line-subtle)' },
             '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'var(--surface-hover)' },
@@ -142,20 +141,13 @@ export default function CodeEditor({
 
       <div className={styles.editorStatus}>
         <span className={styles.statusLeft}>
-          <span className={styles.langPill}>JavaScript (k6)</span>
-          <span>{sourceSize}</span>
+          {sourceSize && <span>{sourceSize}</span>}
           {statusHint && <span className={styles.statusHint}>{statusHint}</span>}
         </span>
         <span className={styles.statusRight}>
           <span className={styles.editorTools} role="group" aria-label="Script editor tools">
             <button type="button" className={styles.toolBtn} disabled={disabled || !ready} onClick={() => command(openSearchPanel)}>
               <Icon name="search" width={13} height={13} />Find
-            </button>
-            <button type="button" className={styles.toolBtn} disabled={disabled || !ready} onClick={() => command(indentMore)}>
-              Indent
-            </button>
-            <button type="button" className={styles.toolBtn} disabled={disabled || !ready} onClick={() => command(indentLess)}>
-              Outdent
             </button>
             <button type="button" className={styles.toolBtn} disabled={!ready} aria-pressed={wrap} onClick={() => setWrap(v => !v)}>
               Wrap
@@ -169,6 +161,7 @@ export default function CodeEditor({
                 <dl>
                   <dt>Save</dt><dd><kbd>Ctrl/Cmd+S</kbd></dd>
                   <dt>Find / replace</dt><dd><kbd>Ctrl/Cmd+F</kbd></dd>
+                  <dt>Indent / outdent</dt><dd><kbd>Ctrl/Cmd+]</kbd> <kbd>[</kbd></dd>
                   <dt>Completions</dt><dd><kbd>Ctrl+Space</kbd></dd>
                   <dt>Undo</dt><dd><kbd>Ctrl/Cmd+Z</kbd></dd>
                   <dt>Move focus</dt><dd><kbd>Tab</kbd></dd>

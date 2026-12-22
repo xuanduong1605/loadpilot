@@ -250,6 +250,10 @@ try {
   assert.equal(renamed, 'Catalog readiness');
   assert.ok((await text()).includes('Approved'), 'rename keeps the approval');
 
+  // Approved source is drawn as typed, without ligatures or editor filler.
+  assert.equal(await evalExpr("getComputedStyle(document.querySelector('.cm-content')).fontVariantLigatures"), 'none');
+  assert.doesNotMatch(await text(), /JavaScript \(k6\)|Outdent|65,536/);
+
   // 3. One highlighted control: the open Draft panel does not light up the Assistant button.
   await click('Draft with AI');
   await waitFor(() => evalExpr("Boolean(document.querySelector('#script-draft-goal'))"), 'draft panel');
@@ -303,10 +307,13 @@ try {
   await ctrlS();
   await waitFor(() => posts.at(-1).path === '/api/scenarios', 'Ctrl+S saves a new script');
 
+  // The panel was left open on desktop; a phone must still land on the editor.
   acceptDialog = true;
+  await evalExpr("sessionStorage.setItem('loadpilot:assistant-dock:open', '1')");
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await send('Page.navigate', { url: editorUrl });
   await waitFor(async () => (await text()).includes('sends requests to Catalog'), 'phone layout');
+  assert.equal(await evalExpr("Boolean(document.querySelector('#assistant-dock-panel'))"), false, 'assistant stays closed on phone load');
   assert.ok(await evalExpr('document.documentElement.scrollWidth <= 390'), 'no sideways scroll on a phone');
   await shot('editor-phone.png');
 
