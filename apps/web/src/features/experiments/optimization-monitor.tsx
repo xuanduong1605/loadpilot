@@ -9,6 +9,7 @@ import controls from '../../components/form-controls.module.css';
 import { api, mutate } from '../../lib/api';
 import { formatUtcDateTime, humanize } from '../../lib/format';
 import { cleanUserMessage } from '../../lib/user-errors';
+import { StopConfirm } from './stop-confirm';
 import runStyles from './run-monitor.module.css';
 
 type OptimizationView = {
@@ -73,7 +74,7 @@ type OptimizationView = {
 
 function tone(state: string): 'neutral' | 'info' | 'success' | 'warning' | 'danger' {
   if (['COMPLETED', 'RESTORED', 'PASS', 'BEST_TESTED_FOUND'].includes(state)) return 'success';
-  if (['ACTIVE', 'CONTINUE'].includes(state)) return 'info';
+  if (['ACTIVE', 'CONTINUE', 'RUNNING'].includes(state)) return 'info';
   if (['PENDING', 'CANCELLED', 'INSUFFICIENT_DATA', 'STAGNATION_REACHED', 'BUDGET_EXHAUSTED'].includes(state)) return 'warning';
   if (['FAIL', 'FAILED', 'ROLLOUT_FAILED', 'DRIFT_DETECTED', 'NO_FEASIBLE_CANDIDATE'].includes(state)) return 'danger';
   return 'neutral';
@@ -83,6 +84,7 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
   const [session, setSession] = useState<OptimizationView>();
   const [error, setError] = useState('');
   const [stopping, setStopping] = useState(false);
+  const [confirmStop, setConfirmStop] = useState(false);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -101,13 +103,17 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
   }, [load]);
 
   const active = session?.summary.status === 'ACTIVE';
+  // Stopping only flags the session. The search restores the workload after its current trial,
+  // and records the outcome on the session last, so keep polling until that is written.
+  const awaitingRestore = session?.summary.status === 'CANCELLED' && session.summary.restorationState === 'NOT_REQUIRED' && session.workloadSession !== null;
+  const polling = active || awaitingRestore;
   useEffect(() => {
-    if (!active) return;
+    if (!polling) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void load();
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [active, load]);
+  }, [polling, load]);
 
   async function stopOptimization() {
     if (stopping || !active) return;
@@ -115,6 +121,7 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
     try {
       const updated = await mutate<OptimizationView>(`/api/experiments/optimizations/${encodeURIComponent(sessionId)}/stop`, 'POST', {});
       setSession(updated);
+      setConfirmStop(false);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not stop optimization session.');
     } finally {
@@ -124,6 +131,8 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
 
   const s = session?.summary;
   const wk = session?.workloadSession;
+  const restoration = awaitingRestore && wk?.restorationState === 'NOT_REQUIRED' ? 'PENDING' : wk?.restorationState ?? s?.restorationState ?? '';
+  const original = wk ? `${wk.originalFields.replicas}× ${wk.originalFields.cpuRequestMillicores} mCPU` : '';
 
   return (
     <div className={runStyles.resultsStack}>
@@ -137,9 +146,9 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
         actions={s && (
           <>
             <StatusBadge tone={tone(s.status)}>{humanize(s.status)}</StatusBadge>
-            <StatusBadge tone={tone(s.restorationState)}>Restore: {humanize(s.restorationState)}</StatusBadge>
+            <StatusBadge tone={tone(restoration)}>Restore: {humanize(restoration)}</StatusBadge>
             {active && (
-              <Button variant="danger" busy={stopping} onClick={() => void stopOptimization()}>
+              <Button variant="danger" disabled={stopping} aria-expanded={confirmStop} aria-controls={confirmStop ? 'stop-optimization' : undefined} onClick={() => setConfirmStop(value => !value)}>
                 Stop &amp; restore
               </Button>
             )}
@@ -147,6 +156,16 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
         )}
       />
 
+      {confirmStop && active && (
+        <StopConfirm id="stop-optimization" title="Stop this optimization?" busy={stopping} onCancel={() => setConfirmStop(false)} onConfirm={() => void stopOptimization()}>
+          The trial in progress finishes first, then the original settings{original && ` (${original})`} are restored. Finished trials are kept, but this search cannot be resumed.
+        </StopConfirm>
+      )}
+      {awaitingRestore && (
+        <Notice title="Original settings not confirmed yet" tone="warning">
+          The search is stopping. {original ? `${original} is` : 'The original settings are'} restored once the trial in progress ends. This page updates when the restore is checked.
+        </Notice>
+      )}
       {error && <Notice title="Optimization error" tone="error">{error}</Notice>}
       {!session && !error && <p role="status">Loading optimization session…</p>}
 
@@ -172,11 +191,11 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
                 </div>
                 <div className={runStyles.kvItem}>
                   <dt>Original workload</dt>
-                  <dd className={runStyles.kvMono}>{wk ? `${wk.originalFields.replicas}× ${wk.originalFields.cpuRequestMillicores} mCPU` : '—'}</dd>
+                  <dd className={runStyles.kvMono}>{original || '—'}</dd>
                 </div>
                 <div className={runStyles.kvItem}>
                   <dt>Restoration state</dt>
-                  <dd>{humanize(s.restorationState)}</dd>
+                  <dd>{humanize(restoration)}</dd>
                 </div>
                 <div className={runStyles.kvItem}>
                   <dt>Updated</dt>

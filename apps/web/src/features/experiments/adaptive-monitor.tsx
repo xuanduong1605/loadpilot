@@ -9,6 +9,7 @@ import controls from '../../components/form-controls.module.css';
 import { api, mutate } from '../../lib/api';
 import { formatUtcDateTime, humanize } from '../../lib/format';
 import { cleanUserMessage } from '../../lib/user-errors';
+import { StopConfirm } from './stop-confirm';
 import runStyles from './run-monitor.module.css';
 
 type AdaptiveTrial = {
@@ -73,6 +74,7 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
   const [session, setSession] = useState<AdaptiveSessionView>();
   const [error, setError] = useState('');
   const [stopping, setStopping] = useState(false);
+  const [confirmStop, setConfirmStop] = useState(false);
   const [advancing, setAdvancing] = useState(false);
 
   const load = useCallback(async (signal?: AbortSignal) => {
@@ -106,6 +108,7 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
     try {
       const updated = await mutate<AdaptiveSessionView>(`/api/experiments/adaptive/${encodeURIComponent(sessionId)}/stop`, 'POST', {});
       setSession(updated);
+      setConfirmStop(false);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not stop adaptive session.');
     } finally {
@@ -156,8 +159,14 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
                 <Button variant="secondary" busy={advancing} onClick={() => void advanceNow()}>
                   <Icon name="refresh" width={14} height={14} />Check &amp; advance
                 </Button>
-                <Button variant="danger" busy={stopping} onClick={() => void stopSession()}>
-                  Stop adaptive session
+                <Button
+                  variant="danger"
+                  disabled={stopping}
+                  aria-expanded={confirmStop}
+                  aria-controls={confirmStop ? 'stop-adaptive' : undefined}
+                  onClick={() => setConfirmStop(value => !value)}
+                >
+                  <Icon name="stop" width={14} height={14} />Stop adaptive session
                 </Button>
               </>
             )}
@@ -165,6 +174,11 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
         )}
       />
 
+      {confirmStop && active && (
+        <StopConfirm id="stop-adaptive" title="Stop this adaptive session?" busy={stopping} onCancel={() => setConfirmStop(false)} onConfirm={() => void stopSession()}>
+          Ends the search and stops any trial in progress. Finished trials are kept.
+        </StopConfirm>
+      )}
       {error && <Notice title="Adaptive session error" tone="error">{error}</Notice>}
       {!session && !error && <p role="status">Loading adaptive capacity session…</p>}
 
