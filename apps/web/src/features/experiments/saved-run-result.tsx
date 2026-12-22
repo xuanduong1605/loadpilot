@@ -59,6 +59,8 @@ export type SavedResultSnapshot = {
   wholeErrorRatio: number | null;
   wholeIterations: number | null;
   wholeDroppedIterations: number | null;
+  partialFrom: string | null;
+  partialUntil: string | null;
   partialRequests: number | null;
   partialRps: number | null;
   partialP95Ms: number | null;
@@ -172,6 +174,8 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
       wholeErrorRatio: w?.k6HttpFailureRate ?? null,
       wholeIterations: w?.iterations ?? null,
       wholeDroppedIterations: w?.droppedIterations ?? null,
+      partialFrom: p?.windowFrom ?? null,
+      partialUntil: p?.windowUntil ?? null,
       partialRequests: p?.requestCount ?? null,
       partialRps: p?.requestsPerSecond ?? null,
       partialP95Ms: p?.p95LatencyMs ?? null,

@@ -148,10 +148,20 @@
 
 .legendGroup { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 14px; }
 .legend { display: inline-flex; align-items: center; gap: 6px; }
-.legend::before { content: ''; width: 14px; height: 2px; background: var(--primary); }
-.legend[data-series='actual']::before { background: var(--success); }
+.legend::before { content: ''; width: 14px; border-top: 2px solid var(--primary); }
+.legend[data-series='requested']::before { border-top: 2px dashed var(--muted); }
+.legend[data-series='limit']::before { border-top: 2px dashed var(--danger); }
 
 .plot { width: 100%; display: block; margin-top: 12px; height: 190px; }
+
+.axisText { fill: var(--muted); font: 11px var(--mono); }
+.actualLine { fill: none; stroke: var(--primary); stroke-width: 2; stroke-linejoin: round; }
+.requestedLine { fill: none; stroke: var(--muted); stroke-width: 1.75; stroke-dasharray: 5 4; }
+.limitLine { stroke: var(--danger); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.actualPoint { fill: var(--primary); }
+.requestedPoint { fill: var(--muted); }
+.overPoint { fill: var(--danger); }
+.warmupBand { fill: var(--surface-subtle); }
 
 .chartEmpty {
   display: grid;

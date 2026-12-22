@@ -6,6 +6,7 @@ const paths = {
   send: 'M12 19V5m-6 6 6-6 6 6',
   download: 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
   stop: 'M5 5h14v14H5Z',
+  alert: 'M12 4 2.5 20h19L12 4Zm0 6v4m0 3h.01',
   clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 4v5l3 2',
   arrow: 'M5 12h14m-6-6 6 6-6 6',
   arrowLeft: 'M19 12H5m6-6-6 6 6 6',

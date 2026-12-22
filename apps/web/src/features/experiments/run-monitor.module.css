@@ -55,12 +55,6 @@
   font-weight: 500;
 }
 
-.contextMono {
-  font-family: var(--mono);
-  font-size: var(--text-metadata);
-  color: var(--muted);
-}
-
 .contextSep {
   color: var(--line-strong);
 }
@@ -126,7 +120,6 @@
 .kpiCard {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
   gap: 6px;
   padding: 14px 16px;
   border: 1px solid var(--line);
@@ -147,7 +140,37 @@
   font-weight: 500;
 }
 
+.kpiCard[data-limit='over'] {
+  border-color: var(--danger);
+}
+
+.kpiCard[data-limit='over'] .kpiValue {
+  color: var(--danger);
+}
+
+.kpiCard[data-stale='true'] .kpiValue {
+  color: var(--muted);
+}
+
+.limitFlag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.limitFlag[data-state='over'] {
+  color: var(--danger);
+}
+
+.limitFlag[data-state='within'] {
+  color: var(--success);
+}
+
 .kpiLabel {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -194,6 +217,83 @@
 .sectionHeader h2 {
   margin: 0;
   font-size: var(--text-section-title);
+}
+
+.liveMeta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: var(--text-metadata);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Planned run time: fill shows progress, the mark shows where warm-up ends */
+.timeline {
+  display: grid;
+  gap: 8px;
+}
+
+.timelineHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+  font-size: var(--text-section-title);
+}
+
+.timelineClock {
+  font-size: var(--text-control);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.timelineClock span {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.timelineTrack {
+  position: relative;
+  height: 8px;
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.timelineFill {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  border-radius: 3px;
+  background: var(--primary);
+}
+
+.timelineFill[data-phase='warmup'],
+.timelineFill[data-phase='stopping'] {
+  background: var(--line-strong);
+}
+
+.timelineMark {
+  position: absolute;
+  inset-block: -4px;
+  width: 2px;
+  background: var(--ink);
+}
+
+.chartsGrid[data-live] {
+  margin-top: 0;
 }
 
 .chartsGrid {

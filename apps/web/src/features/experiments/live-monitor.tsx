@@ -11,6 +11,9 @@ import { Icon } from '../../components/icon';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
 import controls from '../../components/form-controls.module.css';
 import { TelemetryChart, type TelemetryPoint } from './telemetry-chart';
+import { ageSeconds, latencyLimitState, limitState, mergeSamples, newestSample, runProgress, SAMPLE_FRESH_MS, type HttpSample, type LimitState } from './live-view';
+import { RunTimeline } from './run-timeline';
+import { StopConfirm } from './stop-confirm';
 import { ExperimentRecords } from './experiment-records';
 import { SavedRunResult, type SavedResultSnapshot } from './saved-run-result';
 import { resolveRunResultName, useExperimentNames } from './experiment-names';
@@ -52,6 +55,8 @@ type Monitoring = {
     latestObservationState?: string | null;
   };
 };
+type LiveHistory = { runId: string; firstRunningAt: string | null; samples: HttpSample[] };
+type ResourceReading = { at: string; cpuMillicores: number; requestMillicores: number | null; memoryBytes: number | null; pods: number; source: string };
 type StartWorkflow = { runId: string; reason: string; detail?: string | null };
 type Metric = {
   runId: string;
@@ -116,6 +121,16 @@ function verdictTone(verdict?: string): 'neutral' | 'info' | 'success' | 'warnin
   return 'neutral';
 }
 
+function LimitFlag({ state }: { state: LimitState }) {
+  if (!state) return null;
+  return (
+    <span className={runStyles.limitFlag} data-state={state}>
+      <Icon name={state === 'over' ? 'alert' : 'check'} width={12} height={12} />
+      {state === 'over' ? 'Over limit' : 'Within limit'}
+    </span>
+  );
+}
+
 export function LiveMonitor() {
   const query = useSearchParams();
   const names = useExperimentNames();
@@ -128,10 +143,11 @@ export function LiveMonitor() {
   const [savedSummary, setSavedSummary] = useState<SavedResultSnapshot>();
   const [startReason, setStartReason] = useState<string>();
   const [startDetail, setStartDetail] = useState<string | null>();
-  const [httpPoints, setHttpPoints] = useState<TelemetryPoint[]>([]);
+  const [samples, setSamples] = useState<HttpSample[]>([]);
+  const [firstRunningAt, setFirstRunningAt] = useState<string | null>(null);
+  const [reading, setReading] = useState<ResourceReading>();
   const [cpuPoints, setCpuPoints] = useState<TelemetryPoint[]>([]);
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
   const [retry, setRetry] = useState(0);
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -139,18 +155,21 @@ export function LiveMonitor() {
   const [now, setNow] = useState(0);
   const currentId = useRef(runId); currentId.current = runId;
   const loadedSnapshotId = useRef<string | null>(null);
+  const needsHistory = useRef(true);
 
   useEffect(() => {
     loadedSnapshotId.current = null;
+    needsHistory.current = true;
     setRun(undefined); setSnapshot(undefined); setMetrics(undefined); setMonitoring(undefined); setSavedSummary(undefined);
-    setStartReason(undefined); setStartDetail(undefined); setHttpPoints([]); setCpuPoints([]); setError('');
+    setStartReason(undefined); setStartDetail(undefined); setSamples([]); setFirstRunningAt(null); setReading(undefined); setCpuPoints([]); setError('');
     setConfirmStop(false); setStopError(''); setStopping(false);
   }, [runId]);
 
   const isTerminalStatus = run ? terminal(run.status) : false;
   useEffect(() => {
     if (isTerminalStatus) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 5000);
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [isTerminalStatus]);
 
@@ -158,8 +177,7 @@ export function LiveMonitor() {
     if (!runId || !UUID_PATTERN.test(runId)) return;
     let active = true; let timer: ReturnType<typeof setTimeout>; const controller = new AbortController();
     async function load() {
-      if (document.visibilityState === 'hidden') { timer = setTimeout(load, 5000); return; }
-      setLoading(true);
+      if (document.visibilityState === 'hidden') { needsHistory.current = true; timer = setTimeout(load, 5000); return; }
       let delay = 5000;
       try {
         const current = await api<Run>(`/api/experiments/runs/${runId}`, { signal: controller.signal });
@@ -168,17 +186,26 @@ export function LiveMonitor() {
         const path = `/api/experiments/runs/${runId}`;
         const options = { signal: controller.signal };
         const needsSnapshot = Boolean(current.snapshotId && loadedSnapshotId.current !== current.snapshotId);
-        const [metricResult, monitorResult, workflowResult, snapshotResult] = await Promise.allSettled([
+        const wantsHistory = !terminal(current.status) && needsHistory.current;
+        const [metricResult, monitorResult, workflowResult, snapshotResult, historyResult] = await Promise.allSettled([
           api<Metric>(`${path}/metrics`, options),
           api<Monitoring>(`${path}/monitor`, options),
           !current.workerUid ? api<StartWorkflow>(`${path}/start-workflow`, options) : undefined,
           needsSnapshot ? api<RunSnapshot>(`/api/experiments/snapshots/${encodeURIComponent(current.snapshotId)}`, options) : undefined,
+          wantsHistory ? api<LiveHistory>(`${path}/live-history`, options) : undefined,
         ]);
         if (!active) return;
         setRun(current);
         if (snapshotResult.status === 'fulfilled' && snapshotResult.value?.id === current.snapshotId) {
           loadedSnapshotId.current = current.snapshotId;
           setSnapshot(snapshotResult.value);
+        }
+        const history = historyResult.status === 'fulfilled' && historyResult.value?.runId === runId ? historyResult.value : undefined;
+        if (history) {
+          setSamples(previous => mergeSamples(history.samples, previous));
+          setFirstRunningAt(history.firstRunningAt);
+          // Until the worker is seen running there is nothing to keep, so ask again on the next check.
+          needsHistory.current = history.firstRunningAt === null;
         }
         const monitor = monitorResult.status === 'fulfilled' && monitorResult.value?.monitor?.runId === runId ? monitorResult.value : undefined;
         setMonitoring(monitor);
@@ -191,29 +218,41 @@ export function LiveMonitor() {
         if (metricResult.status === 'rejected') throw metricResult.reason;
         const observed = metricResult.value;
         if (observed.runId !== runId || observed.runRevision !== current.revision || observed.status !== current.status) {
-          delay = 5000;
-          throw new Error('The run changed while loading. Metrics will refresh on the next check.');
+          // The run moved on between these reads. Keep what is shown and read again shortly.
+          delay = 2000;
+          setError('');
+          return;
         }
         setMetrics(observed); setError(''); setNow(Date.now());
         const http = observed.http;
         const httpValid = http.state === 'READY' && http.identity?.runId === current.id && http.identity.attemptId === current.attemptId && http.identity.shardId === current.shardId && http.identity.jobUid === current.workerUid && fresh(http.collectedAt, 30000);
         const resource = observed.resources;
         const cpuValid = resource.state === 'READY' && fresh(resource.collectedAt, 30000) && fresh(resource.oldestSampleAt, 120000);
-        const requestedRps = ['requests/s', 'HTTP_REQUESTS_PER_SECOND'].includes(observed.requestedLoadUnit) ? observed.requestedMeasurementRate : null;
         const allocation = cpuValid && resource.pods.length > 0 && resource.pods.every(pod => pod.cpuRequestMillicores !== null && Number.isFinite(pod.cpuRequestMillicores) && pod.cpuRequestMillicores >= 0) ? resource.pods.reduce((sum, pod) => sum + pod.cpuRequestMillicores!, 0) : null;
         const nonnegative = (value: number | null) => value !== null && Number.isFinite(value) && value >= 0 ? value : null;
-        const append = (previous: TelemetryPoint[], point: TelemetryPoint) => previous.length && Date.parse(previous[previous.length - 1].at) >= Date.parse(point.at) ? previous : [...previous.slice(-59), point];
-        if (fresh(http.collectedAt, 30000)) setHttpPoints(previous => append(previous, { at: http.collectedAt, requested: httpValid ? nonnegative(requestedRps) : null, actual: httpValid ? nonnegative(http.requestsPerSecond) : null }));
-        if (fresh(resource.collectedAt, 30000)) setCpuPoints(previous => append(previous, { at: resource.collectedAt, requested: allocation, actual: cpuValid ? nonnegative(resource.cpuMillicores) : null }));
+        if (httpValid) {
+          setSamples(previous => mergeSamples(previous, [{
+            windowFrom: http.windowFrom, windowUntil: http.windowUntil ?? http.collectedAt, requestCount: http.requestCount ?? null,
+            requestsPerSecond: nonnegative(http.requestsPerSecond), p95LatencyMs: nonnegative(http.p95LatencyMs), errorRatio: nonnegative(http.errorRatio),
+          }]));
+        }
+        const cpu = cpuValid ? nonnegative(resource.cpuMillicores) : null;
+        if (cpu !== null) {
+          setReading({ at: resource.collectedAt, cpuMillicores: cpu, requestMillicores: allocation, memoryBytes: nonnegative(resource.memoryBytes), pods: resource.pods.length, source: resource.source });
+        }
+        const append = (previous: TelemetryPoint[], point: TelemetryPoint) => previous.length && Date.parse(previous[previous.length - 1].at) >= Date.parse(point.at) ? previous : [...previous.slice(-999), point];
+        if (fresh(resource.collectedAt, 30000)) setCpuPoints(previous => append(previous, { at: resource.collectedAt, requested: allocation, actual: cpu }));
         if (delay && current.verdict === 'EVALUATING') delay = 2000;
         else if (delay) delay = Math.max(5, Math.min(60, observed.pollAfterSeconds || 5)) * 1000;
       } catch (reason) {
         if (active && !controller.signal.aborted) {
           setError(reason instanceof Error ? reason.message : 'Cannot load run.');
-          setMetrics(undefined);
+          needsHistory.current = true;
+          // Also after a run has ended, or the promised retry would never happen.
+          delay = Math.max(delay, 5000);
         }
       } finally {
-        if (active) { setLoading(false); if (delay) timer = setTimeout(load, delay); }
+        if (active) { if (delay) timer = setTimeout(load, delay); }
       }
     }
     void load(); return () => { active = false; clearTimeout(timer); controller.abort(); };
@@ -226,7 +265,7 @@ export function LiveMonitor() {
       const value = await mutate<Run>(`/api/experiments/runs/${run.id}/stop`, 'POST', {});
       if (currentId.current !== run.id) return;
       if (value.id !== run.id) throw new Error('Could not verify the stop response for this run.');
-      setRun(value); setMetrics(undefined); setConfirmStop(false); setRetry(v => v + 1);
+      setRun(value); setConfirmStop(false); setRetry(v => v + 1);
     } catch (reason) {
       if (currentId.current === run.id) setStopError(reason instanceof Error ? reason.message : 'Could not send the stop request.');
     } finally {
@@ -241,11 +280,19 @@ export function LiveMonitor() {
     </>;
   }
 
-  const httpReady = !error && metrics?.http.state === 'READY' && fresh(metrics.http.collectedAt, 30000) && metrics.http.identity?.runId === run?.id && metrics.http.identity?.attemptId === run?.attemptId && metrics.http.identity?.shardId === run?.shardId && metrics.http.identity?.jobUid === run?.workerUid;
-  const cpuReady = !error && metrics?.resources.state === 'READY' && fresh(metrics.resources.collectedAt, 30000) && fresh(metrics.resources.oldestSampleAt, 120000);
-  const stale = metrics && (now || Date.now()) - Date.parse(metrics.http.collectedAt) > 30000;
-  const requestedRps = metrics && ['requests/s', 'HTTP_REQUESTS_PER_SECOND'].includes(metrics.requestedLoadUnit);
   const isFinished = run ? terminal(run.status) : false;
+  const clockNow = now || Date.now();
+  const countsRequests = ['requests/s', 'HTTP_REQUESTS_PER_SECOND'].includes(metrics?.requestedLoadUnit ?? snapshot?.inputs.loadUnit ?? '');
+  // The newest sample wins, so the partial sample saved with the result can never hide a later live one.
+  const live = isFinished ? undefined : newestSample(samples.at(-1), savedSummary?.partialUntil ? {
+    windowFrom: savedSummary.partialFrom, windowUntil: savedSummary.partialUntil, requestCount: savedSummary.partialRequests,
+    requestsPerSecond: savedSummary.partialRps, p95LatencyMs: savedSummary.partialP95Ms, errorRatio: savedSummary.partialErrorRatio,
+  } : undefined);
+  const liveAge = ageSeconds(live?.windowUntil, clockNow);
+  const liveStale = liveAge !== null && liveAge * 1000 > SAMPLE_FRESH_MS;
+  const readingAge = ageSeconds(reading?.at, clockNow);
+  const readingStale = !isFinished && readingAge !== null && readingAge * 1000 > SAMPLE_FRESH_MS;
+  const httpCurrent = Boolean(live) && !liveStale && !error;
 
   const sloThreshold = snapshot?.inputs.sloPolicy?.latencyThresholdMs ?? snapshot?.inputs.settings.p95LatencyMs;
   const sloPercentile = (snapshot?.inputs.sloPolicy?.latencyPercentile ?? 'P95').toUpperCase();
@@ -260,35 +307,30 @@ export function LiveMonitor() {
       : savedSummary?.wholeP95Ms ?? null;
   const verdictMatchesPercentile = savedSummary?.verdictLatencyMs != null
     && (savedSummary.verdictLatencyPercentile ?? '').toUpperCase() === sloPercentile;
-  const liveOrPartialP95 = sloPercentile === 'P95'
-    ? (savedSummary?.partialP95Ms ?? (httpReady ? metrics?.http.p95LatencyMs ?? null : null))
-    : null;
+  const partialP95 = sloPercentile === 'P95' ? savedSummary?.partialP95Ms ?? null : null;
 
-  const headlineLatency = verdictMatchesPercentile
-    ? savedSummary!.verdictLatencyMs!
-    : wholeMatchingLatency ?? liveOrPartialP95;
+  const headlineLatency = !isFinished
+    ? live?.p95LatencyMs ?? null
+    : verdictMatchesPercentile
+      ? savedSummary!.verdictLatencyMs!
+      : wholeMatchingLatency ?? partialP95;
   const latencyScope = verdictMatchesPercentile
     ? (savedSummary?.verdictWarmupExcluded ? 'Measurement window' : 'Evaluated whole run')
     : wholeMatchingLatency != null
       ? 'Whole run (incl. warm-up)'
-      : liveOrPartialP95 != null
-        ? 'Partial / live sample'
+      : partialP95 != null
+        ? 'Partial sample'
         : run?.status === 'CANCELLED' ? 'Unavailable — run cancelled'
-        : isFinished ? (run?.verdict === 'EVALUATING' ? 'Evaluating' : 'Unavailable')
-        : `Awaiting ${sloPercentile.toLowerCase()}`;
+        : run?.verdict === 'EVALUATING' ? 'Evaluating' : 'Unavailable';
 
-  const throughput = savedSummary?.verdictThroughputRps != null
+  const throughput = !isFinished
+    ? { rate: live?.requestsPerSecond ?? null, count: live?.requestCount ?? null, scope: null }
+    : savedSummary?.verdictThroughputRps != null
     ? {
         rate: savedSummary.verdictThroughputRps,
         count: savedSummary.verdictRequests ?? null,
         scope: savedSummary.verdictWarmupExcluded ? 'Measurement window' : 'Evaluated whole run',
       }
-    : httpReady && metrics?.http.requestsPerSecond != null
-      ? {
-          rate: metrics.http.requestsPerSecond,
-          count: metrics.http.requestCount ?? null,
-          scope: 'Live sample',
-        }
       : savedSummary?.wholeRps != null
         ? {
             rate: savedSummary.wholeRps,
@@ -305,26 +347,18 @@ export function LiveMonitor() {
   const headlineRps = throughput.rate;
   const rpsScope = throughput.scope;
 
-  const headlineError = savedSummary?.verdictErrorRatio
-    ?? savedSummary?.wholeErrorRatio
-    ?? savedSummary?.partialErrorRatio
-    ?? (httpReady ? metrics?.http.errorRatio ?? null : null);
+  const headlineError = !isFinished
+    ? live?.errorRatio ?? null
+    : savedSummary?.verdictErrorRatio ?? savedSummary?.wholeErrorRatio ?? savedSummary?.partialErrorRatio ?? null;
+  // Flags describe the current reading only. An old reading keeps its value and age but makes no claim about now.
+  const latencyFlag = httpCurrent ? latencyLimitState(headlineLatency, sloPercentile, sloThreshold) : null;
+  const errorFlag = httpCurrent ? limitState(headlineError, sloMaxError) : null;
   const effectiveVerdict = savedSummary?.verdictOutcome && !['UNEVALUATED', 'EVALUATING'].includes(savedSummary.verdictOutcome)
     ? savedSummary.verdictOutcome
     : run?.verdict;
-  const cpuMillicores = cpuReady
-    ? metrics?.resources.cpuMillicores ?? null
-    : isFinished
-      ? savedSummary?.verdictCpuMillicores ?? null
-      : null;
-  const cpuRequestSum = cpuReady && metrics?.resources.pods.length && metrics.resources.pods.every(p => p.cpuRequestMillicores != null)
-    ? metrics.resources.pods.reduce((s, p) => s + (p.cpuRequestMillicores ?? 0), 0)
-    : null;
-  const memoryMiB = cpuReady && metrics?.resources.memoryBytes != null
-    ? metrics.resources.memoryBytes / 1048576
-    : isFinished
-      ? savedSummary?.verdictMemoryMiB ?? null
-      : null;
+  const cpuMillicores = isFinished ? savedSummary?.verdictCpuMillicores ?? null : reading?.cpuMillicores ?? null;
+  const cpuRequestSum = isFinished ? null : reading?.requestMillicores ?? null;
+  const memoryMiB = isFinished ? savedSummary?.verdictMemoryMiB ?? null : reading?.memoryBytes != null ? reading.memoryBytes / 1048576 : null;
   const showResourceKpis = !isFinished || cpuMillicores != null || memoryMiB != null;
 
   const cleanupVerified = Boolean(monitoring?.monitor.finished && monitoring.monitor.cleanupVerified);
@@ -335,11 +369,11 @@ export function LiveMonitor() {
     : noWorkerCreated
       ? 'No worker created'
       : !isFinished
-        ? 'Cleanup pending'
+        ? run?.status === 'STOPPING' ? 'In progress' : 'After the run'
         : cleanupPending
           ? 'Verifying cleanup…'
           : 'Cleanup unverified';
-  const cleanupTone = cleanupVerified ? 'success' : !isFinished ? 'info' : cleanupPending ? 'warning' : 'neutral';
+  const cleanupTone = cleanupVerified ? 'success' : !isFinished ? run?.status === 'STOPPING' ? 'info' : 'neutral' : cleanupPending ? 'warning' : 'neutral';
 
   const resourceKpiHint = isFinished
     ? 'Live polling ended'
@@ -353,7 +387,7 @@ export function LiveMonitor() {
             ? 'Invalid sample'
             : metrics?.resources.state === 'NOT_CONFIGURED' || metrics?.resources.state === 'UNCONFIGURED'
               ? 'Not configured'
-              : 'Metrics unavailable';
+              : metrics?.resources.state === 'WAITING' ? 'Waiting for the worker' : 'Metrics unavailable';
 
   const resourceChartEmpty = isFinished
     ? 'Live polling ended when the run finished.'
@@ -383,12 +417,15 @@ export function LiveMonitor() {
       ? { title: run.displayName, sourceName: run.displayName, isCustom: true }
       : null;
 
-  const title = runDisplay ? runDisplay.title : 'Run result';
+  // "Result of …" only makes sense once there is a result.
+  const title = runDisplay
+    ? isFinished || runDisplay.isCustom ? runDisplay.title : runDisplay.sourceName
+    : isFinished ? 'Run result' : 'Run';
   const subtitle = snapshot
     ? `${snapshot.inputs.target.name} · ${humanize(snapshot.inputs.target.environment)} · ${snapshot.inputs.target.namespace} / ${snapshot.inputs.target.deployment}`
     : (!error ? 'Loading run details…' : undefined);
 
-  const showLiveCharts = !isFinished || httpPoints.length > 0 || cpuPoints.length > 0;
+  const showLiveCharts = !isFinished || samples.length > 0 || cpuPoints.length > 0;
   const showWorkerInStrip = !isFinished || run?.status === 'FAILED';
   const autoRetrying = Boolean(monitoring?.reconcilingAutomatically && !monitoring?.operatorActionRequired);
   const lastVerifiedWorkerState = monitoring?.monitor.lastVerifiedWorkerState
@@ -404,6 +441,42 @@ export function LiveMonitor() {
     ? `${humanize(lastVerifiedWorkerState)}${controlPlaneCheckRetrying && !isFinished ? ' · control-plane check retrying' : ''}`
     : (run?.workerState === 'UNREACHABLE' ? 'Control-plane check unavailable' : run?.workerState ? humanize(run.workerState) : 'Not observed');
 
+  const warmupSeconds = snapshot?.inputs.settings.warmupSeconds ?? 0;
+  const progress = runProgress({ status: run?.status ?? '', startedAt: firstRunningAt, warmupSeconds, measurementSeconds: snapshot?.inputs.measurementSeconds, now: clockNow });
+  const startedMs = firstRunningAt ? Date.parse(firstRunningAt) : null;
+  const warmupUntil = startedMs !== null && warmupSeconds > 0 ? startedMs + warmupSeconds * 1000 : null;
+  const httpPoints = (key: 'p95LatencyMs' | 'errorRatio' | 'requestsPerSecond'): TelemetryPoint[] => samples.map(sample => ({
+    at: sample.windowUntil,
+    actual: sample[key] === null ? null : key === 'errorRatio' ? sample[key]! * 100 : sample[key],
+    requested: key === 'requestsPerSecond' && countsRequests ? requestedRate : null,
+  }));
+  const windowSeconds = live?.windowFrom ? Math.round((Date.parse(live.windowUntil) - Date.parse(live.windowFrom)) / 1000) : null;
+  const percentileLabel = sloPercentile.toLowerCase();
+  const latencyLimitLabel = sloThreshold == null ? 'No limit available'
+    : isFinished || sloPercentile === 'P95' ? `Limit ${percentileLabel} ≤ ${fmtNum(sloThreshold)} ms`
+      : `SLO uses ${percentileLabel} ≤ ${fmtNum(sloThreshold)} ms, checked after the run`;
+  const liveBadge: { tone: 'neutral' | 'info' | 'warning'; label: string } = error
+    ? { tone: 'warning', label: 'Reconnecting' }
+    : !live ? { tone: 'neutral', label: 'Waiting for data' }
+      : liveStale ? { tone: 'warning', label: 'Samples delayed' }
+        : { tone: 'info', label: 'Live' };
+  const overLimit = [latencyFlag === 'over' && 'latency', errorFlag === 'over' && 'error rate'].filter(Boolean).join(' and ');
+  const shownFrom = live ? `Values below are from ${formatUtcDateTime(live.windowUntil)}.` : 'No live values have arrived yet.';
+
+  const savedResult = run && (
+    <SavedRunResult
+      key={runId}
+      runId={runId}
+      refreshKey={`${run.revision}-${run.verdict}-${monitoring?.monitor.finished ? 'done' : 'open'}-${retry}`}
+      completed={run.status === 'COMPLETED'}
+      snapshotId={run.snapshotId}
+      warmupSeconds={snapshot?.inputs.settings.warmupSeconds ?? null}
+      measurementSeconds={snapshot?.inputs.measurementSeconds ?? null}
+      cleanupVerified={cleanupVerified}
+      onSnapshot={setSavedSummary}
+    />
+  );
+
   return (
     <>
       <PageHeading
@@ -411,7 +484,7 @@ export function LiveMonitor() {
         description={subtitle}
         breadcrumbs={[
           { label: 'Experiments', href: '/experiments/' },
-          { label: runDisplay ? runDisplay.title : 'Run result' },
+          { label: title },
         ]}
         actions={
           <>
@@ -430,12 +503,18 @@ export function LiveMonitor() {
                 <Icon name="fileText" width={14} height={14} />Snapshot
               </Link>
             )}
-            <Button variant="secondary" disabled={loading} onClick={() => setRetry(value => value + 1)}>
+            <Button variant="secondary" onClick={() => setRetry(value => value + 1)}>
               <Icon name="refresh" width={14} height={14} />Reload
             </Button>
             {run && !isFinished && (
-              <Button variant="danger" disabled={stopping} onClick={() => setConfirmStop(value => !value)}>
-                <Icon name="stop" width={14} height={14} />Stop run
+              <Button
+                variant="danger"
+                disabled={stopping || run.status === 'STOPPING'}
+                aria-expanded={confirmStop}
+                aria-controls={confirmStop ? 'stop-run' : undefined}
+                onClick={() => setConfirmStop(value => !value)}
+              >
+                <Icon name="stop" width={14} height={14} />{run.status === 'STOPPING' ? 'Stopping…' : 'Stop run'}
               </Button>
             )}
           </>
@@ -444,19 +523,14 @@ export function LiveMonitor() {
 
       <div className={runStyles.runShell}>
         {confirmStop && run && !isFinished && (
-          <section className={runStyles.stopConfirm} aria-labelledby="stop-confirm-title">
-            <div>
-              <h2 id="stop-confirm-title">Stop this active run?</h2>
-              <p>Terminates the worker and keeps collected evidence until cleanup is verified.</p>
-            </div>
-            <div className={runStyles.stopActions}>
-              <Button variant="secondary" disabled={stopping} onClick={() => setConfirmStop(false)}>Cancel</Button>
-              <Button variant="danger" busy={stopping} onClick={() => void stop()}>Confirm stop</Button>
-            </div>
-          </section>
+          <StopConfirm id="stop-run" title="Stop this active run?" busy={stopping} onCancel={() => setConfirmStop(false)} onConfirm={() => void stop()}>
+            Terminates the worker and keeps collected evidence until cleanup is verified.
+          </StopConfirm>
         )}
         {stopError && <Notice title="Stop request not confirmed" tone="error">{stopError}</Notice>}
-        {error && <Notice title="Cannot update run" tone="error">{error}</Notice>}
+        {error && (run
+          ? <Notice title="Live updates interrupted" tone="warning">{error} Retrying automatically. {!isFinished && shownFrom}</Notice>
+          : <Notice title="Cannot load run" tone="error">{error}</Notice>)}
 
         {!run && !error && (
           <p className={runStyles.cardNote} role="status" aria-busy="true">
@@ -493,7 +567,7 @@ export function LiveMonitor() {
             {run.status === 'RECOVERY_REQUIRED' && (
               <Notice
                 title={autoRetrying
-                  ? startupGap ? 'Confirming worker startup' : (httpReady ? 'Reconnecting to worker status (traffic active)' : 'Reconnecting to worker status')
+                  ? startupGap ? 'Confirming worker startup' : (httpCurrent ? 'Reconnecting to worker status (traffic active)' : 'Reconnecting to worker status')
                   : 'Worker connection needs attention'}
                 tone={autoRetrying ? 'warning' : 'error'}
               >
@@ -503,8 +577,8 @@ export function LiveMonitor() {
                     : monitoring?.monitor.latestObservationState === 'PENDING' && lastVerifiedWorkerState === 'RUNNING'
                     ? 'The worker was running and is currently reporting Pending. Completion is not confirmed yet.'
                     : autoRetrying
-                    ? (httpReady
-                      ? `Live HTTP traffic is still running${metrics?.http.requestCount != null ? ` (${metrics.http.requestCount.toLocaleString('en')} requests in current sample)` : ''}. Status checks are retrying automatically — no action needed unless this persists.`
+                    ? (httpCurrent
+                      ? `Live HTTP traffic is still running${live?.requestCount != null ? ` (${live.requestCount.toLocaleString('en')} requests in current sample)` : ''}. Status checks are retrying automatically — no action needed unless this persists.`
                       : 'Temporarily unable to read worker status. Retrying automatically without starting a duplicate run.')
                     : 'Automatic status checks paused. Check the worker connection in service settings before retrying.'}
                 </p>
@@ -534,17 +608,19 @@ export function LiveMonitor() {
                 {monitoring.monitor.lastObservationReason && <> ({monitoring.monitor.lastObservationReason})</>}
               </Notice>
             )}
-            {!isFinished && stale && <Notice title="HTTP observations are stale">A current measurement is unavailable.</Notice>}
+            {!isFinished && !error && liveStale && (
+              <Notice title="No recent HTTP samples" tone="warning">{shownFrom} The run may still be sending traffic.</Notice>
+            )}
 
             <div className={runStyles.stateStrip} role="status" aria-label="Independent run states">
               <div className={runStyles.stateGroup}>
                 <span className={runStyles.statePair}>
                   <strong>Execution</strong>
-                  <StatusBadge tone={runTone(run.status, autoRetrying)}>{humanize(run.status)}</StatusBadge>
+                  <StatusBadge tone={runTone(run.status, autoRetrying)}>{run.status === 'RECOVERY_REQUIRED' && autoRetrying ? (startupGap ? 'Confirming start' : 'Reconnecting') : humanize(run.status)}</StatusBadge>
                 </span>
                 <span className={runStyles.statePair}>
                   <strong>SLO verdict</strong>
-                  <StatusBadge tone={verdictTone(effectiveVerdict)}>{humanize(effectiveVerdict ?? 'UNEVALUATED')}</StatusBadge>
+                  <StatusBadge tone={verdictTone(effectiveVerdict)}>{!isFinished && (effectiveVerdict ?? 'UNEVALUATED') === 'UNEVALUATED' ? 'After the run' : humanize(effectiveVerdict ?? 'UNEVALUATED')}</StatusBadge>
                 </span>
                 <span className={runStyles.statePair}>
                   <strong>Worker cleanup</strong>
@@ -556,68 +632,87 @@ export function LiveMonitor() {
                 {showWorkerInStrip && (
                   <>
                     <span className={runStyles.contextSep} aria-hidden="true">·</span>
-                    <span className={runStyles.contextMono}>{run.workerName} ({workerStripLabel})</span>
+                    <span>Worker <span className={runStyles.contextValue}>{workerStripLabel}</span></span>
                   </>
                 )}
               </div>
             </div>
 
+            {!isFinished && <RunTimeline progress={progress} warmupSeconds={warmupSeconds} unconfirmed={Boolean(error) || run.status === 'RECOVERY_REQUIRED'} />}
+
+            {!isFinished && (
+              <div className={runStyles.sectionHeader}>
+                <h2>Live readings</h2>
+                <span className={runStyles.liveMeta}>
+                  {liveAge !== null && <span>{windowSeconds ? `Each covers ${windowSeconds} s · ` : ''}updated {liveAge} s ago</span>}
+                  <StatusBadge tone={liveBadge.tone}>{liveBadge.label}</StatusBadge>
+                </span>
+              </div>
+            )}
+            {!isFinished && (
+              <p className={runStyles.srOnly} role="status">{overLimit && `Live ${overLimit} over the SLO limit.`}</p>
+            )}
+
             <dl className={runStyles.kpiGrid} data-columns={showResourceKpis ? '5' : '3'} aria-label="Test results and target telemetry summary">
-              <div className={runStyles.kpiCard} data-empty={headlineLatency == null ? 'true' : undefined}>
-                <dt className={runStyles.kpiLabel}><Icon name="clock" width={14} height={14} />{sloPercentile.toLowerCase()} Latency</dt>
+              <div className={runStyles.kpiCard} data-empty={headlineLatency == null ? 'true' : undefined} data-stale={liveStale || undefined} data-limit={latencyFlag ?? undefined}>
+                <dt className={runStyles.kpiLabel}><Icon name="clock" width={14} height={14} />{isFinished ? percentileLabel : 'p95'} Latency<LimitFlag state={latencyFlag} /></dt>
                 <dd className={runStyles.kpiValue}>
                   {headlineLatency != null ? <>{fmtNum(headlineLatency)}<span className={runStyles.kpiUnit}>ms</span></> : '—'}
                 </dd>
                 <dd className={runStyles.kpiSub}>
-                  {sloThreshold != null ? `Target ${sloPercentile.toLowerCase()} ≤ ${fmtNum(sloThreshold)} ms` : 'Target unavailable'}
-                  {' · '}
-                  {latencyScope}
+                  {latencyLimitLabel}
+                  {isFinished && ` · ${latencyScope}`}
                 </dd>
               </div>
-              <div className={runStyles.kpiCard} data-empty={headlineRps == null ? 'true' : undefined}>
+              <div className={runStyles.kpiCard} data-empty={headlineRps == null ? 'true' : undefined} data-stale={liveStale || undefined}>
                 <dt className={runStyles.kpiLabel}><Icon name="activity" width={14} height={14} />Achieved Throughput</dt>
                 <dd className={runStyles.kpiValue}>
                   {headlineRps != null ? <>{fmtNum(headlineRps)}<span className={runStyles.kpiUnit}>req/s</span></> : '—'}
                 </dd>
                 <dd className={runStyles.kpiSub}>
-                  {throughput.count != null
+                  {!isFinished
+                    ? requestedRate == null ? 'Requested load unavailable' : countsRequests ? `Requested ${fmtNum(requestedRate)} ${requestedUnitLabel}` : `Load is set as ${fmtNum(requestedRate)} ${requestedUnitLabel}, not req/s`
+                    : throughput.count != null
                     ? `${throughput.count.toLocaleString('en')} requests${rpsScope ? ` · ${rpsScope}` : ''}`
                     : rpsScope
                       ? rpsScope
                       : run.status === 'CANCELLED'
                         ? 'Unavailable — run cancelled'
-                        : requestedRate != null ? `Scheduled ${fmtNum(requestedRate)} ${requestedUnitLabel}` : isFinished ? 'Unavailable' : 'Awaiting samples'}
+                        : requestedRate != null ? `Scheduled ${fmtNum(requestedRate)} ${requestedUnitLabel}` : 'Unavailable'}
                 </dd>
               </div>
-              <div className={runStyles.kpiCard} data-empty={headlineError == null ? 'true' : undefined}>
-                <dt className={runStyles.kpiLabel}><Icon name="shield" width={14} height={14} />Error Rate</dt>
+              <div className={runStyles.kpiCard} data-empty={headlineError == null ? 'true' : undefined} data-stale={liveStale || undefined} data-limit={errorFlag ?? undefined}>
+                <dt className={runStyles.kpiLabel}><Icon name="shield" width={14} height={14} />Error Rate<LimitFlag state={errorFlag} /></dt>
                 <dd className={runStyles.kpiValue}>{fmtPct(headlineError)}</dd>
                 <dd className={runStyles.kpiSub}>
-                  {sloMaxError != null ? `Max allowed ≤ ${fmtPct(sloMaxError)}` : 'Max unavailable'}
+                  {sloMaxError != null ? `Limit ≤ ${fmtPct(sloMaxError)}` : 'No limit available'}
                 </dd>
               </div>
               {showResourceKpis && (
                 <>
-                  <div className={runStyles.kpiCard} data-empty={cpuMillicores == null ? 'true' : undefined}>
-                    <dt className={runStyles.kpiLabel}><Icon name="chart" width={14} height={14} />{isFinished && !cpuReady ? 'Peak Target CPU' : 'Target CPU'}</dt>
+                  <div className={runStyles.kpiCard} data-empty={cpuMillicores == null ? 'true' : undefined} data-stale={readingStale || undefined}>
+                    <dt className={runStyles.kpiLabel}><Icon name="chart" width={14} height={14} />{isFinished ? 'Peak Target CPU' : 'Target CPU'}</dt>
                     <dd className={runStyles.kpiValue}>
                       {cpuMillicores != null ? <>{fmtNum(cpuMillicores)}<span className={runStyles.kpiUnit}>mCPU</span></> : '—'}
                     </dd>
                     <dd className={runStyles.kpiSub}>
-                      {isFinished && !cpuReady && cpuMillicores != null
+                      {isFinished && cpuMillicores != null
                         ? 'Measurement window peak'
-                        : cpuRequestSum != null ? `${fmtNum(cpuRequestSum)} mCPU requested` : cpuReady && metrics?.resources.container ? `Container: ${metrics.resources.container}` : resourceKpiHint}
+                        : readingStale ? `Last reading ${readingAge} s ago`
+                        : cpuMillicores != null && cpuRequestSum ? `${fmtPct(cpuMillicores / cpuRequestSum)} of ${fmtNum(cpuRequestSum)} mCPU requested`
+                        : cpuMillicores != null ? 'CPU request not set' : resourceKpiHint}
                     </dd>
                   </div>
-                  <div className={runStyles.kpiCard} data-empty={memoryMiB == null ? 'true' : undefined}>
-                    <dt className={runStyles.kpiLabel}><Icon name="memory" width={14} height={14} />{isFinished && !cpuReady ? 'Peak Target Memory' : 'Target Memory'}</dt>
+                  <div className={runStyles.kpiCard} data-empty={memoryMiB == null ? 'true' : undefined} data-stale={readingStale || undefined}>
+                    <dt className={runStyles.kpiLabel}><Icon name="memory" width={14} height={14} />{isFinished ? 'Peak Target Memory' : 'Target Memory'}</dt>
                     <dd className={runStyles.kpiValue}>
                       {memoryMiB != null ? <>{fmtNum(memoryMiB)}<span className={runStyles.kpiUnit}>MiB</span></> : '—'}
                     </dd>
                     <dd className={runStyles.kpiSub}>
-                      {isFinished && !cpuReady && memoryMiB != null
+                      {isFinished && memoryMiB != null
                         ? 'Measurement window peak'
-                        : cpuReady && metrics?.resources.pods.length ? `${metrics.resources.pods.length} pods · ${metrics.resources.source}` : resourceKpiHint}
+                        : readingStale ? `Last reading ${readingAge} s ago`
+                        : memoryMiB != null && reading ? `${reading.pods} ${reading.pods === 1 ? 'pod' : 'pods'} · ${reading.source}` : resourceKpiHint}
                     </dd>
                   </div>
                 </>
@@ -626,18 +721,52 @@ export function LiveMonitor() {
 
             {showLiveCharts && (
               <section aria-label="Live telemetry">
-                <div className={runStyles.sectionHeader}>
-                  <h2>{isFinished ? 'Retained live telemetry' : 'Live telemetry'}</h2>
-                  <StatusBadge tone={isFinished ? 'neutral' : 'info'}>
-                    {isFinished ? 'Live polling ended' : 'Live · polling'}
-                  </StatusBadge>
-                </div>
+                {isFinished && (
+                  <div className={runStyles.sectionHeader}>
+                    <h2>Retained live telemetry</h2>
+                    <StatusBadge tone="neutral">Live polling ended</StatusBadge>
+                  </div>
+                )}
                 {isFinished && (
                   <p className={runStyles.cardNote}>
                     Live polling ended when the run finished. Authoritative counts, percentiles, and SLO verdicts are preserved in the saved results and verdict cards below.
                   </p>
                 )}
-                <div className={runStyles.chartsGrid}>
+                <div className={runStyles.chartsGrid} data-live={!isFinished || undefined}>
+                  <section className={runStyles.card}>
+                    <div className={runStyles.cardHead}>
+                      <div className={runStyles.cardTitleRow}>
+                        <Icon name="clock" width={15} height={15} />
+                        <h3>p95 latency</h3>
+                      </div>
+                    </div>
+                    <TelemetryChart
+                      points={httpPoints('p95LatencyMs')}
+                      unit="ms"
+                      actualLabel="p95"
+                      limit={sloThreshold != null && sloPercentile !== 'P90' ? { value: sloThreshold, label: `${sloPercentile === 'P95' ? 'Limit' : `${percentileLabel} limit`} ${fmtNum(sloThreshold)} ms` } : null}
+                      warmupFrom={startedMs}
+                      warmupUntil={warmupUntil}
+                      emptyMessage={isFinished ? 'No live latency samples were retained.' : 'Awaiting live HTTP observations from the worker.'}
+                    />
+                  </section>
+                  <section className={runStyles.card}>
+                    <div className={runStyles.cardHead}>
+                      <div className={runStyles.cardTitleRow}>
+                        <Icon name="shield" width={15} height={15} />
+                        <h3>Error rate</h3>
+                      </div>
+                    </div>
+                    <TelemetryChart
+                      points={httpPoints('errorRatio')}
+                      unit="% of requests"
+                      actualLabel="Errors"
+                      limit={sloMaxError != null ? { value: sloMaxError * 100, label: `Limit ${fmtPct(sloMaxError)}` } : null}
+                      warmupFrom={startedMs}
+                      warmupUntil={warmupUntil}
+                      emptyMessage={isFinished ? 'No live error samples were retained.' : 'Awaiting live HTTP observations from the worker.'}
+                    />
+                  </section>
                   <section className={runStyles.card}>
                     <div className={runStyles.cardHead}>
                       <div className={runStyles.cardTitleRow}>
@@ -646,9 +775,11 @@ export function LiveMonitor() {
                       </div>
                     </div>
                     <TelemetryChart
-                      points={error || stale ? [] : httpPoints}
-                      unit="HTTP requests/s"
-                      requestedLabel={requestedRps ? 'Requested' : null}
+                      points={httpPoints('requestsPerSecond')}
+                      unit="req/s"
+                      requestedLabel={countsRequests ? 'Requested' : null}
+                      warmupFrom={startedMs}
+                      warmupUntil={warmupUntil}
                       emptyMessage={isFinished
                         ? 'Live HTTP polling ended; inspect the saved whole-run summary, partial window, and SLO verdict below.'
                         : 'Awaiting live HTTP observations from the worker.'}
@@ -662,7 +793,7 @@ export function LiveMonitor() {
                       </div>
                     </div>
                     <TelemetryChart
-                      points={error || !cpuReady ? [] : cpuPoints}
+                      points={cpuPoints}
                       unit="millicores"
                       requestedLabel="CPU request"
                       actualLabel="Measured usage"
@@ -673,19 +804,18 @@ export function LiveMonitor() {
               </section>
             )}
 
-            {run.id === runId && (
-              <SavedRunResult
-                key={runId}
-                runId={runId}
-                refreshKey={`${run.revision}-${run.verdict}-${monitoring?.monitor.finished ? 'done' : 'open'}-${retry}`}
-                completed={run.status === 'COMPLETED'}
-                snapshotId={run.snapshotId}
-                warmupSeconds={snapshot?.inputs.settings.warmupSeconds ?? null}
-                measurementSeconds={snapshot?.inputs.measurementSeconds ?? null}
-                cleanupVerified={cleanupVerified}
-                onSnapshot={setSavedSummary}
-              />
-            )}
+            {run.id === runId && (isFinished ? savedResult : (
+              <details className={runStyles.provenanceDrawer}>
+                <summary className={runStyles.provenanceSummary}>
+                  <span className={runStyles.provenanceSummaryLeft}>
+                    <Icon name="shield" width={15} height={15} />
+                    Verdict &amp; saved results
+                  </span>
+                  <span className={runStyles.provenanceHint}>Available after the run</span>
+                </summary>
+                <div className={runStyles.provenanceBody}>{savedResult}</div>
+              </details>
+            ))}
 
             {(!isFinished || savedSummary !== undefined) && (
               <details className={runStyles.provenanceDrawer} open={evidenceLink}>
