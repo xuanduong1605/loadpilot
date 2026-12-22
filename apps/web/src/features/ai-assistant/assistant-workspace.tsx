@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
+import { HANDOFF_DRAFT_STORAGE_KEY } from '../../components/assistant-dock';
 import { Icon } from '../../components/icon';
 import { api } from '../../lib/api';
 import { AssistantChat } from './assistant-chat';
@@ -20,7 +21,8 @@ export function AssistantWorkspace() {
   const router = useRouter();
   const query = useSearchParams();
   const id = query.get('chat');
-  const prompt = id ? '' : promptFromQuery(query.get('task'));
+  const queryPrompt = id ? '' : promptFromQuery(query.get('task'));
+  const [handoffDraft, setHandoffDraft] = useState('');
   const [recent, setRecent] = useState<Conversation>();
   const [historyVersion, setHistoryVersion] = useState(0);
   const [newVersion, setNewVersion] = useState(0);
@@ -28,6 +30,18 @@ export function AssistantWorkspace() {
   const [focusTarget, setFocusTarget] = useState<string>();
   const [capabilities, setCapabilities] = useState<Capabilities>();
   const [threadCount, setThreadCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (queryPrompt) return;
+    try {
+      const savedDraft = sessionStorage.getItem(HANDOFF_DRAFT_STORAGE_KEY);
+      if (savedDraft) {
+        sessionStorage.removeItem(HANDOFF_DRAFT_STORAGE_KEY);
+        setHandoffDraft(savedDraft);
+        setNewVersion(v => v + 1);
+      }
+    } catch { /* Storage unavailable */ }
+  }, [queryPrompt]);
 
   useEffect(() => {
     let active = true;
@@ -40,6 +54,7 @@ export function AssistantWorkspace() {
 
   function newChat() {
     setRecent(undefined);
+    setHandoffDraft('');
     setHistoryOpen(false);
     setFocusTarget('');
     setNewVersion(version => version + 1);
@@ -48,13 +63,15 @@ export function AssistantWorkspace() {
 
   function saved(conversation: Conversation, first: boolean) {
     setHistoryVersion(version => version + 1);
+    setHandoffDraft('');
     if (first) {
       setRecent(conversation);
       router.replace(`/assistant/?chat=${conversation.summary.id}`, { scroll: false });
     }
   }
 
-  const aiLive = capabilities?.enabled !== false;
+  const prompt = queryPrompt || handoffDraft;
+  const aiLive = capabilities?.providerAvailable !== false;
 
   return (
     <div className={styles.workspace} data-assistant data-transcript={Boolean(id)}>
@@ -92,6 +109,7 @@ export function AssistantWorkspace() {
             onSelect={next => {
               if (next === id) return;
               setRecent(undefined);
+              setHandoffDraft('');
               setHistoryOpen(false);
               setFocusTarget(next);
             }}

@@ -191,6 +191,7 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
 
   async function analyze(comparisonRunId?: string) {
     if (sending.current) return;
+    const triggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     sending.current = true;
     setAnalyzing(comparisonRunId ? 'comparison' : 'single');
     setAnalysisError(undefined);
@@ -206,7 +207,13 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
           || saved.turn.reply.analysis.comparison?.runId !== comparisonRunId) {
         throw new Error('Could not match the saved analysis to this request. Try again.');
       }
-      if (mounted.current) dock.openChat({ chatId: saved.summary.id });
+      if (mounted.current) {
+        dock.openChat({
+          chatId: saved.summary.id,
+          initialConversation: { summary: saved.summary, turns: [saved.turn] },
+          opener: triggerEl,
+        });
+      }
     } catch (reason) {
       if (mounted.current) setAnalysisError({ comparisonRunId, message: reason instanceof Error ? reason.message : 'Could not request analysis.' });
     } finally {

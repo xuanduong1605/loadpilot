@@ -580,3 +580,10 @@
   .fullHeading { display: none; }
   .shortHeading { display: inline; }
 }
+
+@container dock-tool (max-width: 440px) {
+  .settingsAssistant textarea { min-height: 100px; }
+  .settingsChanges th, .settingsChanges td { padding: 6px 4px; }
+  .fullHeading { display: none; }
+  .shortHeading { display: inline; }
+}

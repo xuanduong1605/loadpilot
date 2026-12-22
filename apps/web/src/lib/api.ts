@@ -42,11 +42,21 @@ export async function accessPost<T>(action: 'login' | 'logout', body?: URLSearch
   return api<T>(`/api/access/${action}`, { method: 'POST', body, headers: { [csrf.headerName]: csrf.token } });
 }
 
-export async function mutate<T>(path: string, method: 'POST' | 'PUT' | 'DELETE', body?: unknown): Promise<T> {
-  const csrf = await api<{ headerName: string; token: string }>('/api/access/csrf');
+export async function mutate<T>(
+  path: string,
+  method: 'POST' | 'PUT' | 'DELETE',
+  body?: unknown,
+  options?: { signal?: AbortSignal },
+): Promise<T> {
+  const csrf = await api<{ headerName: string; token: string }>('/api/access/csrf', { signal: options?.signal });
   const headers: Record<string, string> = { [csrf.headerName]: csrf.token };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  return api<T>(path, { method, body: body !== undefined ? JSON.stringify(body) : undefined, headers });
+  return api<T>(path, {
+    method,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    headers,
+    signal: options?.signal,
+  });
 }
 
 export { returnPath } from './return-path';

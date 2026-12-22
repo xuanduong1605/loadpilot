@@ -35,6 +35,8 @@ const MIME = {
 };
 
 const TARGET_ID = '11111111-1111-4111-8111-111111111111';
+const FUTURE_EXPIRY = new Date(Date.now() + 2 * 3_600_000).toISOString();
+const PAST_EXPIRY = new Date(Date.now() - 24 * 3_600_000).toISOString();
 const state = {
   connected: false,
   renewalStatus: 'READY',
@@ -90,7 +92,7 @@ const server = http.createServer((req, res) => {
         inspectionAccountName: 'system:serviceaccount:lp-acceptance:loadpilot-reader',
         inspectionAccountUid: 'uid-1',
         inspectionAutoRenewable: state.autoRenewable,
-        kubernetesTokenExpiresAt: '2026-12-21T11:00:00Z',
+        kubernetesTokenExpiresAt: FUTURE_EXPIRY,
         kubernetesTokenExpiringSoon: false,
         inspectionRenewalStatus: state.renewalStatus,
         worker: null,
@@ -139,7 +141,7 @@ const server = http.createServer((req, res) => {
         inspectionAccountName: 'system:serviceaccount:lp-acceptance:loadpilot-inspector',
         inspectionAccountUid: 'uid-1',
         inspectionAutoRenewable: true,
-        kubernetesTokenExpiresAt: '2026-12-21T11:00:00Z',
+        kubernetesTokenExpiresAt: FUTURE_EXPIRY,
         kubernetesTokenExpiringSoon: false,
         inspectionRenewalStatus: 'READY',
         worker: null,
@@ -199,9 +201,9 @@ const server = http.createServer((req, res) => {
       hasPrometheusToken: true,
       updatedAt: '2026-12-21T10:00:00Z',
       inherited: true,
-      kubernetesTokenExpiresAt: '2026-12-21T11:00:00Z',
+      kubernetesTokenExpiresAt: FUTURE_EXPIRY,
       kubernetesTokenExpiringSoon: false,
-      prometheusTokenExpiresAt: state.promExpired ? '2026-12-20T09:00:00Z' : '2026-12-21T11:00:00Z',
+      prometheusTokenExpiresAt: state.promExpired ? PAST_EXPIRY : FUTURE_EXPIRY,
       prometheusTokenExpiringSoon: state.promExpired,
       inspectionAccountName: 'system:serviceaccount:lp-acceptance:loadpilot-reader',
       inspectionAccountUid: 'uid-1',
@@ -461,7 +463,7 @@ try {
       kubernetesUrl: 'https://127.0.0.1:16443',
       kubernetesCaFile: 'inspection-ca.pem',
       kubernetesTokenFile: 'inspection-token',
-      tokenExpiresAt: '2026-12-21T11:00:00Z',
+      tokenExpiresAt: ${JSON.stringify(FUTURE_EXPIRY)},
       renewalMode: 'SERVICE_ACCOUNT_TOKEN_REQUEST',
       podMetricsStatus: 'available',
       prometheusUrl: 'https://127.0.0.1:16443/api/v1/namespaces/lp-acceptance/services/prometheus:9090/proxy',

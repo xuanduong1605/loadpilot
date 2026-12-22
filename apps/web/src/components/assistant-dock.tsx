@@ -11,6 +11,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import type { Conversation } from '../features/ai-assistant/assistant-data';
 import type { LoadProfile } from '../features/experiments/load-profile';
 import type { SettingsChange, SettingsSnapshot } from '../features/experiments/settings-assistant';
 
@@ -37,7 +38,9 @@ type AssistantDockMode = 'chat' | 'page';
 
 type OpenChatOptions = {
   chatId?: string | null;
+  initialConversation?: Conversation;
   prompt?: string;
+  opener?: HTMLElement | null;
 };
 
 type AssistantDockContextValue = {
@@ -45,6 +48,7 @@ type AssistantDockContextValue = {
   visible: boolean;
   width: number;
   chatId: string | null;
+  initialConversation?: Conversation;
   mode: AssistantDockMode;
   prompt: string;
   promptVersion: number;
@@ -53,6 +57,10 @@ type AssistantDockContextValue = {
   toggle: () => void;
   close: (options?: { restoreFocus?: boolean }) => void;
   consumeSkipFocusRestore: () => boolean;
+  consumeOpenedByUser: () => boolean;
+  consumeOpenerElement: () => HTMLElement | null;
+  clearInitialConversation: () => void;
+  setDraft: (draft: string) => void;
   setWidth: (width: number) => void;
   setChatId: (chatId: string | null) => void;
   setMode: (mode: AssistantDockMode) => void;
@@ -65,11 +73,23 @@ type AssistantDockContextValue = {
 
 const OPEN_STORAGE_KEY = 'loadpilot:assistant-dock:open';
 const WIDTH_STORAGE_KEY = 'loadpilot:assistant-dock:width';
+export const HANDOFF_DRAFT_STORAGE_KEY = 'loadpilot:assistant-dock:handoff-draft';
 const DEFAULT_WIDTH = 400;
 export const MIN_DOCK_WIDTH = 320;
 export const MAX_DOCK_WIDTH = 620;
 
 const AssistantDockContext = createContext<AssistantDockContextValue | null>(null);
+
+function captureActiveOpener(explicit?: HTMLElement | null): HTMLElement | null {
+  if (explicit && explicit !== document.body && explicit !== document.documentElement) {
+    return explicit;
+  }
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && active !== document.body && active !== document.documentElement) {
+    return active;
+  }
+  return null;
+}
 
 export function AssistantDockProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -77,13 +97,17 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
   const [open, setOpenState] = useState(false);
   const [width, setWidthState] = useState(DEFAULT_WIDTH);
   const [chatId, setChatId] = useState<string | null>(null);
+  const [initialConversation, setInitialConversation] = useState<Conversation | undefined>();
   const [mode, setMode] = useState<AssistantDockMode>('chat');
   const [prompt, setPrompt] = useState('');
   const [promptVersion, setPromptVersion] = useState(0);
   const [pageBridge, setPageBridge] = useState<AssistantPageBridge | null>(null);
   const skipFocusRestoreRef = useRef(false);
+  const openedByUserRef = useRef(false);
+  const openerElementRef = useRef<HTMLElement | null>(null);
+  const draftRef = useRef('');
 
-  // Hydrate persisted width & session open state after mount
+  // Hydrate persisted width & session open state after mount (does not move focus on load)
   useEffect(() => {
     try {
       const savedOpen = sessionStorage.getItem(OPEN_STORAGE_KEY);
@@ -96,6 +120,10 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setOpen = useCallback((value: boolean) => {
+    if (value) {
+      openedByUserRef.current = true;
+      openerElementRef.current = openerElementRef.current ?? captureActiveOpener();
+    }
     setOpenState(value);
     try {
       sessionStorage.setItem(OPEN_STORAGE_KEY, value ? '1' : '0');
@@ -122,6 +150,10 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
     if (onFullAssistantPage) return;
     setOpenState(prev => {
       const next = !prev;
+      if (next) {
+        openedByUserRef.current = true;
+        openerElementRef.current = captureActiveOpener();
+      }
       try {
         sessionStorage.setItem(OPEN_STORAGE_KEY, next ? '1' : '0');
       } catch { /* ignore */ }
@@ -131,8 +163,11 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
 
   const close = useCallback((options?: { restoreFocus?: boolean }) => {
     skipFocusRestoreRef.current = options?.restoreFocus === false;
-    setOpen(false);
-  }, [setOpen]);
+    setOpenState(false);
+    try {
+      sessionStorage.setItem(OPEN_STORAGE_KEY, '0');
+    } catch { /* ignore */ }
+  }, []);
 
   const consumeSkipFocusRestore = useCallback(() => {
     const skip = skipFocusRestoreRef.current;
@@ -140,7 +175,34 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
     return skip;
   }, []);
 
+  const consumeOpenedByUser = useCallback(() => {
+    const opened = openedByUserRef.current;
+    openedByUserRef.current = false;
+    return opened;
+  }, []);
+
+  const consumeOpenerElement = useCallback(() => {
+    const opener = openerElementRef.current;
+    openerElementRef.current = null;
+    return opener;
+  }, []);
+
+  const clearInitialConversation = useCallback(() => {
+    setInitialConversation(undefined);
+  }, []);
+
+  const setDraft = useCallback((draft: string) => {
+    draftRef.current = draft;
+  }, []);
+
   const openChat = useCallback((options?: OpenChatOptions) => {
+    openerElementRef.current = captureActiveOpener(options?.opener);
+    openedByUserRef.current = true;
+    if (options && 'initialConversation' in options) {
+      setInitialConversation(options.initialConversation);
+    } else if (options && 'chatId' in options) {
+      setInitialConversation(undefined);
+    }
     if (options && 'chatId' in options) setChatId(options.chatId ?? null);
     if (options?.prompt !== undefined) {
       setPrompt(options.prompt);
@@ -151,11 +213,14 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
   }, [setOpen]);
 
   const openPageAction = useCallback(() => {
+    openerElementRef.current = captureActiveOpener();
+    openedByUserRef.current = true;
     setMode('page');
     setOpen(true);
   }, [setOpen]);
 
   const startNewThread = useCallback(() => {
+    setInitialConversation(undefined);
     setChatId(null);
     setPrompt('');
     setPromptVersion(v => v + 1);
@@ -163,10 +228,17 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const openFullPage = useCallback(() => {
+    if (pageBridge && mode === 'page') return;
+    const draft = draftRef.current.trim();
+    if (draft) {
+      try {
+        sessionStorage.setItem(HANDOFF_DRAFT_STORAGE_KEY, draft);
+      } catch { /* ignore */ }
+    }
     const href = chatId ? `/assistant/?chat=${encodeURIComponent(chatId)}` : '/assistant/';
-    setOpen(false);
+    close({ restoreFocus: false });
     router.push(href);
-  }, [chatId, router, setOpen]);
+  }, [chatId, close, mode, pageBridge, router]);
 
   const registerPageBridge = useCallback((bridge: AssistantPageBridge | null) => {
     setPageBridge(prev => (sameBridgeMetadata(prev, bridge) ? prev : bridge));
@@ -177,6 +249,7 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
     visible,
     width,
     chatId,
+    initialConversation,
     mode,
     prompt,
     promptVersion,
@@ -185,6 +258,10 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
     toggle,
     close,
     consumeSkipFocusRestore,
+    consumeOpenedByUser,
+    consumeOpenerElement,
+    clearInitialConversation,
+    setDraft,
     setWidth,
     setChatId,
     setMode,
@@ -194,8 +271,9 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
     openFullPage,
     registerPageBridge,
   }), [
-    open, visible, width, chatId, mode, prompt, promptVersion, pageBridge,
-    setOpen, toggle, close, consumeSkipFocusRestore, setWidth, openChat, openPageAction, startNewThread, openFullPage, registerPageBridge,
+    open, visible, width, chatId, initialConversation, mode, prompt, promptVersion, pageBridge,
+    setOpen, toggle, close, consumeSkipFocusRestore, consumeOpenedByUser, consumeOpenerElement,
+    clearInitialConversation, setDraft, setWidth, openChat, openPageAction, startNewThread, openFullPage, registerPageBridge,
   ]);
 
   return (

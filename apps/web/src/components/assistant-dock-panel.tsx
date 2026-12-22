@@ -24,11 +24,14 @@ const ScriptDraftAssistant = dynamic(
   { ssr: false },
 );
 
+const THREAD_PAGE_SIZE = 20;
+
 export function AssistantDockPanel() {
   const {
     visible,
     width,
     chatId,
+    initialConversation,
     mode,
     prompt,
     promptVersion,
@@ -40,17 +43,27 @@ export function AssistantDockPanel() {
     openFullPage,
     close,
     consumeSkipFocusRestore,
+    consumeOpenedByUser,
+    consumeOpenerElement,
+    clearInitialConversation,
+    setDraft,
   } = useAssistantDock();
 
   const [capabilities, setCapabilities] = useState<Capabilities>();
   const [recent, setRecent] = useState<Conversation>();
   const [threadsOpen, setThreadsOpen] = useState(false);
   const [threads, setThreads] = useState<Summary[]>([]);
+  const [threadsOffset, setThreadsOffset] = useState(0);
+  const [threadsHasMore, setThreadsHasMore] = useState(false);
   const [threadsLoading, setThreadsLoading] = useState(false);
+  const [threadsError, setThreadsError] = useState('');
+  const [threadsRetry, setThreadsRetry] = useState(0);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [isOverlay, setIsOverlay] = useState(false);
   const threadsMenuRef = useRef<HTMLDivElement>(null);
+  const threadsBtnRef = useRef<HTMLButtonElement>(null);
+  const threadsPopupRef = useRef<HTMLDivElement>(null);
   const dockRef = useRef<HTMLElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
@@ -72,16 +85,21 @@ export function AssistantDockPanel() {
     return () => mq.removeEventListener('change', sync);
   }, []);
 
-  // Keyboard & focus management: modal trap on overlay (<= 999px), Escape + focus return on desktop too
+  // Keyboard & focus management: modal trap on overlay (<= 999px), immediate focus + Escape + focus return on desktop too
   useEffect(() => {
     const mounted = didMountRef.current;
     didMountRef.current = true;
     if (!visible) return;
 
+    const explicitOpen = consumeOpenedByUser();
+    const providedOpener = consumeOpenerElement();
     const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const capturedOpener = activeEl && !dockRef.current?.contains(activeEl)
+    const fallbackEl = activeEl && activeEl !== document.body && !dockRef.current?.contains(activeEl)
       ? activeEl
       : document.getElementById('assistant-dock-toggle');
+    const capturedOpener = providedOpener && !dockRef.current?.contains(providedOpener)
+      ? providedOpener
+      : fallbackEl;
     openerRef.current = capturedOpener;
 
     const backgroundNodes: HTMLElement[] = [];
@@ -96,7 +114,7 @@ export function AssistantDockPanel() {
       }
     }
 
-    const shouldMoveFocus = isOverlay || mounted;
+    const shouldMoveFocus = isOverlay || explicitOpen || mounted;
     const focusTimer = shouldMoveFocus
       ? window.requestAnimationFrame(() => {
           const target = dockRef.current?.querySelector<HTMLElement>('textarea:not([disabled]), input:not([disabled])')
@@ -108,8 +126,9 @@ export function AssistantDockPanel() {
 
     const restoreOpenerFocus = () => {
       if (consumeSkipFocusRestore()) return;
-      const target = capturedOpener && document.contains(capturedOpener)
-        ? capturedOpener
+      const candidate = openerRef.current ?? capturedOpener;
+      const target = candidate && document.contains(candidate) && !(candidate as HTMLButtonElement).disabled
+        ? candidate
         : document.getElementById('assistant-dock-toggle');
       target?.focus({ preventScroll: true });
     };
@@ -119,10 +138,10 @@ export function AssistantDockPanel() {
         if (threadsOpenRef.current) {
           event.preventDefault();
           setThreadsOpen(false);
+          threadsBtnRef.current?.focus({ preventScroll: true });
           return;
         }
         if (!isOverlay) {
-          // Leave nested or external modal dialogs (e.g. Command Palette) intact.
           const externalModal = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'))
             .some(el => !dockRef.current?.contains(el));
           if (externalModal) return;
@@ -171,7 +190,7 @@ export function AssistantDockPanel() {
       }
       openerRef.current = null;
     };
-  }, [visible, isOverlay, close, consumeSkipFocusRestore]);
+  }, [visible, isOverlay, close, consumeSkipFocusRestore, consumeOpenedByUser, consumeOpenerElement]);
 
   useEffect(() => {
     if (!visible || capabilities) return;
@@ -188,12 +207,21 @@ export function AssistantDockPanel() {
     let active = true;
     const controller = new AbortController();
     setThreadsLoading(true);
-    void api<History>('/api/assistant/conversations?offset=0', { signal: controller.signal })
-      .then(page => { if (active) setThreads(page.items); })
-      .catch(() => {})
+    setThreadsError('');
+    void api<History>(`/api/assistant/conversations?offset=${threadsOffset}`, { signal: controller.signal })
+      .then(page => {
+        if (!active) return;
+        setThreads(current => threadsOffset > 0
+          ? [...current, ...page.items.filter(item => !current.some(existing => existing.id === item.id))]
+          : page.items);
+        setThreadsHasMore(page.hasMore);
+      })
+      .catch(reason => {
+        if (active) setThreadsError(reason instanceof Error ? reason.message : 'Cannot load saved threads.');
+      })
       .finally(() => { if (active) setThreadsLoading(false); });
     return () => { active = false; controller.abort(); };
-  }, [visible, threadsOpen, historyVersion]);
+  }, [visible, threadsOpen, threadsOffset, threadsRetry, historyVersion]);
 
   useEffect(() => {
     if (!threadsOpen) return;
@@ -208,7 +236,56 @@ export function AssistantDockPanel() {
     };
   }, [threadsOpen]);
 
+  useEffect(() => {
+    if (!threadsOpen || threadsLoading || threadsOffset > 0) return;
+    const firstItem = threadsPopupRef.current?.querySelector<HTMLElement>('[role="menuitem"]');
+    firstItem?.focus({ preventScroll: true });
+  }, [threadsOpen, threadsLoading, threadsOffset]);
+
   if (!visible) return null;
+
+  function closeWithFocusRestore() {
+    const candidate = openerRef.current;
+    close();
+    if (!isOverlay) {
+      window.requestAnimationFrame(() => {
+        const target = candidate && document.contains(candidate) && !(candidate as HTMLButtonElement).disabled
+          ? candidate
+          : document.getElementById('assistant-dock-toggle');
+        target?.focus({ preventScroll: true });
+      });
+    }
+  }
+
+  function toggleThreadsMenu() {
+    setThreadsOpen(open => {
+      const next = !open;
+      if (next) {
+        setThreadsOffset(0);
+        setThreadsError('');
+      }
+      return next;
+    });
+  }
+
+  function handleMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const items = Array.from(threadsPopupRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+    if (items.length === 0) return;
+    const currentIndex = items.indexOf(document.activeElement as HTMLElement);
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      items[(currentIndex + 1 + items.length) % items.length].focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      items[(currentIndex - 1 + items.length) % items.length].focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      items[0].focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      items[items.length - 1].focus();
+    }
+  }
 
   function beginResize(event: React.PointerEvent<HTMLDivElement>) {
     event.preventDefault();
@@ -270,6 +347,12 @@ export function AssistantDockPanel() {
   }
 
   const activeMode = pageBridge && mode === 'page' ? 'page' : 'chat';
+  const aiLive = capabilities?.providerAvailable !== false;
+  const effectiveInitial = recent?.summary.id === chatId
+    ? recent
+    : initialConversation?.summary.id === chatId
+      ? initialConversation
+      : undefined;
 
   return (
     <>
@@ -298,150 +381,192 @@ export function AssistantDockPanel() {
         />
 
         <div className={styles.dockInner}>
-        <header className={styles.header}>
-          <div className={styles.headerLeft}>
-            {pageBridge ? (
-              <div className={styles.modeTabs} role="tablist" aria-label="Assistant mode">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeMode === 'chat'}
-                  className={styles.modeTab}
-                  onClick={() => setMode('chat')}
+          <header className={styles.header}>
+            <div className={styles.headerLeft}>
+              {pageBridge ? (
+                <div className={styles.modeTabs} role="tablist" aria-label="Assistant mode">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeMode === 'chat'}
+                    className={styles.modeTab}
+                    onClick={() => setMode('chat')}
+                  >
+                    Chat
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeMode === 'page'}
+                    className={styles.modeTab}
+                    onClick={() => setMode('page')}
+                  >
+                    {pageBridge.title}
+                  </button>
+                </div>
+              ) : (
+                <span className={styles.title}>Assistant</span>
+              )}
+              {!aiLive && (
+                <span
+                  className={styles.offlineTag}
+                  title="AI Assistant provider is currently offline. Built-in guidance remains available."
                 >
-                  Chat
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeMode === 'page'}
-                  className={styles.modeTab}
-                  onClick={() => setMode('page')}
-                >
-                  {pageBridge.title}
-                </button>
-              </div>
-            ) : (
-              <span className={styles.title}>Assistant</span>
-            )}
-          </div>
+                  Offline
+                </span>
+              )}
+            </div>
 
-          <div className={styles.headerActions}>
-            {activeMode === 'chat' && (
-              <>
-                <div className={styles.threadPicker} ref={threadsMenuRef}>
+            <div className={styles.headerActions}>
+              {activeMode === 'chat' && (
+                <>
+                  <div className={styles.threadPicker} ref={threadsMenuRef}>
+                    <button
+                      ref={threadsBtnRef}
+                      type="button"
+                      className={styles.iconBtn}
+                      aria-label="Saved threads"
+                      aria-haspopup="menu"
+                      aria-expanded={threadsOpen}
+                      title="Saved threads"
+                      onClick={toggleThreadsMenu}
+                    >
+                      <Icon name="clock" width={15} height={15} />
+                    </button>
+                    {threadsOpen && (
+                      <div
+                        ref={threadsPopupRef}
+                        className={styles.threadMenu}
+                        role="menu"
+                        aria-label="Saved threads"
+                        onKeyDown={handleMenuKeyDown}
+                      >
+                        {threadsError ? (
+                          <div className={styles.threadError}>
+                            <p role="alert">{threadsError}</p>
+                            <button
+                              type="button"
+                              className={styles.threadActionBtn}
+                              onClick={() => setThreadsRetry(v => v + 1)}
+                            >
+                              Retry
+                            </button>
+                          </div>
+                        ) : threadsLoading && threads.length === 0 ? (
+                          <p className={styles.threadEmpty} role="status">Loading…</p>
+                        ) : threads.length === 0 ? (
+                          <p className={styles.threadEmpty}>No saved threads yet.</p>
+                        ) : (
+                          <>
+                            <ul>
+                              {threads.map(item => (
+                                <li key={item.id}>
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    data-active={item.id === chatId || undefined}
+                                    onClick={() => {
+                                      setRecent(undefined);
+                                      clearInitialConversation();
+                                      setChatId(item.id);
+                                      setThreadsOpen(false);
+                                    }}
+                                  >
+                                    <span className={styles.threadName}>{item.title}</span>
+                                    <time dateTime={item.updatedAt}>{formatRelativeAge(item.updatedAt)}</time>
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                            {threadsHasMore && (
+                              <button
+                                type="button"
+                                className={styles.threadActionBtn}
+                                disabled={threadsLoading}
+                                onClick={() => setThreadsOffset(v => v + THREAD_PAGE_SIZE)}
+                              >
+                                {threadsLoading ? 'Loading…' : 'Show more'}
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
                   <button
                     type="button"
                     className={styles.iconBtn}
-                    aria-label="Saved threads"
-                    aria-expanded={threadsOpen}
-                    title="Saved threads"
-                    onClick={() => setThreadsOpen(o => !o)}
+                    aria-label="New thread"
+                    title="New thread"
+                    onClick={() => {
+                      setRecent(undefined);
+                      startNewThread();
+                    }}
                   >
-                    <Icon name="clock" width={15} height={15} />
+                    <Icon name="plus" width={15} height={15} />
                   </button>
-                  {threadsOpen && (
-                    <div className={styles.threadMenu} role="menu" aria-label="Saved threads">
-                      {threadsLoading && threads.length === 0 ? (
-                        <p className={styles.threadEmpty}>Loading…</p>
-                      ) : threads.length === 0 ? (
-                        <p className={styles.threadEmpty}>No saved threads yet.</p>
-                      ) : (
-                        <ul>
-                          {threads.map(item => (
-                            <li key={item.id}>
-                              <button
-                                type="button"
-                                role="menuitem"
-                                data-active={item.id === chatId || undefined}
-                                onClick={() => {
-                                  setRecent(undefined);
-                                  setChatId(item.id);
-                                  setThreadsOpen(false);
-                                }}
-                              >
-                                <span className={styles.threadName}>{item.title}</span>
-                                <time dateTime={item.updatedAt}>{formatRelativeAge(item.updatedAt)}</time>
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  className={styles.iconBtn}
-                  aria-label="New thread"
-                  title="New thread"
-                  onClick={() => {
-                    setRecent(undefined);
-                    startNewThread();
-                  }}
-                >
-                  <Icon name="plus" width={15} height={15} />
-                </button>
-              </>
-            )}
-
-            <button
-              type="button"
-              className={styles.iconBtn}
-              aria-label="Open full-screen Assistant"
-              title="Open full-screen Assistant"
-              onClick={openFullPage}
-            >
-              <Icon name="expand" width={14} height={14} />
-            </button>
-
-            <button
-              ref={closeBtnRef}
-              type="button"
-              className={styles.iconBtn}
-              aria-label="Close Assistant panel"
-              title="Close (Ctrl+I)"
-              onClick={() => close()}
-            >
-              <Icon name="close" width={15} height={15} />
-            </button>
-          </div>
-        </header>
-
-        <div className={styles.paneBody}>
-          {pageBridge && activeMode === 'page' && (
-            <div className={styles.pageToolScroll}>
-              {pageBridge.kind === 'script' ? (
-                <ScriptDraftAssistant
-                  readSource={pageBridge.readSource}
-                  version={pageBridge.version}
-                  disabled={pageBridge.disabled}
-                  apply={pageBridge.apply}
-                />
-              ) : (
-                <SettingsAssistant
-                  read={pageBridge.read}
-                  apply={pageBridge.apply}
-                  labels={pageBridge.labels}
-                  disabled={pageBridge.disabled}
-                />
+                </>
               )}
+
+              <button
+                type="button"
+                className={styles.iconBtn}
+                disabled={activeMode === 'page'}
+                aria-label="Open full-screen Assistant"
+                title={activeMode === 'page' ? 'Switch to Chat to open full-screen Assistant' : 'Open full-screen Assistant'}
+                onClick={openFullPage}
+              >
+                <Icon name="expand" width={14} height={14} />
+              </button>
+
+              <button
+                ref={closeBtnRef}
+                type="button"
+                className={styles.iconBtn}
+                aria-label="Close Assistant panel"
+                title="Close (Ctrl+I)"
+                onClick={closeWithFocusRestore}
+              >
+                <Icon name="close" width={15} height={15} />
+              </button>
             </div>
-          )}
-          <div className={styles.chatSlot} hidden={activeMode !== 'chat'}>
-            <AssistantChat
-              key={chatId ?? `dock-${prompt}-${promptVersion}`}
-              id={chatId}
-              initial={recent?.summary.id === chatId ? recent : undefined}
-              prompt={prompt}
-              focusOnOpen={false}
-              capabilities={capabilities}
-              compact
-              onSaved={handleSaved}
-            />
+          </header>
+
+          <div className={styles.paneBody}>
+            {pageBridge && activeMode === 'page' && (
+              <div className={styles.pageToolScroll}>
+                {pageBridge.kind === 'script' ? (
+                  <ScriptDraftAssistant
+                    readSource={pageBridge.readSource}
+                    version={pageBridge.version}
+                    disabled={pageBridge.disabled}
+                    apply={pageBridge.apply}
+                  />
+                ) : (
+                  <SettingsAssistant
+                    read={pageBridge.read}
+                    apply={pageBridge.apply}
+                    labels={pageBridge.labels}
+                    disabled={pageBridge.disabled}
+                  />
+                )}
+              </div>
+            )}
+            <div className={styles.chatSlot} hidden={activeMode !== 'chat'}>
+              <AssistantChat
+                key={chatId ?? `dock-${prompt}-${promptVersion}`}
+                id={chatId}
+                initial={effectiveInitial}
+                prompt={prompt}
+                focusOnOpen={false}
+                capabilities={capabilities}
+                compact
+                onSaved={handleSaved}
+                onDraftChange={setDraft}
+              />
+            </div>
           </div>
-        </div>
         </div>
       </aside>
     </>
