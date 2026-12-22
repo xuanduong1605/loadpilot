@@ -10,6 +10,9 @@ import dev.loadpilot.experiments.RunResults;
 import dev.loadpilot.measurements.MeasurementService;
 import dev.loadpilot.scenarios.ScenarioStore;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -25,6 +28,12 @@ class AssistantGuide {
     private static final Pattern RECORD_ID = Pattern.compile("(?i)\\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\b");
     private static final Pattern LATEST_RUN = Pattern.compile("(?i)\\b(?:my|the) (?:latest|most recent) (?:test(?: run)?|run)\\b");
     private static final Pattern NAMED_RUN = Pattern.compile("(?i)\\b(?:for|of|about|called|named)\\s+(.+?)\\s*[.?!]*$");
+    private static final DateTimeFormatter UTC_DATE_TIME = DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm:ss 'UTC'", Locale.ENGLISH)
+            .withZone(ZoneOffset.UTC);
+    private static final DateTimeFormatter UTC_DATE_START = DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm:ss", Locale.ENGLISH)
+            .withZone(ZoneOffset.UTC);
+    private static final DateTimeFormatter UTC_TIME = DateTimeFormatter.ofPattern("HH:mm:ss 'UTC'", Locale.ENGLISH)
+            .withZone(ZoneOffset.UTC);
     private final JdbcTemplate db;
     private final ScenarioStore scripts;
     private final ExperimentDrafts.Store drafts;
@@ -233,9 +242,9 @@ class AssistantGuide {
                     summary.httpRequests(), rpsPart, summary.httpDurationMs().p95(), p99Part,
                     summary.k6HttpFailureRate() * 100));
             String text = state + String.format(Locale.ROOT,
-                    "\n\nThe k6 whole-run summary includes warm-up. It recorded %,d HTTP requests%s, p95 HTTP duration of %.2f ms%s and a %.2f%% k6 HTTP failure rate. The summary covers %s to %s and cannot by itself replace a validated post-warm-up measurement window.",
+                    "\n\nThe k6 whole-run summary includes warm-up. It recorded %,d HTTP requests%s, p95 HTTP duration of %.2f ms%s and a %.2f%% k6 HTTP failure rate. The summary covers %s and cannot by itself replace a validated post-warm-up measurement window.",
                     summary.httpRequests(), rpsPart, summary.httpDurationMs().p95(), p99Part,
-                    summary.k6HttpFailureRate() * 100, saved.startedAt(), saved.finishedAt());
+                    summary.k6HttpFailureRate() * 100, formatUtcWindow(saved.startedAt(), saved.finishedAt()));
             if (savedVerdict != null && savedVerdict.evaluation() != null) {
                 text += "\n\nPersisted measurement-window verdict: " + savedVerdict.evaluation().summary();
             }
@@ -250,8 +259,8 @@ class AssistantGuide {
                     " Saved partial HTTP window: %,d requests, %.2f req/s, p95 %.2f ms, error %.2f%%.",
                     window.requestCount(), window.requestsPerSecond(), window.p95LatencyMs(), window.errorRatio() * 100));
             String text = availability + String.format(Locale.ROOT,
-                    "\n\nThe saved partial window from %s to %s recorded %,d HTTP requests, %.2f requests/s, p95 HTTP duration of %.2f ms and a %.2f%% error ratio. This window is a historical sample and cannot establish an SLO verdict.",
-                    window.windowFrom(), window.windowUntil(), window.requestCount(), window.requestsPerSecond(), window.p95LatencyMs(), window.errorRatio() * 100);
+                    "\n\nThe saved partial window (%s) recorded %,d HTTP requests, %.2f requests/s, p95 HTTP duration of %.2f ms and a %.2f%% error ratio. This window is a historical sample and cannot establish an SLO verdict.",
+                    formatUtcWindow(window.windowFrom(), window.windowUntil()), window.requestCount(), window.requestsPerSecond(), window.p95LatencyMs(), window.errorRatio() * 100);
             return new Answer(text, List.of(evidence), facts.toString(), true);
         }
         return new Answer(availability + " There is insufficient recorded evidence to analyze performance.", List.of(evidence), facts.toString(), false);
@@ -317,6 +326,17 @@ class AssistantGuide {
     }
 
     private static String label(String state) { return state.toLowerCase(Locale.ROOT).replace('_', ' '); }
+
+    static String formatUtcWindow(Instant from, Instant until) {
+        if (from == null || until == null) {
+            return (from == null ? "unknown" : UTC_DATE_TIME.format(from))
+                    + " to " + (until == null ? "unknown" : UTC_DATE_TIME.format(until));
+        }
+        if (from.atOffset(ZoneOffset.UTC).toLocalDate().equals(until.atOffset(ZoneOffset.UTC).toLocalDate())) {
+            return UTC_DATE_START.format(from) + "–" + UTC_TIME.format(until);
+        }
+        return UTC_DATE_TIME.format(from) + " to " + UTC_DATE_TIME.format(until);
+    }
 
     private static boolean matches(String question, String... terms) {
         for (String term : terms) if (question.contains(term)) return true;

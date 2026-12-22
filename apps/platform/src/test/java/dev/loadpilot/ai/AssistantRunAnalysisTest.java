@@ -357,6 +357,36 @@ class AssistantRunAnalysisTest {
         }
     }
 
+    @Test
+    void analysisTitlesAndWindowFormattingProduceReadableOperatorCopy() {
+        UUID runId = UUID.fromString("12345678-1234-4123-8123-123456789abc");
+        var policy = new SloPolicy(SloPolicy.Percentile.P95, 250, 0.01,
+                SloPolicy.SuccessDefinition.HTTP_200_399_WITHOUT_TRANSPORT_ERROR, null, null, null, List.of());
+        var inputs = fixtureInputs(policy);
+        Instant start = Instant.parse("2026-12-21T07:42:00Z");
+        Instant end = Instant.parse("2026-12-21T07:42:30Z");
+        var obs = new AssistantRunAnalysis.Observation(
+                AssistantRunAnalysis.EvidenceId.MEASUREMENT_WINDOW, start, end, 125L, 53.7, 0.0, 5.0);
+
+        var singleReport = new AssistantRunAnalysis.Report(
+                AssistantRunAnalysis.Status.READY, "COMPLETED", "FAIL", List.of(obs), List.of(), null, null, null);
+        assertThat(AssistantApi.analysisTitle(false, runId, inputs, singleReport))
+                .isEqualTo("Analysis · Fixture (Fail · 21 Dec 07:42 UTC)");
+        assertThat(AssistantApi.analysisTitle(false, runId, null, singleReport))
+                .isEqualTo("Analysis · Run 12345678 (Fail · 21 Dec 07:42 UTC)");
+
+        var cmp = new AssistantRunAnalysis.Comparison(UUID.randomUUID(), "COMPLETED", "PASS", 3, null);
+        var compareReport = new AssistantRunAnalysis.Report(
+                AssistantRunAnalysis.Status.READY, "COMPLETED", "FAIL", List.of(obs), List.of(), cmp, null, null);
+        assertThat(AssistantApi.analysisTitle(true, runId, inputs, compareReport))
+                .isEqualTo("Compare · Fixture (Fail vs Pass · 21 Dec 07:42 UTC)");
+
+        assertThat(AssistantGuide.formatUtcWindow(start, end))
+                .isEqualTo("21 Dec 2026, 07:42:00–07:42:30 UTC");
+        assertThat(AssistantGuide.formatUtcWindow(Instant.parse("2026-12-21T23:59:50Z"), Instant.parse("2026-12-22T00:00:20Z")))
+                .isEqualTo("21 Dec 2026, 23:59:50 UTC to 22 Dec 2026, 00:00:20 UTC");
+    }
+
     private static MeasurementService.SavedVerdict resourcePassingVerdict(
             UUID runId, double p95Ms, double cpuMillicores, double memoryMiB, String resourceSource) {
         UUID attemptId = UUID.randomUUID(), shardId = UUID.randomUUID(), snapshotId = UUID.randomUUID();

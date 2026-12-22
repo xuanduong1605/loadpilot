@@ -336,13 +336,26 @@ class AssistantRunAnalysis {
         var reasons = new LinkedHashSet<String>();
         if (evaluation.conditions() != null) {
             for (var condition : evaluation.conditions()) {
-                if (condition.status() == SloVerdict.ConditionStatus.INSUFFICIENT_DATA)
-                    reasons.add(condition.metric() + ": " + condition.reason());
+                if (condition.status() == SloVerdict.ConditionStatus.INSUFFICIENT_DATA) {
+                    String label = condition.label() != null && !condition.label().isBlank()
+                            ? condition.label()
+                            : humanizeMetric(condition.metric());
+                    reasons.add(label + ": " + condition.reason());
+                }
             }
         }
         if (evaluation.validity() != null && !evaluation.validity().valid() && evaluation.validity().reasons() != null)
             reasons.addAll(evaluation.validity().reasons());
         return reasons.isEmpty() ? summary : summary + " " + String.join(" ", reasons);
+    }
+
+    private static String humanizeMetric(String metric) {
+        if (metric == null || metric.isBlank()) return "Metric";
+        return switch (metric) {
+            case "CPU_USAGE_MILLICORES" -> "Target container CPU usage";
+            case "MEMORY_WORKING_SET_MIB" -> "Target container memory working set";
+            default -> metric.toLowerCase(java.util.Locale.ROOT).replace('_', ' ');
+        };
     }
 
     private static Optional<Observation> measurementObservation(SavedVerdict savedVerdict, EvidenceId id) {

@@ -71,8 +71,14 @@ class AssistantHistory {
 
     @Transactional
     public Sent append(UUID id, String operator, Message request, Reply reply) {
+        return append(id, operator, request, reply, null);
+    }
+
+    @Transactional
+    public Sent append(UUID id, String operator, Message request, Reply reply, String titleOverride) {
         if (request.expectedTurns() == 0) {
-            String line = request.text().strip().replaceAll("\\s+", " ");
+            String rawTitle = titleOverride != null && !titleOverride.isBlank() ? titleOverride : request.text();
+            String line = rawTitle.strip().replaceAll("\\s+", " ");
             String title = line.codePointCount(0, line.length()) <= 80 ? line : line.substring(0, line.offsetByCodePoints(0, 77)) + "…";
             db.update("INSERT INTO assistant_conversation(id, operator_name, title) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING",
                     id, operator, title);

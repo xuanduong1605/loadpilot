@@ -10,9 +10,13 @@ import dev.loadpilot.reporting.RunCompatibility;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.security.Principal;
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -61,6 +65,9 @@ public class AssistantApi {
     }
     public record IneligibleRun(UUID id, String targetName, String scriptName, Integer scriptVersion,
                                 OffsetDateTime listedAt, List<String> reasons) {}
+
+    private static final DateTimeFormatter TITLE_UTC = DateTimeFormatter.ofPattern("dd MMM HH:mm 'UTC'", Locale.ENGLISH)
+            .withZone(ZoneOffset.UTC);
 
     private final AssistantHistory history;
     private final AssistantGuide guide;
@@ -227,15 +234,11 @@ public class AssistantApi {
                 : List.of(new Link(Destination.RUN_EVIDENCE, input.runId(), null, "Open run evidence"));
         String text = report.status() == AssistantRunAnalysis.Status.INSUFFICIENT_DATA
                 ? (comparing ? "Both runs need a saved whole-run HTTP summary for comparison." : "There is insufficient saved HTTP evidence for analysis.")
-                : (comparing ? "Review the paired historical HTTP observations and each recorded SLO verdict."
-                : "Review the saved HTTP observations and recorded SLO verdict.");
-        if (report.sloContext() != null) {
-            text += " " + (comparing ? "Baseline: " : "") + report.sloContext().coverageGapReason();
-            if (comparing && report.comparison().sloContext() != null) {
-                text += " Comparison: " + report.comparison().sloContext().coverageGapReason();
-                if (report.observations().stream().anyMatch(o -> o.id() == AssistantRunAnalysis.EvidenceId.WHOLE_RUN))
-                    text += " Whole-run figures include warm-up and cannot establish SLO breaches.";
-            }
+                : (comparing ? "Review the paired historical HTTP observations and each recorded SLO verdict below."
+                : "Review the saved HTTP observations and recorded SLO verdict below.");
+        if (comparing && report.status() != AssistantRunAnalysis.Status.INSUFFICIENT_DATA
+                && report.observations().stream().anyMatch(o -> o.id() == AssistantRunAnalysis.EvidenceId.WHOLE_RUN)) {
+            text += " Whole-run figures include warm-up and cannot establish SLO breaches.";
         }
         var responseSource = report.status() == AssistantRunAnalysis.Status.READY ? ResponseSource.GEMINI
                 : report.status() == AssistantRunAnalysis.Status.PROVIDER_UNAVAILABLE ? ResponseSource.FALLBACK_AFTER_PROVIDER_ISSUE
@@ -243,7 +246,38 @@ public class AssistantApi {
         suggestions.recordReply(comparing ? "comparison" : "analysis", responseSource, report.providerIssue());
         var reply = new Reply(text, links, null,
                 report.status() == AssistantRunAnalysis.Status.PROVIDER_UNAVAILABLE, report, report.providerIssue(), null, responseSource);
-        return analysisReplay(history.append(id, operator, request, reply), comparisonId);
+        String title = analysisTitle(comparing, input.runId(), runInputs, report);
+        return analysisReplay(history.append(id, operator, request, reply, title), comparisonId);
+    }
+
+    static String analysisTitle(boolean comparing, UUID runId, ExperimentSnapshots.Inputs runInputs, AssistantRunAnalysis.Report report) {
+        String target = runInputs != null && runInputs.target() != null
+                && runInputs.target().name() != null && !runInputs.target().name().isBlank()
+                ? runInputs.target().name().strip()
+                : "Run " + runId.toString().substring(0, 8);
+        Instant observedAt = report.observations().isEmpty() ? null : report.observations().getFirst().from();
+        String when = observedAt == null ? "" : " · " + TITLE_UTC.format(observedAt);
+        String baselineVerdict = verdictLabel(report.verdict());
+        if (comparing && report.comparison() != null) {
+            String candidateVerdict = verdictLabel(report.comparison().verdict());
+            return "Compare · " + target + " (" + baselineVerdict + " vs " + candidateVerdict + when + ")";
+        }
+        return "Analysis · " + target + " (" + baselineVerdict + when + ")";
+    }
+
+    private static String verdictLabel(String verdict) {
+        if (verdict == null || verdict.isBlank()) return "Unevaluated";
+        return switch (verdict.toUpperCase(Locale.ROOT)) {
+            case "PASS", "PASSED" -> "Pass";
+            case "FAIL", "FAILED" -> "Fail";
+            case "INSUFFICIENT_DATA" -> "Insufficient data";
+            case "UNEVALUATED" -> "Unevaluated";
+            case "EVALUATING" -> "Evaluating";
+            default -> {
+                String lower = verdict.toLowerCase(Locale.ROOT).replace('_', ' ');
+                yield Character.toUpperCase(lower.charAt(0)) + lower.substring(1);
+            }
+        };
     }
 
     private static Sent analysisReplay(Sent saved, UUID requestedComparison) {
