@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
+import { Button, Notice } from '../../components/form-controls';
 import { Icon } from '../../components/icon';
 import { useSystemScope } from '../../components/system-scope';
 import controls from '../../components/form-controls.module.css';
@@ -21,13 +22,16 @@ import {
   subscribeTheme,
 } from '../../lib/theme';
 import styles from './settings-workspace.module.css';
+import { isAllowlisted } from './verifier-status';
 
 export function SettingsWorkspace() {
-  const { scopedSystems: systems, selectedProject, loading } = useSystemScope();
+  const { systems: loadedSystems, total, scopedSystems: systems, selectedProject, loading, error: servicesError, refresh: refreshServices } = useSystemScope();
   const compact = useSyncExternalStore(subscribeCompactLayout, getCompactLayout, () => false);
   const theme = useSyncExternalStore(subscribeTheme, getStoredTheme, () => 'dark' as const);
   const [storageAvailable, setStorageAvailable] = useState(true);
   const [policy, setPolicy] = useState<ConnectionPolicy | null>(null);
+  const [policyFailed, setPolicyFailed] = useState(false);
+  const [policyAttempt, setPolicyAttempt] = useState(0);
   const [secure, setSecure] = useState(true);
 
   useEffect(() => {
@@ -36,9 +40,14 @@ export function SettingsWorkspace() {
     const controller = new AbortController();
     void api<ConnectionPolicy>('/api/integrations/config', { signal: controller.signal })
       .then(res => { if (active) setPolicy(res); })
-      .catch(() => {});
+      .catch(() => { if (active) setPolicyFailed(true); });
     return () => { active = false; controller.abort(); };
-  }, []);
+  }, [policyAttempt]);
+
+  function retryPolicy() {
+    setPolicyFailed(false);
+    setPolicyAttempt(attempt => attempt + 1);
+  }
 
   function toggleCompact(value: boolean) {
     if (!applyCompactLayout(value)) setStorageAvailable(false);
@@ -47,6 +56,9 @@ export function SettingsWorkspace() {
   function changeTheme(value: 'dark' | 'light') {
     if (!applyTheme(value)) setStorageAvailable(false);
   }
+
+  const addServiceHref = selectedProject ? `/targets/detail/?new=1&project=${encodeURIComponent(selectedProject.namespace)}` : '/targets/detail/?new=1';
+  const unlisted = policy ? systems.filter(system => !isAllowlisted(system.baseUrl, policy.allowedOrigins)) : [];
 
   return (
     <div className={styles.layout}>
@@ -91,7 +103,7 @@ export function SettingsWorkspace() {
                 <div className={styles.prefCopy}>
                   <strong>Layout density</strong>
                 </div>
-                <div className={styles.segmented} role="group" aria-label="Compact layout">
+                <div className={styles.segmented} role="group" aria-label="Layout density">
                   <button
                     type="button"
                     className={styles.segButton}
@@ -122,7 +134,8 @@ export function SettingsWorkspace() {
           <section className={styles.card} aria-labelledby="platform-readiness-title">
             {(() => {
               const transport = credentialTransportEligibility(secure, policy?.secureTransport);
-              const platformReady = Boolean(policy && transport.canWriteCredentials && policy.encryptionAvailable && policy.allowedOrigins.length > 0);
+              const pendingLabel = policyFailed ? 'Unavailable' : 'Checking…';
+              const platformReady = Boolean(policy && transport.canWriteCredentials && policy.encryptionAvailable && policy.allowedOrigins.length > 0 && unlisted.length === 0);
               return (
                 <>
                   <div className={styles.cardHead}>
@@ -130,12 +143,21 @@ export function SettingsWorkspace() {
                       <Icon name="shield" width={16} height={16} />
                       <h2 id="platform-readiness-title">Platform readiness</h2>
                     </div>
-                    {policy && (
-                      <StatusBadge tone={platformReady ? 'success' : 'warning'}>
-                        {platformReady ? 'Ready' : 'Attention'}
-                      </StatusBadge>
-                    )}
+                    <StatusBadge tone={!policy ? 'neutral' : platformReady ? 'success' : 'warning'}>
+                      {!policy ? pendingLabel : platformReady ? 'Ready' : 'Attention'}
+                    </StatusBadge>
                   </div>
+
+                  {policyFailed && (
+                    <div className={styles.verifierNoticeWrap}>
+                      <Notice title="Could not load platform policy" tone="warning">
+                        <p>Credential and destination checks are unavailable.</p>
+                        <div className={styles.statusActions}>
+                          <Button variant="secondary" onClick={retryPolicy}>Try again</Button>
+                        </div>
+                      </Notice>
+                    </div>
+                  )}
 
                   <div className={styles.rowList}>
                     <div className={styles.statusRow}>
@@ -155,7 +177,7 @@ export function SettingsWorkspace() {
                         )}
                       </div>
                       <StatusBadge tone={!policy ? 'neutral' : transport.canWriteCredentials ? 'success' : 'warning'}>
-                        {!policy ? 'Checking…' : transport.canWriteCredentials ? 'Allowed' : 'Blocked'}
+                        {!policy ? pendingLabel : transport.canWriteCredentials ? 'Allowed' : 'Blocked'}
                       </StatusBadge>
                     </div>
                     <div className={styles.statusRow}>
@@ -164,16 +186,21 @@ export function SettingsWorkspace() {
                         {policy && !policy.encryptionAvailable && <small>Ask your administrator to enable server encryption before saving tokens.</small>}
                       </div>
                       <StatusBadge tone={!policy ? 'neutral' : policy.encryptionAvailable ? 'success' : 'danger'}>
-                        {!policy ? 'Checking…' : policy.encryptionAvailable ? 'Active' : 'Not configured'}
+                        {!policy ? pendingLabel : policy.encryptionAvailable ? 'Active' : 'Not configured'}
                       </StatusBadge>
                     </div>
                     <div className={styles.statusRow}>
                       <div className={styles.statusCopy}>
-                        <strong>Allowed destinations</strong>
+                        <strong>Connection-check destinations</strong>
                         {policy && policy.allowedOrigins.length === 0 && <small>No API or cluster endpoints are permitted yet.</small>}
+                        {policy && policy.allowedOrigins.length > 0 && unlisted.length > 0 && (
+                          <small>
+                            {unlisted.length === 1 ? '1 service address is' : `${unlisted.length} service addresses are`} not on the allowlist, so connection checks are refused. Ask your administrator to add {unlisted.length === 1 ? 'it' : 'them'}.
+                          </small>
+                        )}
                       </div>
-                      <StatusBadge tone={!policy ? 'neutral' : policy.allowedOrigins.length > 0 ? 'success' : 'warning'}>
-                        {!policy ? 'Checking…' : policy.allowedOrigins.length > 0 ? `${policy.allowedOrigins.length} allowed` : 'None configured'}
+                      <StatusBadge tone={!policy ? 'neutral' : policy.allowedOrigins.length > 0 && unlisted.length === 0 ? 'success' : 'warning'}>
+                        {!policy ? pendingLabel : policy.allowedOrigins.length === 0 ? 'None configured' : unlisted.length > 0 ? `${unlisted.length} not listed` : `${policy.allowedOrigins.length} allowed`}
                       </StatusBadge>
                     </div>
                   </div>
@@ -190,6 +217,73 @@ export function SettingsWorkspace() {
               </details>
             )}
           </section>
+        </div>
+
+        <div className={styles.column}>
+          <section className={styles.card} aria-labelledby="connection-settings-title">
+            <div className={styles.cardHead}>
+              <div className={styles.cardTitleRow}>
+                <Icon name="server" width={16} height={16} />
+                <h2 id="connection-settings-title">Service connections</h2>
+                {selectedProject && <span className={styles.projectTag}>{selectedProject.name}</span>}
+              </div>
+              <Link className={`${controls.button} ${controls.secondary}`} href={addServiceHref}>
+                <Icon name="plus" width={14} height={14} />Add service
+              </Link>
+            </div>
+
+            {loading && systems.length === 0 && (
+              <div className={styles.emptyBody}>
+                <p role="status">Loading services…</p>
+              </div>
+            )}
+
+            {servicesError && (
+              <div className={styles.verifierNoticeWrap}>
+                <Notice title="Could not load services" tone="error">
+                  <p>{servicesError}</p>
+                  <div className={styles.statusActions}>
+                    <Button variant="secondary" busy={loading} onClick={refreshServices}>Try again</Button>
+                  </div>
+                </Notice>
+              </div>
+            )}
+
+            {!loading && !servicesError && systems.length === 0 && (
+              <div className={styles.emptyBody}>
+                <p>No active services yet.</p>
+                <Link className={controls.button} href={addServiceHref}>
+                  <Icon name="plus" width={15} height={15} />Add service
+                </Link>
+              </div>
+            )}
+
+            {systems.length > 0 && (
+              <ul className={styles.systemList}>
+                {systems.map(system => (
+                  <li key={system.id}>
+                    <Link className={styles.systemRow} href={`/targets/detail/?id=${encodeURIComponent(system.id)}&screen=settings`}>
+                      <span className={styles.systemInfo}>
+                        <span className={styles.nameLine}>
+                          <strong>{system.name}</strong>
+                          {system.environment === 'PRODUCTION' && <StatusBadge tone="warning">Production lock</StatusBadge>}
+                          {unlisted.includes(system) && <StatusBadge tone="warning">Not on allowlist</StatusBadge>}
+                        </span>
+                        <small>{system.namespace} / {system.deployment} · <code>{system.baseUrl}</code></small>
+                      </span>
+                      <span className={styles.rowCue}>Settings <Icon name="arrow" width={13} height={13} /></span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {total !== null && total > loadedSystems.length && (
+              <div className={styles.cardFoot}>
+                Only the first {loadedSystems.length} of {total} services are loaded. <Link href="/targets/">View all services</Link>
+              </div>
+            )}
+          </section>
 
           <RuntimeVerifiersPanel
             secure={secure}
@@ -197,55 +291,6 @@ export function SettingsWorkspace() {
             defaultProjectNamespace={selectedProject?.namespace ?? ''}
           />
         </div>
-
-        <section className={styles.card} aria-labelledby="connection-settings-title">
-          <div className={styles.cardHead}>
-            <div className={styles.cardTitleRow}>
-              <Icon name="server" width={16} height={16} />
-              <h2 id="connection-settings-title">Service connections</h2>
-              {selectedProject && <span className={styles.projectTag}>{selectedProject.name}</span>}
-            </div>
-            <Link className={controls.textLink} href={selectedProject ? `/targets/detail/?new=1&project=${encodeURIComponent(selectedProject.namespace)}` : '/targets/detail/?new=1'}>
-              <Icon name="plus" width={14} height={14} />Add service
-            </Link>
-          </div>
-
-          {loading && systems.length === 0 && (
-            <div className={styles.emptyBody}>
-              <p role="status">Loading services…</p>
-            </div>
-          )}
-
-          {!loading && systems.length === 0 && (
-            <div className={styles.emptyBody}>
-              <p>No active services yet.</p>
-              <Link className={controls.button} href="/targets/detail/?new=1">
-                <Icon name="plus" width={15} height={15} />Add service
-              </Link>
-            </div>
-          )}
-
-          {systems.length > 0 && (
-            <ul className={styles.systemList}>
-              {systems.map(system => (
-                <li key={system.id}>
-                  <Link className={styles.systemRow} href={`/targets/detail/?id=${encodeURIComponent(system.id)}&screen=settings`}>
-                    <div className={styles.systemLead}>
-                      <span className={styles.systemInfo}>
-                        <strong>{system.name}</strong>
-                        <small>{system.namespace} / {system.deployment} · <code>{system.baseUrl}</code></small>
-                      </span>
-                    </div>
-                    <span className={styles.systemMeta}>
-                      {system.environment === 'PRODUCTION' && <StatusBadge tone="warning">Production lock</StatusBadge>}
-                      <span className={styles.rowCue}>Settings <Icon name="arrow" width={13} height={13} /></span>
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
       </div>
     </div>
   );

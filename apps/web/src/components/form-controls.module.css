@@ -50,7 +50,7 @@
 
 .danger:hover:not(:disabled) {
   background: var(--danger);
-  color: var(--action-ink);
+  color: var(--chrome);
   border-color: var(--danger);
 }
 
@@ -180,6 +180,11 @@
 
 .noticeError {
   background: var(--danger-soft);
+}
+
+/* One tint layer only: stacking two drops the label below 4.5:1 in dark mode */
+.noticeError .danger {
+  background: transparent;
 }
 
 .noticeError .noticeTitle {
