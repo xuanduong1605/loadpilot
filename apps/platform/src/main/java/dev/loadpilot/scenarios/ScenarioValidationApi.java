@@ -22,7 +22,7 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/scenarios/{id}/versions/{version}/validation")
 public class ScenarioValidationApi {
     public record Input(@NotNull @Pattern(regexp="[0-9a-f]{64}") String sha256, UUID targetId) {}
-    /** Execution policy result against one service. Not stored; experiments repeat this check with their own timeout bound. */
+    /** Execution policy result against one service. Experiments repeat this check with their own timeout bound. */
     public record Execution(UUID targetId, String targetName, boolean accepted, List<ScriptParser.Finding> findings) {}
     private static final int WIDEST_REQUEST_TIMEOUT_MS = 120000;
     public record Review(UUID id, UUID scenarioId, int version, String sha256, boolean syntaxValid, boolean policyAccepted,
@@ -57,21 +57,29 @@ public class ScenarioValidationApi {
         public Store(JdbcTemplate db, ObjectMapper json) { this.db = db; this.json = json; }
         public Review latest(UUID id, int version) {
             return db.query("SELECT * FROM scenario_validation WHERE scenario_id=? AND version=? ORDER BY created_at DESC,id DESC LIMIT 1", (row, index) -> {
-                List<ScriptParser.Finding> findings;
-                try { findings = json.readValue(row.getString("findings"), new TypeReference<List<ScriptParser.Finding>>() {}); }
-                catch (JsonProcessingException failed) { throw new IllegalStateException("Invalid stored validation", failed); }
+                Execution execution = row.getObject("execution_target_id") == null ? null
+                        : new Execution(row.getObject("execution_target_id", UUID.class), row.getString("execution_target_name"),
+                                row.getBoolean("execution_accepted"), findings(row.getString("execution_findings")));
                 return new Review(row.getObject("id", UUID.class), id, version, row.getString("sha256"), row.getBoolean("syntax_valid"), row.getBoolean("policy_accepted"),
-                        row.getString("policy_version"), row.getString("parser_version"), findings, row.getString("created_by"), row.getObject("created_at", OffsetDateTime.class), true, null);
+                        row.getString("policy_version"), row.getString("parser_version"), findings(row.getString("findings")), row.getString("created_by"), row.getObject("created_at", OffsetDateTime.class), true, execution);
             }, id, version).stream().findFirst().orElseThrow(() -> new ScenarioStore.Problem(404, "This version has no saved validation."));
+        }
+        private List<ScriptParser.Finding> findings(String stored) {
+            try { return json.readValue(stored, new TypeReference<List<ScriptParser.Finding>>() {}); }
+            catch (JsonProcessingException failed) { throw new IllegalStateException("Invalid stored validation", failed); }
         }
         @Transactional public Review save(ScenarioApi.Version saved, ScriptParser.Result result, String actor) { return save(saved, result, null, actor); }
         @Transactional public Review save(ScenarioApi.Version saved, ScriptParser.Result result, Execution execution, String actor) {
             UUID id = UUID.randomUUID();
-            String findings;
-            try { findings = json.writeValueAsString(result.findings()); }
+            String findings, executionFindings;
+            try {
+                findings = json.writeValueAsString(result.findings());
+                executionFindings = execution == null ? null : json.writeValueAsString(execution.findings());
+            }
             catch (JsonProcessingException failed) { throw new IllegalStateException(failed); }
-            db.update("INSERT INTO scenario_validation(id,scenario_id,version,sha256,syntax_valid,policy_accepted,policy_version,parser_version,findings,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?::jsonb,?,clock_timestamp())",
-                    id, saved.scenarioId(), saved.version(), saved.sha256(), result.syntaxValid(), result.policyAccepted(), result.policyVersion(), result.parserVersion(), findings, actor);
+            db.update("INSERT INTO scenario_validation(id,scenario_id,version,sha256,syntax_valid,policy_accepted,policy_version,parser_version,findings,created_by,execution_target_id,execution_target_name,execution_accepted,execution_findings,created_at) VALUES (?,?,?,?,?,?,?,?,?::jsonb,?,?,?,?,?::jsonb,clock_timestamp())",
+                    id, saved.scenarioId(), saved.version(), saved.sha256(), result.syntaxValid(), result.policyAccepted(), result.policyVersion(), result.parserVersion(), findings, actor,
+                    execution == null ? null : execution.targetId(), execution == null ? null : execution.targetName(), execution == null ? null : execution.accepted(), executionFindings);
             db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES (?,'SCENARIO_CHECKED','SCENARIO',?,'SUCCESS')", actor, saved.scenarioId());
             return new Review(id, saved.scenarioId(), saved.version(), saved.sha256(), result.syntaxValid(), result.policyAccepted(), result.policyVersion(), result.parserVersion(), result.findings(), actor, db.queryForObject("SELECT created_at FROM scenario_validation WHERE id=?", OffsetDateTime.class, id), true, execution);
         }

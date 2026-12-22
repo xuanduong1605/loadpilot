@@ -2,6 +2,8 @@ package dev.loadpilot;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.loadpilot.scenarios.*;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -122,5 +124,27 @@ class ScenarioIntegrationTest {
         approval.put("sha256", second.get("sha256").asText()).put("validationId", json.readTree(denied.getResponse().getContentAsString()).get("id").asText());
         mvc.perform(post("/api/scenarios/" + id + "/versions/2/approval").with(csrf()).contentType("application/json").content(approval.toString())).andExpect(status().isConflict());
         assertThat(db.queryForObject("SELECT count(*) FROM access_audit WHERE object_id=?::uuid AND action='SCENARIO_APPROVED'", Integer.class, id)).isEqualTo(1);
+    }
+    @Autowired ScenarioStore scenarios;
+    @Autowired ScenarioValidationApi.Store validations;
+    private org.springframework.test.web.servlet.ResultActions approve(ScenarioApi.Version script, UUID validation) throws Exception {
+        var body = json.createObjectNode().put("validationId", validation.toString()).put("sha256", script.sha256()).put("acknowledged", true);
+        return mvc.perform(post("/api/scenarios/" + script.scenarioId() + "/versions/" + script.version() + "/approval").with(csrf()).contentType("application/json").content(body.toString()));
+    }
+    @Test void approvalRefusesAScriptThatFailedItsServiceExecutionRules() throws Exception {
+        var script = scenarios.save(null, new ScenarioApi.Input("Gate " + UUID.randomUUID(), SOURCE, null), "admin");
+        var passed = new ScriptParser.Result(true, true, "static-review-v1", "8.19.0", 24, List.of());
+        var finding = new ScriptParser.Finding("EXECUTION_CAPABILITY", "Unsupported.", 1, 1);
+        UUID service = UUID.randomUUID();
+        var failed = validations.save(script, passed, new ScenarioValidationApi.Execution(service, "Catalog", false, List.of(finding)), "admin");
+        approve(script, failed.id()).andExpect(status().isConflict()).andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("execution rules")));
+        mvc.perform(get("/api/scenarios/" + script.scenarioId() + "/versions/1/validation")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.execution.targetName").value("Catalog")).andExpect(jsonPath("$.execution.findings[0].code").value("EXECUTION_CAPABILITY"));
+        // Leaving the service out of a later check does not get around the failure.
+        var untested = validations.save(script, passed, "admin");
+        approve(script, untested.id()).andExpect(status().isConflict());
+        var accepted = validations.save(script, passed, new ScenarioValidationApi.Execution(service, "Catalog", true, List.of()), "admin");
+        approve(script, failed.id()).andExpect(status().isConflict());
+        approve(script, accepted.id()).andExpect(status().isOk());
     }
 }
