@@ -158,6 +158,25 @@ export const uuid = UUID_PATTERN;
 export const promptFromQuery = (value: string | null): string => value && Object.hasOwn(linkedPrompts, value)
   ? linkedPrompts[value as Task] ?? '' : '';
 
+const SYNTHETIC_ANALYSIS_PROMPTS = new Set([
+  'Analyze saved run evidence with AI assistant.',
+  'Compare saved run evidence with AI assistant.',
+]);
+
+export function isSyntheticAnalysisPrompt(text: string): boolean {
+  return SYNTHETIC_ANALYSIS_PROMPTS.has(text.trim());
+}
+
+export function humanizeEvidenceText(text: string): string {
+  return text
+    .replace(/\bCPU_USAGE_MILLICORES\b/g, 'Target CPU')
+    .replace(/\bMEMORY_WORKING_SET_MIB\b/g, 'Target memory')
+    .replace(/\bHTTP_200_399_WITHOUT_TRANSPORT_ERROR\b/g, 'HTTP 200–399 without transport error')
+    .replace(/\bINSUFFICIENT_DATA\b/g, 'Insufficient data')
+    .replace(/\bUNEVALUATED\b/g, 'Unevaluated')
+    .replace(/\bMAXIMUM_OF_POD_SUM_OVER_MEASUREMENT_WINDOW\b/g, 'peak across deployment pods');
+}
+
 export function answerHref(link: AnswerLink): string | undefined {
   const id = link.recordId && uuid.test(link.recordId) ? link.recordId : null;
   switch (link.destination) {
