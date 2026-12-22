@@ -26,8 +26,6 @@ export default function CodeEditor({
   onChange,
   disabled,
   sourceSize,
-  fileName = 'script.js',
-  dirty = false,
   statusHint,
   tray,
 }: {
@@ -35,8 +33,6 @@ export default function CodeEditor({
   onChange: (value: string) => void;
   disabled: boolean;
   sourceSize: string;
-  fileName?: string;
-  dirty?: boolean;
   statusHint?: string;
   tray?: ReactNode;
 }) {
@@ -49,7 +45,7 @@ export default function CodeEditor({
   const wrapping = useRef(new Compartment());
   const initialValue = useRef(value);
   const [position, setPosition] = useState({ line: 1, column: 1, lines: 1 });
-  const [wrap, setWrap] = useState(false);
+  const [wrap, setWrap] = useState(true);
   const [ready, setReady] = useState(false);
   change.current = onChange;
 
@@ -140,43 +136,6 @@ export default function CodeEditor({
         }
       }}
     >
-      <div className={styles.editorTabBar}>
-        <div className={styles.fileTab}>
-          <Icon name="scenarios" width={14} height={14} />
-          <span>{fileName}</span>
-          {dirty && <span className={styles.dirtyDot} title="Unsaved changes" aria-label="Unsaved changes" />}
-        </div>
-
-        <div className={styles.editorTools} role="group" aria-label="Script editor tools">
-          <button type="button" className={styles.toolBtn} disabled={disabled || !ready} onClick={() => command(openSearchPanel)}>
-            <Icon name="search" width={13} height={13} />Find
-          </button>
-          <button type="button" className={styles.toolBtn} disabled={disabled || !ready} onClick={() => command(indentMore)}>
-            Indent
-          </button>
-          <button type="button" className={styles.toolBtn} disabled={disabled || !ready} onClick={() => command(indentLess)}>
-            Outdent
-          </button>
-          <button type="button" className={styles.toolBtn} disabled={!ready} aria-pressed={wrap} onClick={() => setWrap(v => !v)}>
-            Wrap
-          </button>
-          <details className={styles.help} ref={help}>
-            <summary aria-label="Keyboard shortcuts" title="Keyboard shortcuts">
-              <Icon name="help" width={15} height={15} />
-            </summary>
-            <div className={styles.helpBody}>
-              <h2>Keyboard shortcuts</h2>
-              <dl>
-                <dt>Find / replace</dt><dd><kbd>Ctrl/Cmd+F</kbd></dd>
-                <dt>Completions</dt><dd><kbd>Ctrl+Space</kbd></dd>
-                <dt>Undo</dt><dd><kbd>Ctrl/Cmd+Z</kbd></dd>
-                <dt>Move focus</dt><dd><kbd>Tab</kbd></dd>
-              </dl>
-            </div>
-          </details>
-        </div>
-      </div>
-
       {!ready && <p className={styles.loading} role="status">Loading code editor…</p>}
       <div className={styles.editorHost} ref={host} />
       {tray}
@@ -188,7 +147,36 @@ export default function CodeEditor({
           {statusHint && <span className={styles.statusHint}>{statusHint}</span>}
         </span>
         <span className={styles.statusRight}>
-          Ln {position.line}, Col {position.column} · {position.lines} {position.lines === 1 ? 'line' : 'lines'}
+          <span className={styles.editorTools} role="group" aria-label="Script editor tools">
+            <button type="button" className={styles.toolBtn} disabled={disabled || !ready} onClick={() => command(openSearchPanel)}>
+              <Icon name="search" width={13} height={13} />Find
+            </button>
+            <button type="button" className={styles.toolBtn} disabled={disabled || !ready} onClick={() => command(indentMore)}>
+              Indent
+            </button>
+            <button type="button" className={styles.toolBtn} disabled={disabled || !ready} onClick={() => command(indentLess)}>
+              Outdent
+            </button>
+            <button type="button" className={styles.toolBtn} disabled={!ready} aria-pressed={wrap} onClick={() => setWrap(v => !v)}>
+              Wrap
+            </button>
+            <details className={styles.help} ref={help}>
+              <summary aria-label="Keyboard shortcuts" title="Keyboard shortcuts">
+                <Icon name="help" width={15} height={15} />
+              </summary>
+              <div className={styles.helpBody}>
+                <h2>Keyboard shortcuts</h2>
+                <dl>
+                  <dt>Save</dt><dd><kbd>Ctrl/Cmd+S</kbd></dd>
+                  <dt>Find / replace</dt><dd><kbd>Ctrl/Cmd+F</kbd></dd>
+                  <dt>Completions</dt><dd><kbd>Ctrl+Space</kbd></dd>
+                  <dt>Undo</dt><dd><kbd>Ctrl/Cmd+Z</kbd></dd>
+                  <dt>Move focus</dt><dd><kbd>Tab</kbd></dd>
+                </dl>
+              </div>
+            </details>
+          </span>
+          <span>Ln {position.line}, Col {position.column} · {position.lines} {position.lines === 1 ? 'line' : 'lines'}</span>
         </span>
       </div>
     </div>

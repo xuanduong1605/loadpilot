@@ -1,35 +1,28 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Icon } from '../../components/icon';
 import { Button, Notice, TextField } from '../../components/form-controls';
 import controls from '../../components/form-controls.module.css';
 import { useSystemScope } from '../../components/system-scope';
 import { api, mutate } from '../../lib/api';
 import type { TargetPage } from '../targets/types';
+import { diffLines, isValidPath, MAX_REQUESTS, mentionedPaths, renderScript, type ScriptRequest } from './script-source';
 import styles from './scenarios.module.css';
 
-type Check = { method: 'GET' | 'HEAD'; expectedStatus: number | null };
 type ScriptDraft = {
   source: string | null;
-  method: Check['method'] | null;
+  method: ScriptRequest['method'] | null;
   expectedStatus: number | null;
   errors: string[];
-  steps?: (Check & { path: string })[];
-  requestTimeoutMs?: number | null;
+  steps?: ScriptRequest[];
   resolvedPath?: string | null;
 };
+type Row = { id: number; method: ScriptRequest['method']; path: string; status: string };
+type Preview = { rows: Row[]; baseUrl: string; editorSource: string; version: string };
 const PAGE_SIZE = 20;
 
-function extractGoalPaths(goal: string): string[] {
-  const found: string[] = [];
-  const pattern = /(?:^|[\s"'`([,])(\/[^\s"'`)\],;:]*)/g;
-  for (const match of goal.matchAll(pattern)) {
-    let token = match[1];
-    while (token.length > 1 && /[.,;!?]$/.test(token)) token = token.slice(0, -1);
-    if (token !== '/' && !found.includes(token)) found.push(token);
-  }
-  return found;
-}
+const validStatus = (status: string) => !status || (/^\d{3}$/.test(status) && Number(status) >= 200 && Number(status) <= 599);
 
 export function ScriptDraftAssistant({ readSource, version, disabled, apply }: {
   readSource: () => string; version: string; disabled: boolean; apply: (source: string) => void;
@@ -41,20 +34,20 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply }: {
   const [targetsError, setTargetsError] = useState('');
   const [targetId, setTargetId] = useState('');
   const [timeout, setTimeoutValue] = useState('2000');
-  const [pathText, setPathText] = useState('');
   const [goal, setGoal] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [applied, setApplied] = useState(false);
-  const [preview, setPreview] = useState<{ draft: ScriptDraft; source: string; version: string }>();
+  const [preview, setPreview] = useState<Preview>();
   const preselected = useRef(false);
+  const nextRowId = useRef(1);
 
   const timeoutMs = Number(timeout);
   const validTimeout = /^\d+$/.test(timeout) && timeoutMs >= 1 && timeoutMs <= 120000;
-  const paths = pathText.split(/\r?\n/).map(path => path.trim()).filter(Boolean);
-  const invalidPaths = paths.length > 4 || paths.some(path => path.length > 512 || !/^\/(?!\/)[^?#\\\s]*$/.test(path) || path.split('/').some(seg => seg === '.' || seg === '..'));
-  const detectedPaths = extractGoalPaths(goal);
-  const missingDetectedPaths = detectedPaths.filter(p => !paths.includes(p));
+  const paths = mentionedPaths(goal);
+  const invalidPath = paths.find(path => !isValidPath(path));
+  const goalError = invalidPath
+    ? `Remove the query string, fragment or dot segment from ${invalidPath}.`
+    : paths.length > MAX_REQUESTS ? `Describe up to ${MAX_REQUESTS} paths. You have ${paths.length}.` : undefined;
 
   useEffect(() => {
     if (preselected.current || targetId) return;
@@ -78,11 +71,24 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply }: {
 
   const targets: TargetPage | undefined = extraTargets
     ?? (scopedTotal !== null ? { items: allSystems, total: scopedTotal, offset: 0, limit: allSystems.length } : undefined);
+  const target = targets?.items.find(item => item.id === targetId);
 
-  function clearPreview() { setPreview(undefined); setError(''); setApplied(false); }
+  const rowsValid = Boolean(preview?.rows.length && preview.rows.every(row => isValidPath(row.path) && validStatus(row.status)));
+  const draftSource = useMemo(() => preview && rowsValid && validTimeout
+    ? renderScript(preview.baseUrl, preview.rows.map(row => ({ method: row.method, path: row.path, expectedStatus: row.status ? Number(row.status) : null })), timeoutMs)
+    : '', [preview, rowsValid, validTimeout, timeoutMs]);
+  const replaces = Boolean(preview?.editorSource.trim());
+  const diff = useMemo(() => preview && draftSource && replaces ? diffLines(preview.editorSource, draftSource) : [], [preview, draftSource, replaces]);
+  const unchanged = replaces && Boolean(draftSource) && diff.every(line => line.kind === 'same');
+
+  function clearPreview() { setPreview(undefined); setError(''); }
+
+  function editRow(id: number, change: Partial<Row>) {
+    setPreview(current => current && { ...current, rows: current.rows.map(row => row.id === id ? { ...row, ...change } : row) });
+  }
 
   async function requestDraft() {
-    if (busy || disabled || !targetId || !goal.trim() || !validTimeout || invalidPaths) return;
+    if (busy || disabled || !target || !goal.trim() || !validTimeout || goalError) return;
     clearPreview(); setBusy(true);
     try {
       const draft = await mutate<ScriptDraft>('/api/assistant/script-draft', 'POST', {
@@ -92,21 +98,27 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply }: {
         setError(draft.errors.join(' ') || 'Assistant did not return a script draft.');
         return;
       }
-      setPreview({ draft, source: readSource(), version });
+      const requests: ScriptRequest[] = draft.steps?.length
+        ? draft.steps
+        : [{ method: draft.method ?? 'GET', path: draft.resolvedPath || '/', expectedStatus: draft.expectedStatus }];
+      setPreview({
+        rows: requests.map(request => ({ id: nextRowId.current++, method: request.method, path: request.path, status: request.expectedStatus ? String(request.expectedStatus) : '' })),
+        baseUrl: target.baseUrl, editorSource: readSource(), version,
+      });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not request a script draft.');
     } finally { setBusy(false); }
   }
 
   function useDraft() {
-    if (!preview?.draft.source) return;
-    if (preview.source !== readSource() || preview.version !== version) {
-      setPreview(undefined);
-      setError('The editor changed after this preview. Request a new draft to review it against your current work.');
+    if (!preview || !draftSource) return;
+    if (preview.editorSource !== readSource() || preview.version !== version) {
+      setPreview({ ...preview, editorSource: readSource(), version });
+      setError('The editor changed after this draft. The comparison below is now up to date; review it again.');
       return;
     }
-    apply(preview.draft.source);
-    setPreview(undefined); setApplied(true);
+    apply(draftSource);
+    clearPreview();
   }
 
   return (
@@ -126,77 +138,80 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply }: {
             onClick={() => setOffset(targets.items.length)}>Load more services</Button></div>}
       </div>
 
-      <TextField id="script-draft-timeout" label="Request timeout (ms)" inputMode="numeric" value={timeout} maxLength={6}
-        disabled={disabled || busy} error={timeout && !validTimeout ? 'Enter a whole number from 1 to 120000.' : undefined}
-        onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }}
-        onChange={event => { setTimeoutValue(event.target.value); clearPreview(); }} />
-
       <div className={controls.field}>
-        <label htmlFor="script-draft-goal">Describe GET or HEAD checks</label>
+        <label htmlFor="script-draft-goal">What should the script request?</label>
         <textarea id="script-draft-goal" className={controls.input} value={goal} readOnly={disabled || busy} rows={3} maxLength={2000}
-          placeholder="Example: GET /products and check for HTTP 200." aria-describedby="script-draft-sharing"
+          placeholder="GET /products and check for HTTP 200" aria-invalid={goalError ? true : undefined}
+          aria-describedby={goalError ? 'script-draft-goal-error' : 'script-draft-goal-hint'}
           onChange={event => { setGoal(event.target.value); clearPreview(); }} />
-        <span id="script-draft-sharing" className={controls.hint}>
-          AI Assistant · Uses only your goal and path count; your service URL and paths stay private in Loadpilot.
-        </span>
+        {goalError
+          ? <span id="script-draft-goal-error" className={controls.error}>{goalError}</span>
+          : <span id="script-draft-goal-hint" className={controls.hint}>
+            {goal.trim() && !paths.length && target ? <>No path yet, so this requests <code>{target.baseUrl}</code>. </> : 'GET and HEAD only. '}
+            Paths are replaced with placeholders before the AI sees this.
+          </span>}
       </div>
 
-      <div className={controls.field}>
-        <label htmlFor="script-draft-paths">Request paths on selected origin{paths.length ? ` (${paths.length})` : ' (leave blank only for base URL)'}</label>
-        <textarea id="script-draft-paths" className={controls.input} value={pathText} readOnly={disabled || busy} rows={2} maxLength={2051}
-          placeholder={'/actuator/health/readiness\n/products'} aria-invalid={invalidPaths || undefined} aria-describedby="script-draft-paths-help"
-          onChange={event => { setPathText(event.target.value); clearPreview(); }} />
-        <span id="script-draft-paths-help" className={controls.hint}>{invalidPaths
-          ? 'Up to 4 paths starting with /, no query strings, fragments, or dot segments.'
-          : 'One path per line. Loadpilot builds full URLs locally so your paths are never shared with the AI assistant.'}</span>
-        {missingDetectedPaths.length > 0 && (
-          <div className={styles.actions}>
-            <Button
-              className={styles.compactButton}
-              variant="secondary"
-              disabled={disabled || busy}
-              onClick={() => {
-                const merged = [...paths, ...missingDetectedPaths].slice(0, 4);
-                setPathText(merged.join('\n'));
-                clearPreview();
-              }}
-            >
-              Use detected path{missingDetectedPaths.length > 1 ? 's' : ''}: {missingDetectedPaths.join(', ')}
-            </Button>
-          </div>
-        )}
-      </div>
+      <TextField id="script-draft-timeout" className={styles.shortInput} label="Request timeout (ms)" inputMode="numeric" value={timeout} maxLength={6}
+        disabled={disabled || busy} error={!validTimeout ? 'Enter a whole number from 1 to 120000.' : undefined}
+        onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }}
+        onChange={event => setTimeoutValue(event.target.value)} />
 
       <div className={styles.actions}>
-        <Button className={styles.compactButton} variant="secondary" busy={busy}
-          disabled={disabled || !targetId || !validTimeout || !goal.trim() || invalidPaths} onClick={() => void requestDraft()}>
-          {busy ? 'Drafting…' : 'Preview script'}
+        <Button className={styles.compactButton} variant={preview ? 'secondary' : 'primary'} busy={busy}
+          disabled={disabled || !target || !validTimeout || !goal.trim() || Boolean(goalError)} onClick={() => void requestDraft()}>
+          {busy ? 'Drafting…' : preview ? 'Draft again' : 'Draft'}
         </Button>
       </div>
 
-      {error && <Notice title="Script preview unavailable" tone="error">{error}</Notice>}
+      {error && <Notice title={preview ? 'Editor changed' : 'No draft'} tone={preview ? 'warning' : 'error'}>{error}</Notice>}
 
-      {preview && <>
-        {preview.draft.steps?.length ? <div className={styles.scriptDraftSteps}>
-          <p className={styles.status}>
-            {preview.draft.steps.length} {preview.draft.steps.length === 1 ? 'request' : 'requests'} per iteration
-            {' · '}timeout {preview.draft.requestTimeoutMs ?? timeoutMs} ms
-          </p>
-          <ol aria-label="Proposed request order">{preview.draft.steps.map((step, index) => <li key={index}>
-            <strong>{step.method}</strong> <code>{step.path}</code> · HTTP {step.expectedStatus ?? '2xx–3xx'}
-          </li>)}</ol>
-        </div> : <p className={styles.status}>
-          <strong>{preview.draft.method}</strong>{' '}
-          <code>{preview.draft.resolvedPath ?? '/'}</code> (service base URL) · HTTP {preview.draft.expectedStatus ?? '2xx–3xx'} · timeout {preview.draft.requestTimeoutMs ?? timeoutMs} ms
-        </p>}
-        <pre className={styles.scriptDraftSource} aria-label="Proposed script source" tabIndex={0}>{preview.draft.source}</pre>
+      {preview && <section className={styles.draftResult} aria-label="Draft">
+        <fieldset className={styles.requestRows} disabled={disabled}>
+          <legend>Requests per iteration</legend>
+          {preview.rows.map((row, index) => (
+            <div key={row.id} className={styles.requestRow}>
+              <select className={controls.input} aria-label={`Request ${index + 1} method`} value={row.method}
+                onChange={event => editRow(row.id, { method: event.target.value as Row['method'] })}>
+                <option>GET</option><option>HEAD</option>
+              </select>
+              <input className={controls.input} aria-label={`Request ${index + 1} path`} value={row.path} spellCheck={false}
+                aria-invalid={!isValidPath(row.path) || undefined} onChange={event => editRow(row.id, { path: event.target.value.trim() })} />
+              <input className={controls.input} aria-label={`Request ${index + 1} expected status, blank for any 2xx or 3xx`} value={row.status}
+                inputMode="numeric" maxLength={3} placeholder="2xx–3xx" aria-invalid={!validStatus(row.status) || undefined}
+                onChange={event => editRow(row.id, { status: event.target.value.trim() })} />
+              <button type="button" className={styles.closeTray} aria-label={`Remove request ${index + 1}`} disabled={preview.rows.length === 1}
+                onClick={() => setPreview({ ...preview, rows: preview.rows.filter(item => item.id !== row.id) })}>
+                <Icon name="close" width={13} height={13} />
+              </button>
+            </div>
+          ))}
+          {!rowsValid && <span className={controls.error} role="alert">Paths start with / and have no query string. A status is 200 to 599, or blank.</span>}
+          {preview.rows.length < MAX_REQUESTS && (
+            <div><Button className={styles.compactButton} variant="secondary"
+              onClick={() => setPreview({ ...preview, rows: [...preview.rows, { id: nextRowId.current++, method: 'GET', path: '/', status: '200' }] })}>
+              <Icon name="plus" width={13} height={13} />Add request
+            </Button></div>
+          )}
+        </fieldset>
+
+        {draftSource && <>
+          <pre className={styles.scriptDraftSource} aria-label={replaces ? 'Changes to the editor script' : 'Drafted script'} tabIndex={0}>
+            {replaces
+              ? diff.map((line, index) => <span key={index} className={styles.diffLine} data-kind={line.kind}>
+                <span className={styles.diffMark}>{line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : ' '}</span>{line.text}{'\n'}
+              </span>)
+              : draftSource}
+          </pre>
+          {unchanged && <p className={styles.status}>This draft matches the script in the editor.</p>}
+        </>}
         <div className={styles.actions}>
-          <Button className={styles.compactButton} disabled={disabled} onClick={useDraft}>Use in editor</Button>
+          <Button className={styles.compactButton} disabled={disabled || !draftSource || unchanged} onClick={useDraft}>
+            {replaces ? 'Replace whole script' : 'Use this script'}
+          </Button>
           <Button className={styles.compactButton} variant="secondary" onClick={clearPreview}>Discard</Button>
         </div>
-      </>}
-
-      {applied && <p className={styles.status} role="status">Applied — save and check to approve.</p>}
+      </section>}
     </div>
   );
 }

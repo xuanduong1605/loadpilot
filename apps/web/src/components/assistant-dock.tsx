@@ -11,6 +11,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { confirmLeave } from '../lib/unsaved-changes';
 import type { Conversation } from '../features/ai-assistant/assistant-data';
 import type { LoadProfile } from '../features/experiments/load-profile';
 import type { SettingsChange, SettingsSnapshot } from '../features/experiments/settings-assistant';
@@ -229,6 +230,7 @@ export function AssistantDockProvider({ children }: { children: ReactNode }) {
 
   const openFullPage = useCallback(() => {
     if (pageBridge && mode === 'page') return;
+    if (!confirmLeave()) return;
     const draft = draftRef.current.trim();
     if (draft) {
       try {

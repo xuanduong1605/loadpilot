@@ -22,9 +22,11 @@ import java.net.URI;
 import java.security.Principal;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -63,21 +65,39 @@ class AssistantScriptDraft {
     }
     private record Check(String method, Integer expectedStatus) {}
 
-    private static final Pattern GOAL_PATH_TOKEN = Pattern.compile("(?<=^|[\\s\"'`(\\[,])(/[^\\s\"'`)\\],;:]*)");
+    private static final Pattern GOAL_PATH_TOKEN = Pattern.compile("(?<=^|[\\s\"'`(\\[,;:=>])(/[^\\s\"'`)\\],;]*)");
 
     static List<String> extractMentionedPaths(String goal) {
         if (goal == null || goal.isBlank()) return List.of();
         var matcher = GOAL_PATH_TOKEN.matcher(goal);
         var found = new ArrayList<String>();
         while (matcher.find()) {
-            String token = matcher.group(1);
-            while (token.length() > 1 && (token.endsWith(".") || token.endsWith(",") || token.endsWith(";")
-                    || token.endsWith("!") || token.endsWith("?") || token.endsWith(":"))) {
-                token = token.substring(0, token.length() - 1);
-            }
+            String token = trimSentenceEnd(matcher.group(1));
             if (!found.contains(token)) found.add(token);
         }
         return List.copyOf(found);
+    }
+
+    private static String trimSentenceEnd(String token) {
+        int end = token.length();
+        while (end > 1 && ".,;!?:".indexOf(token.charAt(end - 1)) >= 0) end--;
+        return token.substring(0, end);
+    }
+
+    /** The provider sees "path 1", never the path itself. Call after validateMentionedPaths. */
+    static String withoutPaths(String goal, List<String> paths) {
+        String redacted = GOAL_PATH_TOKEN.matcher(goal).replaceAll(match -> {
+            String token = trimSentenceEnd(match.group(1));
+            int index = paths.indexOf(token);
+            return Matcher.quoteReplacement((index < 0 ? "the base path" : "path " + (index + 1))
+                    + match.group(1).substring(token.length()));
+        });
+        // Paths attached to other text do not match the token pattern above.
+        for (String path : paths.stream().filter(path -> path.length() > 1)
+                .sorted(Comparator.comparingInt(String::length).reversed()).toList()) {
+            redacted = redacted.replace(path, "path " + (paths.indexOf(path) + 1));
+        }
+        return redacted;
     }
 
     private static void validateMentionedPaths(String goal, URI base, List<String> explicitPaths) {
@@ -137,7 +157,7 @@ class AssistantScriptDraft {
         URI base = URI.create(target.baseUrl());
         validateMentionedPaths(goal, base, paths);
         List<String> urls = paths.isEmpty() ? List.of(target.baseUrl()) : paths.stream().map(path -> resolvePath(base, path)).toList();
-        String response = suggestions.proposeScript(operator.getName(), goal, schema(paths.size())).require("Continue editing manually or try again later.");
+        String response = suggestions.proposeScript(operator.getName(), withoutPaths(goal, paths), schema(paths.size())).require("Continue editing manually or try again later.");
         try {
             JsonNode proposal = json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
                     DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(response);

@@ -3,6 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api } from '../lib/api';
+import { confirmLeave } from '../lib/unsaved-changes';
 import {
   applyCompactLayout,
   getCompactLayout,
@@ -167,7 +168,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     onClose();
     if (item.action) {
       item.action();
-    } else if (item.href) {
+    } else if (item.href && confirmLeave()) {
       router.push(item.href);
     }
   }

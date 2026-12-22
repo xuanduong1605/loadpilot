@@ -92,6 +92,8 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
   const [pickerOpen, setPickerOpen] = useState(false);
   const dock = useAssistantDock();
   const { toggle: toggleDock } = dock;
+  // A page tool such as Draft with AI has its own button, so only chat lights up the Assistant toggle.
+  const chatOpen = dock.visible && !(dock.mode === 'page' && dock.pageBridge);
   const onAssistantPage = pathname === '/assistant' || pathname.startsWith('/assistant/');
   // Assistant has its own thread list, so the sidebar starts collapsed there and returns to the user's choice elsewhere.
   const expanded = onAssistantPage ? assistantPreference ?? false : preference ?? wide;
@@ -305,7 +307,6 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
         >
           <Icon name="search" width={15} height={15} />
           <span className={styles.searchLabel}>Search resources, runs, pages…</span>
-          <kbd className={styles.shortcutHint} aria-hidden="true">Ctrl+K</kbd>
         </button>
 
         <div className={styles.accountArea}>
@@ -314,15 +315,14 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
               id="assistant-dock-toggle"
               type="button"
               className={styles.assistantToggle}
-              aria-label={dock.visible ? 'Close AI Assistant side panel' : 'Open AI Assistant side panel'}
-              aria-pressed={dock.visible}
+              aria-label={chatOpen ? 'Close AI Assistant side panel' : 'Open AI Assistant side panel'}
+              aria-pressed={chatOpen}
               aria-controls={dock.visible ? 'assistant-dock-panel' : undefined}
               title="Toggle AI Assistant (Ctrl+I)"
-              onClick={dock.toggle}
+              onClick={() => { if (dock.visible && !chatOpen) dock.setMode('chat'); else dock.toggle(); }}
             >
               <Icon name="panelRight" width={15} height={15} />
               <span className={styles.assistantToggleLabel}>Assistant</span>
-              <kbd className={styles.shortcutHint} aria-hidden="true">Ctrl+I</kbd>
             </button>
           )}
           <ThemeToggle className={styles.themeToggle} />

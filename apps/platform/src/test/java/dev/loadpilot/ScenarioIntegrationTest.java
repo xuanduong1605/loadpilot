@@ -86,6 +86,14 @@ class ScenarioIntegrationTest {
         }
         var checked = mvc.perform(post("/api/scenarios/" + id + "/versions/1/validation").with(csrf()).contentType("application/json").content(request.toString()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.policyAccepted").value(true)).andExpect(jsonPath("$.runtimeCheckRequired").value(true)).andReturn();
+        assertThat(json.readTree(checked.getResponse().getContentAsString()).has("execution")).isFalse();
+        UUID target = UUID.randomUUID();
+        db.update("INSERT INTO registered_target(id,name,base_url,environment,namespace,deployment,container) VALUES (?,?,'https://check-fixture.invalid','STAGING','fixture','api','api')", target, "Check fixture " + target);
+        var forService = request.deepCopy().put("targetId", target.toString());
+        mvc.perform(post("/api/scenarios/" + id + "/versions/1/validation").with(csrf()).contentType("application/json").content(forService.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.execution.targetName").value("Check fixture " + target)).andExpect(jsonPath("$.execution.accepted").isBoolean());
+        forService.put("targetId", UUID.randomUUID().toString());
+        mvc.perform(post("/api/scenarios/" + id + "/versions/1/validation").with(csrf()).contentType("application/json").content(forService.toString())).andExpect(status().isNotFound());
         String validationId = json.readTree(checked.getResponse().getContentAsString()).get("id").asText();
         var approval = json.createObjectNode().put("validationId", validationId).put("sha256", saved.get("sha256").asText()).put("acknowledged", false);
         mvc.perform(post("/api/scenarios/" + id + "/versions/1/approval").with(csrf()).contentType("application/json").content(approval.toString())).andExpect(status().isBadRequest());
@@ -105,7 +113,7 @@ class ScenarioIntegrationTest {
         mvc.perform(get("/api/scenarios/" + id)).andExpect(jsonPath("$.approved").value(false));
         mvc.perform(get("/api/scenarios/" + id + "/latest-approved")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.version").value(1)).andExpect(jsonPath("$.approved").value(true));
-        assertThat(db.queryForObject("SELECT count(*) FROM scenario_validation WHERE scenario_id=?::uuid", Integer.class, id)).isEqualTo(1);
+        assertThat(db.queryForObject("SELECT count(*) FROM scenario_validation WHERE scenario_id=?::uuid", Integer.class, id)).isEqualTo(2);
         mvc.perform(post("/api/scenarios/" + id + "/versions/2/approval").with(csrf()).contentType("application/json").content(approval.toString())).andExpect(status().isConflict());
         var second = json.readTree(mvc.perform(get("/api/scenarios/" + id)).andReturn().getResponse().getContentAsString());
         request.put("sha256", second.get("sha256").asText());

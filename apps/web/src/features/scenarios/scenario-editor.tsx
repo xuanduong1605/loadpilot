@@ -12,21 +12,18 @@ import { useAssistantDock, useAssistantPageBridge } from '../../components/assis
 import { Icon } from '../../components/icon';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
 import controls from '../../components/form-controls.module.css';
+import { useSystemScope } from '../../components/system-scope';
+import { useUnsavedChanges } from '../../lib/unsaved-changes';
+import { originOf, renderScript, scriptOrigins } from './script-source';
 
 type Version = { scenarioId: string; name: string; version: number; source: string; sha256: string; createdBy: string; createdAt: string; approved: boolean };
-type ScriptReview = { id: string; version: number; sha256: string; syntaxValid: boolean; policyAccepted: boolean; policyVersion: string; parserVersion: string; runtimeCheckRequired: boolean; findings: { code: string; message: string; line: number; column: number }[] };
+type Finding = { code: string; message: string; line: number; column: number };
+type ScriptReview = { id: string; version: number; sha256: string; syntaxValid: boolean; policyAccepted: boolean; policyVersion: string; parserVersion: string; runtimeCheckRequired: boolean; findings: Finding[]; execution?: { targetName: string; accepted: boolean; findings: Finding[] } };
 
+const TEMPLATE_TIMEOUT_MS = 2000;
 const starterTemplates = [
-  {
-    id: 'health-check',
-    label: 'GET health check',
-    source: `import http from 'k6/http';\nimport { check, sleep } from 'k6';\n\nexport default function () {\n  const res = http.get(__ENV.TARGET_URL + '/health');\n  check(res, { 'status 200': (r) => r.status === 200 });\n  sleep(0.2);\n}\n`,
-  },
-  {
-    id: 'browse-api',
-    label: 'API browse flow',
-    source: `import http from 'k6/http';\nimport { check, sleep } from 'k6';\n\nexport default function () {\n  const res = http.get(__ENV.TARGET_URL + '/products');\n  check(res, { 'status is 200': (r) => r.status === 200 });\n  sleep(0.5);\n}\n`,
-  },
+  { id: 'health-check', label: 'GET health check', path: '/health' },
+  { id: 'browse-api', label: 'GET product list', path: '/products' },
 ];
 
 export function ScenarioEditor() {
@@ -50,6 +47,8 @@ export function ScenarioEditor() {
   const [trayDismissed, setTrayDismissed] = useState(false);
   const [appliedNotice, setAppliedNotice] = useState('');
   const dock = useAssistantDock();
+  const { systems, scopedSystems, selectedSystem, loading: systemsLoading } = useSystemScope();
+  const formRef = useRef<HTMLFormElement>(null);
   const { close: closeDock, openPageAction } = dock;
   const nameInputRef = useRef<HTMLInputElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
@@ -59,6 +58,25 @@ export function ScenarioEditor() {
 
   const sourceBytes = new TextEncoder().encode(source).length;
   const tooLarge = sourceBytes > 65536;
+
+  // A script names its service only through the literal URLs it requests.
+  const origins = useMemo(() => scriptOrigins(source), [source]);
+  const matchedSystem = systems.find(system => origins.includes(originOf(system.baseUrl) ?? ''));
+  const defaultSystem = selectedSystem ?? scopedSystems[0] ?? systems[0];
+  const checkSystem = origins.length ? matchedSystem : defaultSystem;
+
+  useUnsavedChanges(dirty, 'This script has unsaved changes. Leave without saving?');
+
+  const canSave = dirty && Boolean(source.trim()) && !tooLarge && !busy;
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== 's') return;
+      event.preventDefault();
+      if (canSave && !event.repeat) formRef.current?.requestSubmit();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canSave]);
 
   function accept(value: Version, latestVersion: number) {
     setReview(undefined);
@@ -141,7 +159,7 @@ export function ScenarioEditor() {
     if (!current || dirty) return;
     setBusy(true); setError(''); setReview(undefined); setAcknowledged(false); setTrayDismissed(false);
     try {
-      setReview(await mutate<ScriptReview>(`/api/scenarios/${current.scenarioId}/versions/${current.version}/validation`, 'POST', { sha256: current.sha256 }));
+      setReview(await mutate<ScriptReview>(`/api/scenarios/${current.scenarioId}/versions/${current.version}/validation`, 'POST', { sha256: current.sha256, targetId: checkSystem?.id }));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Cannot check script.');
     } finally { setBusy(false); }
@@ -175,8 +193,8 @@ export function ScenarioEditor() {
     setSource(next);
     edit();
     setAppliedNotice(hasCurrentRef.current
-      ? 'AI script applied to editor. Save this new version, then run Check & approve.'
-      : 'AI script applied to editor. Name and save the script, then run Check & approve.');
+      ? 'Save it as a new version, then run Check & approve.'
+      : 'Name and save the script, then run Check & approve.');
     closeDock({ restoreFocus: false });
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
@@ -188,7 +206,7 @@ export function ScenarioEditor() {
 
   const scriptBridge = useMemo(() => ({
     kind: 'script' as const,
-    title: 'Draft script',
+    title: 'Draft with AI',
     readSource: () => sourceRef.current,
     version: `${current?.scenarioId ?? 'new'}:${current?.version ?? 0}`,
     disabled: busy,
@@ -197,28 +215,34 @@ export function ScenarioEditor() {
   useAssistantPageBridge(scriptBridge);
 
   const isSavedClean = Boolean(current && !dirty);
-  const checkPassed = Boolean(review?.syntaxValid && review?.policyAccepted);
+  const staticPassed = Boolean(review?.syntaxValid && review?.policyAccepted);
+  const checkPassed = staticPassed && review?.execution?.accepted !== false;
+  const findings = (staticPassed ? review?.execution?.findings : review?.findings) ?? [];
   const isApproved = Boolean(current?.approved && !dirty);
 
   const badgeTone = dirty ? 'warning' : isApproved ? 'success' : current ? 'warning' : 'neutral';
   const badgeLabel = dirty ? 'Unsaved changes' : isApproved ? 'Approved' : current ? 'Unapproved' : 'New';
 
-  const showOutputTray = !trayDismissed && (Boolean(error) || tooLarge || (Boolean(review) && !(checkPassed && current?.approved)));
-  const safeFileName = `${(name.trim() || 'untitled').replace(/\s+/g, '-').replace(/\.js$/i, '')}.js`;
+  const showOutputTray = !trayDismissed && (Boolean(error) || tooLarge || Boolean(review));
+  const requestSummary = matchedSystem ? `sends requests to ${matchedSystem.name}`
+    : origins.length && !systemsLoading ? `sends requests to ${origins[0]}, which is not a registered service` : '';
+  const summary = [
+    current && `Version ${current.version}`,
+    current?.createdAt && `edited ${formatRelativeTime(current.createdAt, '').replace(/^[TY]/, first => first.toLowerCase())}`,
+    requestSummary,
+  ].filter(Boolean).join(' · ');
 
   return <>
     <PageHeading
       title={current ? current.name : 'New script'}
-      breadcrumbs={[
-        { label: 'Scripts', href: '/scenarios/' },
-        { label: current ? current.name : 'New script' },
-      ]}
+      description={summary || undefined}
+      breadcrumbs={[{ label: 'Scripts', href: '/scenarios/' }]}
       actions={
         <>
           <StatusBadge tone={badgeTone}>{badgeLabel}</StatusBadge>
           {isApproved && current && (
             <Link
-              className={isApproved && !dirty ? controls.button : `${controls.button} ${controls.secondary}`}
+              className={controls.button}
               href={`/experiments/new/?scenario=${encodeURIComponent(current.scenarioId)}&version=${encodeURIComponent(String(current.version))}`}
             >
               Use in experiment <Icon name="arrow" width={14} height={14} />
@@ -228,23 +252,10 @@ export function ScenarioEditor() {
       }
     />
 
-    <form className={styles.workbench} data-script-editor onSubmit={save} aria-busy={busy}>
+    <form ref={formRef} className={styles.workbench} data-script-editor onSubmit={save} aria-busy={busy}>
       <div className={styles.ideActionBar}>
         <div className={styles.ideIdentity}>
-          {current ? (
-            <>
-              <span className={styles.versionPill}>v{current.version}</span>
-              {current.createdAt && (
-                <time
-                  className={styles.countNote}
-                  dateTime={current.createdAt}
-                  title={`Last edited ${new Date(current.createdAt).toLocaleString()}`}
-                >
-                  Edited {formatRelativeTime(current.createdAt, '')}
-                </time>
-              )}
-            </>
-          ) : (
+          {!current && (
             <div className={styles.nameFieldWrap}>
               <label className={styles.srOnly} htmlFor="scenario-name">Script name</label>
               <input
@@ -289,7 +300,7 @@ export function ScenarioEditor() {
           <button
             type="button"
             className={styles.drawerToggle}
-            aria-pressed={dock.visible && dock.mode === 'page'}
+            aria-expanded={dock.visible && dock.mode === 'page'}
             onClick={() => {
               if (dock.visible && dock.mode === 'page') {
                 dock.close();
@@ -327,8 +338,8 @@ export function ScenarioEditor() {
 
       {!current && !source.trim() && (
         <div className={styles.templateStrip} role="region" aria-label="Starter templates">
-          <span>Start from a template:</span>
-          {starterTemplates.map(template => (
+          <span>{defaultSystem ? `Start from a template for ${defaultSystem.name}:` : systemsLoading ? 'Loading services…' : 'Add a service to start from a template.'}</span>
+          {defaultSystem && starterTemplates.map(template => (
             <button
               key={template.id}
               type="button"
@@ -336,7 +347,7 @@ export function ScenarioEditor() {
               disabled={busy}
               onClick={() => {
                 if (!name.trim()) setName(template.id);
-                editSource(template.source);
+                editSource(renderScript(defaultSystem.baseUrl, [{ method: 'GET', path: template.path, expectedStatus: 200 }], TEMPLATE_TIMEOUT_MS));
               }}
             >
               <Icon name="scenarios" width={13} height={13} />
@@ -351,8 +362,6 @@ export function ScenarioEditor() {
           <CodeEditor
             value={source}
             disabled={busy}
-            fileName={safeFileName}
-            dirty={dirty}
             sourceSize={`${sourceBytes.toLocaleString()} / 65,536 B`}
             onChange={editSource}
             tray={showOutputTray ? (
@@ -360,7 +369,7 @@ export function ScenarioEditor() {
                 <div className={styles.outputHead}>
                   <span className={styles.outputTitle}>
                     <Icon name={checkPassed && !error && !tooLarge ? 'checkCircle' : 'terminal'} width={14} height={14} />
-                    <span>{review ? (checkPassed ? 'Static checks passed' : `Check findings (${review.findings.length})`) : 'Output'}</span>
+                    <span>{review ? (checkPassed ? 'Check passed' : `Check failed (${findings.length})`) : 'Output'}</span>
                   </span>
                   <button
                     type="button"
@@ -381,9 +390,24 @@ export function ScenarioEditor() {
 
                   {error && <Notice title="Action failed" tone="error">{error}</Notice>}
 
-                  {review && !checkPassed && review.findings.length > 0 && (
+                  {review && checkPassed && (
+                    <p className={styles.status} role="status">
+                      {review.execution
+                        ? `Static check and execution rules passed for ${review.execution.targetName}. An experiment also applies its own request timeout limit.`
+                        : `Static check passed. Execution rules were not checked because ${origins.length ? `no registered service matches ${origins[0]}` : 'there is no service to check against'}.`}
+                      {current?.approved && ' This version is already approved.'}
+                    </p>
+                  )}
+
+                  {review && staticPassed && !checkPassed && (
+                    <p className={styles.status} role="alert">
+                      This script cannot run against {review.execution?.targetName}. Fix these before approving.
+                    </p>
+                  )}
+
+                  {review && !checkPassed && findings.length > 0 && (
                     <ul className={styles.findingsList}>
-                      {review.findings.map((finding, index) => (
+                      {findings.map((finding, index) => (
                         <li key={index}>
                           <span className={styles.findingLoc}>Ln {finding.line}, Col {finding.column}</span>
                           <span>{finding.message}</span>

@@ -517,12 +517,13 @@ class AssistantIntegrationTest {
 
         // Matching explicit path succeeds and constructs exact local URL
         String goal = "GET /actuator/health/readiness and check for HTTP 200.";
-        when(provider.proposeScript(eq(goal), any())).thenReturn("{\"steps\":[{\"method\":\"GET\",\"expectedStatus\":200}]}");
+        when(provider.proposeScript(eq("GET path 1 and check for HTTP 200."), any())).thenReturn("{\"steps\":[{\"method\":\"GET\",\"expectedStatus\":200}]}");
         mvc.perform(scriptDraft(goal, target, 2000, List.of("/actuator/health/readiness")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.requestTimeoutMs").value(2000))
                 .andExpect(jsonPath("$.steps[0].path").value("/actuator/health/readiness"))
                 .andExpect(jsonPath("$.source", containsString("https://draft-fixture.invalid/actuator/health/readiness")));
+        verify(provider, never()).proposeScript(contains("actuator"), any());
     }
 
     private MockHttpServletRequestBuilder scriptDraft(String goal, UUID target, Number timeout) throws Exception {

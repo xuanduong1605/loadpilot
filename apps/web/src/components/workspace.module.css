@@ -243,19 +243,6 @@
   white-space: nowrap;
 }
 
-.shortcutHint {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 5px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface-subtle);
-  color: var(--muted);
-  font: 500 0.6875rem/1.3 var(--mono);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
 .accountArea {
   display: flex;
   align-items: center;
@@ -494,7 +481,6 @@
 
 @media (max-width: 960px) {
   .systemTrigger { max-width: 150px; }
-  .shortcutHint { display: none; }
 }
 
 @media (max-width: 760px) {
