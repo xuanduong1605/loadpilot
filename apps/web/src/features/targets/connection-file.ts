@@ -10,6 +10,12 @@ export type BundleInputFile = { name: string; text: string };
 
 export type ImportedConnectionBundle =
   | {
+      kind: 'access-v1';
+      namespace: string;
+      connection: ConnectionValues;
+      prometheusAuthMode: PrometheusAuthMode;
+    }
+  | {
       kind: 'legacy-v1';
       system: TargetInput;
       connection: ConnectionValues;
@@ -231,7 +237,28 @@ export function readWorkerInspectionBundle(files: BundleInputFile[]): Extract<Im
   };
 }
 
-/** Auto-detects either a bootstrap-inspection.py multi-file bundle or a legacy single-file loadpilot-connection-v1 JSON. */
+const ACCESS_FILE_KEYS = ['format', 'namespace', 'kubernetesUrl', 'kubernetesToken', 'kubernetesCaData'];
+
+/** The file written by the setup command shown under Connect cluster. */
+function readAccessFile(root: Record<string, unknown>): Extract<ImportedConnectionBundle, { kind: 'access-v1' }> {
+  const invalid = () => new Error('This connection file is incomplete. Run the setup command again, then choose the new file.');
+  if (Object.keys(root).length !== ACCESS_FILE_KEYS.length
+    || ACCESS_FILE_KEYS.some(key => typeof root[key] !== 'string')) throw invalid();
+  const file = root as Record<string, string>;
+  const kubernetesToken = file.kubernetesToken.trim();
+  if (!DNS_LABEL.test(file.namespace) || kubernetesToken.length > 8192 || !BEARER_TOKEN.test(kubernetesToken)) throw invalid();
+  if (file.kubernetesUrl.length > 2048 || parseUrl(file.kubernetesUrl, true, invalid).pathname !== '/') throw invalid();
+  let ca: string;
+  try { ca = atob(file.kubernetesCaData.trim()); } catch { throw invalid(); }
+  return {
+    kind: 'access-v1',
+    namespace: file.namespace,
+    prometheusAuthMode: 'INDEPENDENT',
+    connection: { ...emptyConnection, kubernetesUrl: file.kubernetesUrl, kubernetesToken, kubernetesCa: validateCaPem(ca) },
+  };
+}
+
+/** Auto-detects the setup command's file, a bootstrap-inspection.py multi-file bundle or a legacy single-file loadpilot-connection-v1 JSON. */
 export function importConnectionBundleFiles(files: BundleInputFile[]): ImportedConnectionBundle {
   if (!files.length) {
     throw new Error('Select a Loadpilot connection file or bootstrap inspection bundle.');
@@ -250,6 +277,10 @@ export function importConnectionBundleFiles(files: BundleInputFile[]): ImportedC
     peek = null;
   }
 
+  if (peek?.format === 'loadpilot-access-v1') {
+    if (new TextEncoder().encode(jsonFile.text).length > CONNECTION_FILE_LIMIT) throw new Error('Connection files must be 32 KiB or smaller.');
+    return readAccessFile(peek);
+  }
   if (peek && peek.schemaVersion === 1) {
     return readWorkerInspectionBundle(files);
   }

@@ -47,7 +47,11 @@ export function ConnectionForm({ target, connection, policy, onSaved, onCancel }
         setExpectedServiceAccountUid(imported.serviceAccountUid);
         setBundleTokenExpiresAt(imported.tokenExpiresAt);
       } else {
-        if (imported.system.namespace !== target.namespace || imported.system.deployment !== target.deployment || imported.system.container !== target.container)
+        if (imported.kind === 'access-v1') {
+          if (imported.namespace !== target.namespace) {
+            throw new Error(`This file is for namespace "${imported.namespace}", but this service is in "${target.namespace}".`);
+          }
+        } else if (imported.system.namespace !== target.namespace || imported.system.deployment !== target.deployment || imported.system.container !== target.container)
           throw new Error('This connection file selects a different workload. Choose the file for this service.');
         setValues(imported.connection);
         setPrometheusAuthMode(imported.prometheusAuthMode);

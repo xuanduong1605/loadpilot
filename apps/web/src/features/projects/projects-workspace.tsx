@@ -10,11 +10,12 @@ import { useSystemScope } from '../../components/system-scope';
 import { ApiError, api, mutate } from '../../lib/api';
 import { formatUtcDateTime } from '../../lib/format';
 import { cleanUserMessage } from '../../lib/user-errors';
-import { CONNECTION_FILE_LIMIT, readConnectionFile } from '../targets/connection-file';
+import { CONNECTION_FILE_LIMIT, importConnectionBundleFiles } from '../targets/connection-file';
 import type { ConnectionPolicy, InspectionRenewalResult, PrometheusAuthMode } from '../targets/connection-types';
 import { isDnsLabel, isValidBearerToken, validateEndpointUrl, validatePemCertificate } from '../targets/registration-validation';
 import { credentialTransportEligibility, SECURE_TRANSPORT_REJECTION_MESSAGE } from '../targets/transport-eligibility';
 import { ClusterOnboardingWizard } from './cluster-onboarding-wizard';
+import { RenewalPanel } from './renewal-panel';
 import { removeStoredProject, saveProjectMeta, type Project } from './project-store';
 import styles from './projects.module.css';
 
@@ -58,6 +59,8 @@ function projectConnectionBadge(project: Project): { label: string; tone: 'succe
   };
 }
 
+const CONNECT_BUTTON = 'projects-connect-cluster';
+
 export function ProjectsWorkspace() {
   const router = useRouter();
   const params = useSearchParams();
@@ -82,11 +85,16 @@ export function ProjectsWorkspace() {
   const [confirmDeleteNs, setConfirmDeleteNs] = useState<string | null>(null);
 
   // Connect-once cluster onboarding wizard
-  const [wizardState, setWizardState] = useState<{ open: boolean; project?: Project | null; mode: 'onboard' | 'migrate' }>({
-    open: params.get('wizard') === '1',
-    project: null,
-    mode: 'onboard',
-  });
+  // The address holds what is open, so refresh, Back and Forward all work.
+  const wizardOpen = params.get('wizard') === '1';
+  const renewing = params.get('mode') === 'renew';
+  const returnFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (wizardOpen || !returnFocus.current) return;
+    const opener = document.getElementById(returnFocus.current) ?? document.getElementById(CONNECT_BUTTON);
+    returnFocus.current = null;
+    opener?.focus();
+  }, [wizardOpen]);
 
   // Shared Project Cluster & Worker connection drawer
   const [connectNs, setConnectNs] = useState<string | null>(null);
@@ -176,7 +184,6 @@ export function ProjectsWorkspace() {
   function openConnect(project: Project) {
     setCreating(false);
     setEditingNs(null);
-    setWizardState({ open: false, project: null, mode: 'onboard' });
     setConnectNs(project.namespace);
     setKubeUrl(project.clusterUrl ?? '');
     setKubeToken('');
@@ -316,7 +323,7 @@ export function ProjectsWorkspace() {
       return;
     }
     try {
-      const parsed = readConnectionFile(await file.text());
+      const parsed = importConnectionBundleFiles([{ name: file.name, text: await file.text() }]);
       setKubeUrl(parsed.connection.kubernetesUrl);
       setKubeCa(parsed.connection.kubernetesCa);
       setKubeToken(parsed.connection.kubernetesToken);
@@ -418,6 +425,30 @@ export function ProjectsWorkspace() {
     }
   }
 
+  const wizardNamespace = params.get('project');
+  const wizardProject = projects.find(project => project.namespace === wizardNamespace);
+
+  function openWizard(openerId: string, namespace?: string, mode?: 'renew') {
+    setCreating(false);
+    setEditingNs(null);
+    setConnectNs(null);
+    returnFocus.current = openerId;
+    const target = namespace ? `&project=${encodeURIComponent(namespace)}` : '';
+    router.push(`/projects/?wizard=1${mode ? `&mode=${mode}` : ''}${target}`, { scroll: false });
+  }
+
+  /** Choosing services is a new history entry, so the browser's Back button returns to the first step. */
+  function showWizardStep(step: 'connect' | 'services', namespace: string) {
+    const address = `/projects/?wizard=1&project=${encodeURIComponent(namespace)}${step === 'services' ? '&step=services' : ''}`;
+    if (step === 'services') router.push(address, { scroll: false });
+    else router.replace(address, { scroll: false });
+  }
+
+  function closeWizard() {
+    returnFocus.current ??= CONNECT_BUTTON;
+    router.replace('/projects/', { scroll: false });
+  }
+
   const showingForm = creating || Boolean(editingNs);
 
   return (
@@ -432,9 +463,9 @@ export function ProjectsWorkspace() {
               : undefined
         }
         actions={
-          !showingForm && !wizardState.open && (
+          !showingForm && !wizardOpen && (
             <div className={styles.formActions}>
-              <Button onClick={() => { setCreating(false); setEditingNs(null); setConnectNs(null); setWizardState({ open: true, project: null, mode: 'onboard' }); }}>
+              <Button id={CONNECT_BUTTON} onClick={() => openWizard(CONNECT_BUTTON)}>
                 <Icon name="activity" width={15} height={15} />Connect cluster
               </Button>
               <Button variant="secondary" onClick={openCreate}>
@@ -445,11 +476,23 @@ export function ProjectsWorkspace() {
         }
       />
 
-      {wizardState.open ? (
+      {wizardOpen && loading && projects.length === 0 ? (
+        <p role="status">Loading projects…</p>
+      ) : wizardOpen && renewing && wizardProject?.hasClusterConnection ? (
+        <RenewalPanel
+          project={wizardProject}
+          onReplaceAccess={() => router.replace(`/projects/?wizard=1&project=${encodeURIComponent(wizardProject.namespace)}`, { scroll: false })}
+          onClose={closeWizard}
+        />
+      ) : wizardOpen ? (
         <ClusterOnboardingWizard
-          initialProject={wizardState.project}
-          mode={wizardState.mode}
-          onClose={() => setWizardState({ open: false, project: null, mode: 'onboard' })}
+          initialProject={wizardProject}
+          projects={projects}
+          resumeNamespace={params.get('step') === 'services' ? params.get('project') : null}
+          policy={policy}
+          addressStep={params.get('step') === 'services' ? 'services' : 'connect'}
+          onStep={showWizardStep}
+          onClose={closeWizard}
           onComplete={ns => {
             setSelectedProjectNamespace(ns);
             refresh();
@@ -520,7 +563,7 @@ export function ProjectsWorkspace() {
             <section className={styles.emptyPanel}>
               <h2>No projects yet</h2>
               <div className={styles.formActions}>
-                <Button onClick={() => setWizardState({ open: true, project: null, mode: 'onboard' })}>
+                <Button onClick={() => openWizard(CONNECT_BUTTON)}>
                   <Icon name="activity" width={15} height={15} />Connect cluster
                 </Button>
                 <Button variant="secondary" onClick={openCreate}>
@@ -639,16 +682,18 @@ export function ProjectsWorkspace() {
                                   {!project.hasClusterConnection ? (
                                     <button
                                       type="button"
+                                      id={`connect-${project.namespace}`}
                                       className={styles.actionBtn}
-                                      onClick={() => setWizardState({ open: true, project, mode: 'onboard' })}
+                                      onClick={() => openWizard(`connect-${project.namespace}`, project.namespace)}
                                     >
-                                      <Icon name="activity" width={13} height={13} />Connect wizard
+                                      <Icon name="activity" width={13} height={13} />Connect cluster
                                     </button>
                                   ) : !project.inspectionAutoRenewable ? (
                                     <button
                                       type="button"
+                                      id={`renew-${project.namespace}`}
                                       className={styles.actionBtn}
-                                      onClick={() => setWizardState({ open: true, project, mode: 'migrate' })}
+                                      onClick={() => openWizard(`renew-${project.namespace}`, project.namespace, 'renew')}
                                     >
                                       <Icon name="refresh" width={13} height={13} />Enable auto-renewal
                                     </button>
@@ -659,15 +704,17 @@ export function ProjectsWorkspace() {
                                   >
                                     <Icon name="plus" width={13} height={13} />Add service
                                   </Link>
-                                  <button
-                                    type="button"
-                                    className={styles.actionBtn}
-                                    aria-expanded={isConnecting}
-                                    onClick={() => (isConnecting ? setConnectNs(null) : openConnect(project))}
-                                  >
-                                    <Icon name="lock" width={13} height={13} />
-                                    {project.hasClusterConnection ? 'Cluster' : 'Manual'}
-                                  </button>
+                                  {project.hasClusterConnection && (
+                                    <button
+                                      type="button"
+                                      className={styles.actionBtn}
+                                      aria-expanded={isConnecting}
+                                      onClick={() => (isConnecting ? setConnectNs(null) : openConnect(project))}
+                                    >
+                                      <Icon name="lock" width={13} height={13} />
+                                      Cluster
+                                    </button>
+                                  )}
                                   <button type="button" className={styles.actionBtn} onClick={() => openEdit(project)}>
                                     Edit
                                   </button>

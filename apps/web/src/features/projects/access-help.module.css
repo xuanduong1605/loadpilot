@@ -1,0 +1,153 @@
+.guide {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+  padding-top: 14px;
+  font-size: var(--text-control);
+  color: var(--ink);
+}
+
+.guide h3 {
+  margin: 0;
+  font-size: var(--text-control);
+  font-weight: 600;
+}
+
+.guide p,
+.manifest p {
+  margin: 0;
+  max-width: 72ch;
+  line-height: 1.55;
+}
+
+.guide ol {
+  display: grid;
+  gap: 28px;
+  margin: 0;
+  padding-inline-start: 20px;
+}
+
+.guide li > * + * {
+  margin-top: 12px;
+}
+
+.guide li::marker {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.manifest {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.manifest summary {
+  width: fit-content;
+  padding: 4px 0;
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.addressResult:empty {
+  display: none;
+}
+
+.addressResult {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.guide .approved {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--success);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.approved svg {
+  flex: none;
+}
+
+.shells {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.shells button {
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--text-metadata);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.shells button[aria-pressed='true'] {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.copyBlock {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.copyBlock pre {
+  margin: 0;
+  min-height: 36px;
+  max-height: 320px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-md);
+  background: var(--chrome);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: var(--text-metadata);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+}
+
+.copyBlock small {
+  grid-column: 1 / -1;
+  color: var(--danger);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .copyBlock {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .copyBlock button {
+    justify-self: start;
+  }
+
+  .manifest summary,
+  .shells button {
+    min-height: 44px;
+    align-content: center;
+  }
+}

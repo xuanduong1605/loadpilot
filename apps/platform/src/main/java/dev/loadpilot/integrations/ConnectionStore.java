@@ -785,8 +785,7 @@ public class ConnectionStore {
 
     static String origin(String value) {
         if (value == null || value.isBlank()) return "";
-        var uri = URI.create(value.trim());
-        return uri.getScheme() + "://" + uri.getRawAuthority();
+        return EndpointPolicy.origin(URI.create(value.trim()));
     }
 
     private static Instant toInstant(OffsetDateTime value) {

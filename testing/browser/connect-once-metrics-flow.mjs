@@ -46,6 +46,10 @@ const state = {
   registeredBatchCalls: 0,
   queryRangesRequested: [],
   lastConnectionPayload: null,
+  connectionPayloads: [],
+  lockedProject: false,
+  projectPayload: null,
+  prometheusUrl: '',
 };
 
 const server = http.createServer((req, res) => {
@@ -72,21 +76,21 @@ const server = http.createServer((req, res) => {
   }
   if (u.pathname === '/api/projects' && req.method === 'GET') {
     return sendJson({
-      items: state.connected ? [{
+      items: state.connected || state.lockedProject ? [{
         namespace: 'lp-acceptance',
         name: 'Acceptance Lab',
         defaultBaseUrl: '',
-        productionLocked: false,
+        productionLocked: state.lockedProject,
         revision: 1,
         updatedAt: '2026-12-21T10:00:00Z',
-        hasClusterConnection: true,
-        connectionRevision: 1,
+        hasClusterConnection: state.connected,
+        connectionRevision: state.connected ? 1 : 0,
         connectionVersion: 2,
         prometheusVersion: 1,
         prometheusAuthMode: 'SHARED_KUBERNETES',
         kubernetesUrl: 'https://127.0.0.1:16443',
         kubernetesCa: '',
-        prometheusUrl: 'https://127.0.0.1:16443/api/v1/namespaces/lp-acceptance/services/prometheus:9090/proxy',
+        prometheusUrl: !state.connected ? '' : 'https://127.0.0.1:16443/api/v1/namespaces/lp-acceptance/services/prometheus:9090/proxy',
         prometheusCa: '',
         hasPrometheusToken: true,
         inspectionAccountName: 'system:serviceaccount:lp-acceptance:loadpilot-reader',
@@ -100,6 +104,9 @@ const server = http.createServer((req, res) => {
     });
   }
   if (u.pathname === '/api/projects/lp-acceptance' && req.method === 'PUT') {
+    const body = [];
+    req.on('data', chunk => body.push(chunk));
+    req.on('end', () => { state.projectPayload = JSON.parse(Buffer.concat(body).toString('utf8')); });
     return sendJson({
       namespace: 'lp-acceptance',
       name: 'Acceptance Lab',
@@ -120,6 +127,8 @@ const server = http.createServer((req, res) => {
     req.on('data', chunk => chunks.push(chunk));
     req.on('end', () => {
       try { state.lastConnectionPayload = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {}
+      state.connectionPayloads.push(state.lastConnectionPayload);
+      state.prometheusUrl = state.lastConnectionPayload.prometheusUrl;
       state.connected = true;
       sendJson({
         namespace: 'lp-acceptance',
@@ -135,7 +144,7 @@ const server = http.createServer((req, res) => {
         prometheusAuthMode: 'SHARED_KUBERNETES',
         kubernetesUrl: 'https://127.0.0.1:16443',
         kubernetesCa: '',
-        prometheusUrl: 'https://127.0.0.1:16443/api/v1/namespaces/lp-acceptance/services/prometheus:9090/proxy',
+        prometheusUrl: state.prometheusUrl,
         prometheusCa: '',
         hasPrometheusToken: true,
         inspectionAccountName: 'system:serviceaccount:lp-acceptance:loadpilot-inspector',
@@ -168,6 +177,7 @@ const server = http.createServer((req, res) => {
       services: [
         { serviceName: 'catalog', serviceUid: 'svc-uid-catalog', namespace: 'lp-acceptance', port: 8080, portName: 'http', scheme: 'http', url: 'http://catalog.lp-acceptance.svc.cluster.local:8080', type: 'ClusterIP', selector: { app: 'catalog' } },
         { serviceName: 'orders', serviceUid: 'svc-uid-orders', namespace: 'lp-acceptance', port: 8080, portName: 'http', scheme: 'http', url: 'http://orders.lp-acceptance.svc.cluster.local:8080', type: 'ClusterIP', selector: { app: 'orders' } },
+        { serviceName: 'legacy', namespace: 'lp-acceptance', port: 80, portName: '', scheme: 'http', url: 'http://legacy.lp-acceptance.svc.cluster.local', type: 'ClusterIP', selector: {} },
       ],
       deployments: [
         { name: 'catalog', containers: ['app'], labels: { app: 'catalog' } },
@@ -449,6 +459,56 @@ try {
   await cdp.send('Runtime.enable');
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
 
+  // Setup-helper file for a project that already exists with a production lock: connect must keep the lock,
+  // connect the only responding Prometheus by itself, and leave the unidentified service unticked.
+  // Before anything is connected, both entry points lead to the wizard.
+  await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/` });
+  await cdp.waitForText('Connect cluster');
+  assert.equal(await cdp.eval(`Boolean(document.querySelector('nav[aria-label="Quick actions"] a[href="/projects/?wizard=1"]'))`), true);
+  await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/targets/detail/?new=1` });
+  await cdp.waitForText('Connect the cluster first');
+  assert.equal(await cdp.eval(`Boolean(document.querySelector('form a[href="/projects/?wizard=1"]')) && !document.querySelector('form input[type="password"]')`), true);
+  state.lockedProject = true;
+  await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/projects/?wizard=1` });
+  await cdp.waitForText('Choose connection file');
+  await cdp.eval(`(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([JSON.stringify({
+      format: 'loadpilot-connection-v1',
+      system: { name: 'catalog', environment: 'STAGING', baseUrl: 'http://127.0.0.1:18080/', namespace: 'lp-acceptance', deployment: 'catalog', container: 'app' },
+      connection: { kubernetesUrl: 'https://127.0.0.1:16443', kubernetesToken: 'eyJhbGciOiJSUzI1NiJ9.helper.sig' },
+    })], 'system.loadpilot.json'));
+    const input = document.getElementById('wizard-bundle-files');
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await cdp.waitForText('Loaded access for lp-acceptance');
+  assert.equal(await cdp.eval(`document.getElementById('wizard-kube-url').closest('details').open`), false, 'Manual fields should stay collapsed after a file is chosen');
+  await cdp.eval(`document.querySelector('form input[type="checkbox"]').click()`);
+  await delay(100);
+  await cdp.eval(`document.querySelector('form button[type="submit"]').click()`);
+  await cdp.waitForText('Prometheus connected.');
+  await cdp.waitForText('Add 2 services');
+  assert.equal(state.projectPayload, null, 'Connecting rewrote the name or production lock of an existing project');
+  assert.equal(state.connectionPayloads.length, 2, 'Expected one connection save and one monitoring save');
+  assert.ok(state.connectionPayloads[1].prometheusUrl.endsWith('/services/prometheus:9090/proxy'));
+  assert.equal(state.connectionPayloads[1].kubernetesToken, '', 'Token resent when connecting monitoring');
+  const unmatched = await cdp.eval(`(() => {
+    const boxes = [...document.querySelectorAll('input[type="checkbox"]')].map(box => box.checked);
+    return { count: document.querySelectorAll('[id^="wizard-deployment-"]').length, boxes };
+  })()`);
+  assert.deepEqual(unmatched, { count: 0, boxes: [true, true, false] });
+  if (process.env.SCREENSHOT_DIR) {
+    const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(process.env.SCREENSHOT_DIR, 'services.png'), Buffer.from(shot.data, 'base64'));
+  }
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await delay(150);
+  assert.equal(await cdp.eval('document.documentElement.scrollWidth > window.innerWidth'), false, 'Choose services overflows on mobile');
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
+  state.lockedProject = false;
+  state.connected = false;
+
   // F01: Connect once by importing a 3-file scripts/bootstrap-inspection.py bundle on /projects/?wizard=1
   await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/projects/?wizard=1` });
   await cdp.waitForText('Connect Kubernetes cluster');
@@ -477,32 +537,30 @@ try {
     fileInput.files = dt.files;
     fileInput.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
-  await cdp.waitForText('Imported loadpilot-inspector bundle for lp-acceptance');
+  await cdp.waitForText('Loaded access for lp-acceptance using loadpilot-inspector');
 
   await cdp.eval(`(() => {
     const el = document.getElementById('wizard-project-name');
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    setter.call(el, 'Acceptance Lab');
+    setter.call(el, 'Renamed Lab');
     el.dispatchEvent(new Event('input', { bubbles: true }));
     document.querySelector('input[type="checkbox"]').click();
   })()`);
   await delay(100);
-  await cdp.eval(`Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Authorize')).click()`);
-  await cdp.waitForText('Inspection access verified with automatic token renewal');
-  await cdp.waitForText('system:serviceaccount:lp-acceptance:loadpilot-inspector');
+  if (process.env.SCREENSHOT_DIR) {
+    const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(process.env.SCREENSHOT_DIR, 'connect.png'), Buffer.from(shot.data, 'base64'));
+  }
+  await cdp.eval(`document.querySelector('form button[type="submit"]').click()`);
+  await cdp.waitForText('Add 2 services');
+  assert.deepEqual(state.projectPayload, { name: 'Renamed Lab', defaultBaseUrl: '', productionLocked: false });
   assert.equal(state.lastConnectionPayload?.expectedServiceAccount, 'loadpilot-inspector');
   assert.equal(state.lastConnectionPayload?.expectedServiceAccountUid, 'uid-1');
   assert.equal(state.lastConnectionPayload?.prometheusAuthMode, 'SHARED_KUBERNETES');
   assert.equal(state.lastConnectionPayload?.kubernetesToken, 'eyJhbGciOiJSUzI1NiJ9.eyJleHAiOjE5MDAwMDAwMDB9.sig');
 
-  await cdp.eval(`Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Discover services')).click()`);
-  await cdp.waitForText('Discovered monitoring capabilities');
-  await cdp.waitForText('Prometheus · prometheus:9090');
-
-  await cdp.eval(`Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Select services')).click()`);
-  await cdp.waitForText('Register 2 services');
-  await cdp.eval(`Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Register 2 services')).click()`);
-  await cdp.waitForText('Cluster connected and ready');
+  await cdp.eval(`Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Add 2 services')).click()`);
+  await cdp.waitForText('Cluster connected');
   assert.equal(state.registeredBatchCalls, 1, 'Expected batch service registration to execute once');
 
   // F03 + F05: Navigate to catalog service Metrics dashboard, verify unified status, master-detail workspace, Service scope & headroom

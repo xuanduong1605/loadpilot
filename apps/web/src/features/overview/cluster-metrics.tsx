@@ -411,7 +411,7 @@ function MetricGraph({
 }
 
 export function ClusterMetrics() {
-  const { scopedSystems: targets, selectedProject, loading: targetsLoading } = useSystemScope();
+  const { scopedSystems: targets, projects, selectedProject, loading: targetsLoading } = useSystemScope();
   const { checks, inspect } = useConnectionChecks();
 
   const [selectedServiceId, setSelectedServiceId] = useState<string>('all');
@@ -587,6 +587,9 @@ export function ClusterMetrics() {
     ? `/targets/detail/?new=1&project=${encodeURIComponent(selectedProject.namespace)}`
     : '/targets/detail/?new=1';
 
+  const clusterConnected = selectedProject ? selectedProject.hasClusterConnection : projects.some(project => project.hasClusterConnection);
+  const connectHref = selectedProject ? `/projects/?wizard=1&project=${encodeURIComponent(selectedProject.namespace)}` : '/projects/?wizard=1';
+
   const singleTarget = monitoredTargets.length === 1 ? monitoredTargets[0] : null;
   const settingsHref = singleTarget
     ? `/targets/detail/?id=${encodeURIComponent(singleTarget.id)}&screen=settings`
@@ -654,11 +657,11 @@ export function ClusterMetrics() {
         <div className={styles.emptyPanel}>
           <div className={styles.emptyText}>
             <strong>{selectedProject ? `No services in ${selectedProject.name}` : 'No services registered yet'}</strong>
-            <p>Add a service with a Kubernetes connection to stream live container CPU, memory, and network usage.</p>
+            <p>{clusterConnected ? 'Add a service to see live container CPU, memory, and network usage.' : 'Connect your cluster to see live container CPU, memory, and network usage.'}</p>
           </div>
-          <Link className={styles.actionLink} href={addServiceHref}>
-            <Icon name="plus" width={14} height={14} />
-            <span>Add service</span>
+          <Link className={styles.actionLink} href={clusterConnected ? addServiceHref : connectHref}>
+            <Icon name={clusterConnected ? 'plus' : 'activity'} width={14} height={14} />
+            <span>{clusterConnected ? 'Add service' : 'Connect cluster'}</span>
           </Link>
         </div>
       ) : !hasAnyLiveSample ? (

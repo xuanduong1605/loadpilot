@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, InputHTMLAttributes, Ref } from 'react';
+import type { ButtonHTMLAttributes, InputHTMLAttributes, Ref, SelectHTMLAttributes } from 'react';
 import styles from './form-controls.module.css';
 
 export function Button({ children, busy = false, disabled, type = 'button', className = '', variant = 'primary', ...props }:
@@ -19,6 +19,19 @@ export function TextField({ id, label, error, hint, className = '', ...props }:
       <input {...props} id={id} className={`${styles.input} ${className}`}
         aria-invalid={error ? true : props['aria-invalid']} aria-describedby={description || undefined} />
       {hint && <span className={styles.hint} id={`${id}-hint`}>{hint}</span>}
+      {error && <span className={styles.error} id={`${id}-error`}>{error}</span>}
+    </div>
+  );
+}
+
+export function SelectField({ id, label, error, children, ...props }:
+  SelectHTMLAttributes<HTMLSelectElement> & { id: string; label: string; error?: string }) {
+  return (
+    <div className={styles.field}>
+      <label htmlFor={id}>{label}</label>
+      <select {...props} id={id} className={styles.input} aria-invalid={error ? true : undefined} aria-describedby={error ? `${id}-error` : undefined}>
+        {children}
+      </select>
       {error && <span className={styles.error} id={`${id}-error`}>{error}</span>}
     </div>
   );

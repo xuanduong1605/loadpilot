@@ -35,7 +35,7 @@ type ActivityItem = {
 };
 
 export function Overview() {
-  const { systems: allTargets, scopedSystems: targets, selectedProject, total: systemTotal } = useSystemScope();
+  const { systems: allTargets, scopedSystems: targets, selectedProject, projects, loading: scopeLoading, total: systemTotal } = useSystemScope();
   const dock = useAssistantDock();
   const names = useExperimentNames();
   const { checks, inspect } = useConnectionChecks();
@@ -259,6 +259,11 @@ export function Overview() {
 
   events.sort((a, b) => b.sortTime - a.sortTime);
 
+  // Until a cluster is connected, connecting it is the first step to adding services.
+  const connected = (scopeLoading && projects.length === 0)
+    || (selectedProject ? selectedProject.hasClusterConnection : projects.some(project => project.hasClusterConnection));
+  const connectHref = selectedProject ? `/projects/?wizard=1&project=${encodeURIComponent(selectedProject.namespace)}` : '/projects/?wizard=1';
+  const addServiceHref = selectedProject ? `/targets/detail/?new=1&project=${encodeURIComponent(selectedProject.namespace)}` : '/targets/detail/?new=1';
   const activityLoading = runs === null && snapshots === null;
   const feed: ActivityItem[] = [...alerts, ...events].slice(0, 5);
   if (!activityLoading && feed.length === 0 && (systemTotal === 0 || (selectedProject && targets.length === 0))) {
@@ -271,9 +276,9 @@ export function Overview() {
       source: selectedProject ? selectedProject.name : 'Workspace',
       showSourceTag: true,
       title: selectedProject ? `No services in ${selectedProject.name}` : 'No services yet',
-      detail: 'Add a service to inspect metrics and run load tests.',
-      href: selectedProject ? `/targets/detail/?new=1&project=${encodeURIComponent(selectedProject.namespace)}` : '/targets/detail/?new=1',
-      linkLabel: 'Add service',
+      detail: connected ? 'Add a service to inspect metrics and run load tests.' : 'Connect your cluster to find services automatically.',
+      href: connected ? addServiceHref : connectHref,
+      linkLabel: connected ? 'Add service' : 'Connect cluster',
     });
   }
 
@@ -321,9 +326,9 @@ export function Overview() {
       <section className={styles.navSection} aria-labelledby="dashboard-nav-title">
         <h2 id="dashboard-nav-title" className={styles.navTitle}>Quick actions</h2>
         <nav className={styles.navGrid} aria-label="Quick actions">
-          <Link className={styles.quickAction} href={selectedProject ? `/targets/detail/?new=1&project=${encodeURIComponent(selectedProject.namespace)}` : '/targets/detail/?new=1'}>
-            <Icon name="plus" width={15} height={15} />
-            <span>Add service</span>
+          <Link className={styles.quickAction} href={connected ? addServiceHref : connectHref}>
+            <Icon name={connected ? 'plus' : 'activity'} width={15} height={15} />
+            <span>{connected ? 'Add service' : 'Connect cluster'}</span>
             <Icon name="arrow" width={14} height={14} className={styles.quickArrow} />
           </Link>
           <Link className={styles.quickAction} href="/scenarios/editor/">

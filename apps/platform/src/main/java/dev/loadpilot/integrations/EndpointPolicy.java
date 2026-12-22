@@ -13,7 +13,8 @@ public class EndpointPolicy {
     private final Set<String> addresses;
     public EndpointPolicy(@Value("${platform.connections.allowed-origins:}") String origins,
                           @Value("${platform.connections.allowed-addresses:}") String addresses) {
-        this.origins = split(origins);
+        this.origins = new TreeSet<>();
+        for (String item : split(origins)) this.origins.add(configuredOrigin(item));
         this.addresses = new HashSet<>();
         for (String ip : split(addresses)) {
             try {
@@ -29,16 +30,32 @@ public class EndpointPolicy {
         for (String item : value.split(",")) if (!item.isBlank()) result.add(item.trim());
         return result;
     }
+    /** Scheme and host are case-insensitive and the default port is implied, exactly as browsers write an origin. */
+    static String origin(URI uri) {
+        String scheme = String.valueOf(uri.getScheme()).toLowerCase(Locale.ROOT);
+        if (uri.getHost() == null) return scheme + "://" + uri.getRawAuthority();
+        int port = uri.getPort();
+        boolean implied = port == -1 || ("https".equals(scheme) && port == 443) || ("http".equals(scheme) && port == 80);
+        return scheme + "://" + uri.getHost().toLowerCase(Locale.ROOT) + (implied ? "" : ":" + port);
+    }
+    /** An entry that is more than a plain origin stays as written, so it never approves a wider scope. */
+    private static String configuredOrigin(String item) {
+        try {
+            URI uri = URI.create(item);
+            boolean plain = uri.getHost() != null && uri.getUserInfo() == null && uri.getRawQuery() == null
+                    && uri.getRawFragment() == null && (uri.getRawPath() == null || uri.getRawPath().isEmpty());
+            return plain ? origin(uri) : item;
+        } catch (IllegalArgumentException invalid) { return item; }
+    }
     public Set<String> origins() { return Collections.unmodifiableSet(origins); }
     public URI validate(String value, boolean requireTls) {
         try {
             URI uri = URI.create(value);
             if (uri.getHost() == null || uri.getUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null
                     || uri.getPort() == 0 || uri.getPort() > 65535
-                    || !("https".equals(uri.getScheme()) || (!requireTls && "http".equals(uri.getScheme()))))
+                    || !("https".equalsIgnoreCase(uri.getScheme()) || (!requireTls && "http".equalsIgnoreCase(uri.getScheme()))))
                 throw ConnectionProblem.invalid();
-            String origin = uri.getScheme() + "://" + uri.getRawAuthority();
-            if (!origins.contains(origin)) throw denied();
+            if (!origins.contains(origin(uri))) throw denied();
             return uri;
         } catch (IllegalArgumentException invalid) { throw ConnectionProblem.invalid(); }
     }

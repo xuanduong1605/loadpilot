@@ -219,7 +219,7 @@ export function ConnectionPanel(props: PanelProps) {
       );
     }
     if (action.kind === 'open-wizard') {
-      return <Link className={`${formStyles.button} ${formStyles.secondary}`} href="/projects/?wizard=1">{action.label}</Link>;
+      return <Link className={`${formStyles.button} ${formStyles.secondary}`} href={`/projects/?wizard=1&project=${encodeURIComponent(target.namespace)}`}>{action.label}</Link>;
     }
     return <Link className={`${formStyles.button} ${formStyles.secondary}`} href={`/targets/detail/?id=${target.id}&screen=settings`}>{action.label}</Link>;
   }
@@ -385,7 +385,7 @@ export function ConnectionPanel(props: PanelProps) {
           </>
         ) : (
           <p className={styles.setupCallout}>
-            Connect this project once in <Link href="/projects/?wizard=1">Projects</Link> or set a service-specific cluster override here.
+            Connect this project once in <Link href={`/projects/?wizard=1&project=${encodeURIComponent(target.namespace)}`}>Projects</Link> or set a service-specific cluster override here.
           </p>
         )}
       </div>
@@ -397,7 +397,7 @@ export function ConnectionPanel(props: PanelProps) {
     </>;
   }
 
-  if (connection?.revision === 0) return <Notice title="Connect this service">Connect this project via the <Link href="/projects/?wizard=1">cluster setup wizard</Link> or add a service override in <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Settings</Link> to view workload metrics and diagnostics.</Notice>;
+  if (connection?.revision === 0) return <Notice title="Connect this service">Connect this project via the <Link href={`/projects/?wizard=1&project=${encodeURIComponent(target.namespace)}`}>cluster setup wizard</Link> or add a service override in <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Settings</Link> to view workload metrics and diagnostics.</Notice>;
 
   const summary = snapshot ? resourceSummary(snapshot) : null;
   const checks = [

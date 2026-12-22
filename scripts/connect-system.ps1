@@ -94,17 +94,17 @@ $taskMetadata = @{ name=$taskReader; namespace=$Namespace; labels=@{ 'app.kubern
 $taskManifest = @{ apiVersion='v1'; kind='List'; items=@(
     @{ apiVersion='v1'; kind='ServiceAccount'; metadata=$taskMetadata; automountServiceAccountToken=$false },
     @{ apiVersion='rbac.authorization.k8s.io/v1'; kind='Role'; metadata=$taskMetadata; rules=@(
-        @{ apiGroups=@('apps'); resources=@('deployments'); resourceNames=@($Deployment); verbs=@('get') },
-        @{ apiGroups=@('apps'); resources=@('replicasets'); verbs=@('list') },
-        @{ apiGroups=@(''); resources=@('pods'); verbs=@('list') },
-        @{ apiGroups=@('metrics.k8s.io'); resources=@('pods'); verbs=@('get','list') }
+        @{ apiGroups=@('apps'); resources=@('deployments','replicasets'); verbs=@('get','list') },
+        @{ apiGroups=@(''); resources=@('pods','services'); verbs=@('get','list') },
+        @{ apiGroups=@('metrics.k8s.io'); resources=@('pods'); verbs=@('get','list') },
+        @{ apiGroups=@(''); resources=@('serviceaccounts/token'); resourceNames=@($taskReader); verbs=@('create') }
     ) },
     @{ apiVersion='rbac.authorization.k8s.io/v1'; kind='RoleBinding'; metadata=$taskMetadata;
        subjects=@(@{ kind='ServiceAccount'; name=$taskReader; namespace=$Namespace });
        roleRef=@{ apiGroup='rbac.authorization.k8s.io'; kind='Role'; name=$taskReader } }
 ) } | ConvertTo-Json -Depth 12 -Compress
 Write-Host "System: $SystemName ($Environment), $Namespace/$Deployment, container $Container"
-Write-Host "Read-only access: get this Deployment; list ReplicaSets, Pods and PodMetrics in namespace $Namespace. No workload changes, Secrets, exec or logs."
+Write-Host "Read-only access: get and list Deployments, ReplicaSets, Pods, Services and PodMetrics in namespace $Namespace, and renew this reader's own token. No workload changes, Secrets, exec or logs."
 Write-Host "VPS setup: add two exact loopback origins, preserve/create the encryption key, map the Kubernetes hostname to loopback, and restart Loadpilot."
 Write-Host "Tunnel: VPS loopback $KubernetesPort -> Kubernetes; VPS loopback $ApiPort -> application. Browser: http://127.0.0.1:$BrowserPort"
 if ($PlanOnly) { Write-Host 'PLAN ONLY: no RBAC, token, file, remote operation or tunnel created.'; return }
@@ -140,7 +140,7 @@ $taskFile = Join-Path $taskDirectory 'system.loadpilot.json'
 [IO.File]::WriteAllText($taskFile,$taskBundle,(New-Object Text.UTF8Encoding($false)))
 $taskToken = $null; $taskBundle = $null
 Write-Host "Private connection file: $taskFile"
-Write-Host 'Import this file in Loadpilot. It contains a short-lived credential; delete it after saving. Rerun the helper to renew access when the token expires.'
+Write-Host 'Choose this file under Connect cluster in Loadpilot. It contains a short-lived credential; delete it after connecting. Loadpilot renews access automatically while the tunnel is available.'
 if (-not $PrepareVps) { $PrepareVps = (Read-Host 'Prepare/restart Loadpilot on the VPS over SSH? First time only; choose N if already configured. [y/N]') -eq 'y' }
 if ($PrepareVps) {
     $taskPrepare = Join-Path $PSScriptRoot 'prepare-system-connection.sh'
@@ -152,7 +152,7 @@ if ($PrepareVps) {
     if ($LASTEXITCODE -ne 0) { throw 'VPS preparation failed. Check SSH/sudo and service setup. The private connection file is retained; no tunnel was started.' }
 }
 if ($NoTunnel) { Write-Host 'NoTunnel selected. Start the SSH forwards separately before checking the connection.'; return }
-Write-Host "Keep this terminal open, then visit http://127.0.0.1:$BrowserPort/targets/detail/?new=1 and import the file. Ctrl+C closes the tunnel."
+Write-Host "Keep this terminal open, then visit http://127.0.0.1:$BrowserPort/projects/?wizard=1 and choose the file. Ctrl+C closes the tunnel."
 $taskKubeBind = if ($taskHost -eq 'localhost') { 'localhost' } else { '127.0.0.1' }
 & ssh.exe -N -T -p $SshPort -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 `
     -R "${taskKubeBind}:${KubernetesPort}:$($taskKubeUri.DnsSafeHost):$($taskKubeUri.Port)" `

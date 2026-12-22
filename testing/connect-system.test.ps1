@@ -67,7 +67,14 @@ try {
     $taskManifest=$taskApply[0].input | ConvertFrom-Json
     Assert-True ($taskManifest.items[0].automountServiceAccountToken -eq $false) 'ServiceAccount auto-mount enabled'
     $taskRole=$taskManifest.items[1]
-    Assert-True (($taskRole.rules[0].resourceNames -join ',') -eq 'fixture-api') 'Deployment scope widened'
+    # The connect wizard verifies namespace-wide reads, discovers Services and renews the reader's own token.
+    Assert-True ($taskRole.kind -eq 'Role' -and $taskRole.metadata.namespace -eq 'fixture') 'Access is not limited to the namespace'
+    foreach ($taskResource in @('deployments','replicasets','pods','services')) {
+        $taskRule = @($taskRole.rules | Where-Object { $_.resources -contains $taskResource -and $_.apiGroups -notcontains 'metrics.k8s.io' })
+        Assert-True ($taskRule.Count -eq 1 -and ($taskRule[0].verbs -join ',') -eq 'get,list' -and -not $taskRule[0].PSObject.Properties['resourceNames']) "Wizard access is missing for $taskResource"
+    }
+    $taskWrites = @($taskRole.rules | Where-Object { @($_.verbs | Where-Object { $_ -notin @('get','list') }).Count })
+    Assert-True ($taskWrites.Count -eq 1 -and ($taskWrites[0].resources -join ',') -eq 'serviceaccounts/token' -and ($taskWrites[0].verbs -join ',') -eq 'create' -and ($taskWrites[0].resourceNames -join ',') -eq $taskManifest.items[0].metadata.name) 'Token renewal is not limited to the reader itself'
     Assert-True (-not ($taskRole.rules | ConvertTo-Json -Depth 6).Contains('secrets')) 'RBAC includes Secrets'
     Assert-True (-not ($taskRole.rules | ConvertTo-Json -Depth 6).Contains('patch')) 'RBAC includes mutation'
     Assert-True (@($global:loadpilotTestCalls | Where-Object { $_.ContainsKey('ssh') -and ($_.ssh -join ' ') -match 'bash -s -- kubernetes.docker.internal 16443 http://127.0.0.1:18080' }).Count -eq 1) 'VPS preparation did not use exact destinations'

@@ -31,4 +31,16 @@ class ConnectionSafetyTest {
         assertThatThrownBy(() -> policy.check(List.of(InetAddress.getByName("169.254.169.254")))).isInstanceOf(ConnectionProblem.class);
         assertThatThrownBy(() -> new EndpointPolicy("", "").validate("https://cluster.example.invalid", true)).isInstanceOf(ConnectionProblem.class);
     }
+    @Test void approvedOriginsMatchHoweverHostCaseAndDefaultPortAreWritten() {
+        var normalized = new EndpointPolicy("https://abc.gr7.region.eks.example.invalid,https://dns.azmk8s.example.invalid", "");
+        for (String url : List.of("https://ABC.gr7.region.eks.example.invalid", "https://dns.azmk8s.example.invalid:443", "HTTPS://DNS.azmk8s.example.invalid:443/"))
+            assertThatCode(() -> normalized.validate(url, true)).doesNotThrowAnyException();
+        var asCopied = new EndpointPolicy("https://ABC.eks.example.invalid:443", "");
+        assertThat(asCopied.origins()).containsExactly("https://abc.eks.example.invalid");
+        assertThatCode(() -> asCopied.validate("https://abc.eks.example.invalid", true)).doesNotThrowAnyException();
+        for (String url : List.of("https://abc.eks.example.invalid:6443", "http://abc.eks.example.invalid:443", "https://abc.eks.example.invalid.evil.invalid", "https://user@abc.eks.example.invalid"))
+            assertThatThrownBy(() -> asCopied.validate(url, false)).isInstanceOf(ConnectionProblem.class);
+        assertThatThrownBy(() -> new EndpointPolicy("https://abc.eks.example.invalid/path", "").validate("https://abc.eks.example.invalid", true))
+                .isInstanceOf(ConnectionProblem.class);
+    }
 }
