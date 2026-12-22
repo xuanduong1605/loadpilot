@@ -20,6 +20,7 @@ import org.springframework.web.server.ResponseStatusException;
 class AssistantHistory {
     private static final int PAGE_SIZE = 20;
     private static final int MAX_TURNS = 50;
+    static final int MAX_TITLE = 80;
     private final JdbcTemplate db;
     private final ObjectMapper json;
 
@@ -79,7 +80,7 @@ class AssistantHistory {
         if (request.expectedTurns() == 0) {
             String rawTitle = titleOverride != null && !titleOverride.isBlank() ? titleOverride : request.text();
             String line = rawTitle.strip().replaceAll("\\s+", " ");
-            String title = line.codePointCount(0, line.length()) <= 80 ? line : line.substring(0, line.offsetByCodePoints(0, 77)) + "…";
+            String title = line.codePointCount(0, line.length()) <= MAX_TITLE ? line : line.substring(0, line.offsetByCodePoints(0, 77)) + "…";
             db.update("INSERT INTO assistant_conversation(id, operator_name, title) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING",
                     id, operator, title);
         }

@@ -762,6 +762,35 @@ class AssistantIntegrationTest {
                 && evidence.path("observations").size() == 2 && !evidence.toString().contains(comparison.toString())), any());
     }
 
+    @Test void migrationNamesOlderAnalysisThreadsLikeNewOnesAndLeavesOtherThreadsAlone() throws Exception {
+        UUID baseline = completedRun(), comparison = completedRun(targetId(baseline));
+        UUID single = UUID.randomUUID(), pair = UUID.randomUUID(), question = UUID.randomUUID(), unnamed = UUID.randomUUID();
+        String longName = "Order Lab catalog service with a name long enough to be shortened in titles";
+        db.update("UPDATE experiment_input_snapshot SET inputs_json = ? WHERE id = (SELECT snapshot_id FROM experiment_run WHERE id = ?)",
+                json.writeValueAsString(java.util.Map.of("target", java.util.Map.of("name", longName))), baseline);
+        stubComparisonInputs(baseline, 5);
+        stubComparisonInputs(comparison, 5);
+        doReturn(viewWithWhole(baseline, 210.0)).when(runResults).read(baseline);
+        doReturn(viewWithWhole(comparison, 180.0)).when(runResults).read(comparison);
+        mvc.perform(analyze(single, UUID.randomUUID(), baseline)).andExpect(status().isOk());
+        mvc.perform(analyze(pair, UUID.randomUUID(), baseline, comparison)).andExpect(status().isOk());
+        mvc.perform(analyze(unnamed, UUID.randomUUID(), comparison)).andExpect(status().isOk());
+        mvc.perform(send(question, new Message(UUID.randomUUID(), 0, "How do I approve a script?", Task.ASK, null))).andExpect(status().isOk());
+        db.update("UPDATE assistant_conversation SET title = 'Analyze saved run evidence with AI assistant.' WHERE id <> ?", question);
+
+        var migration = new org.springframework.core.io.ClassPathResource("db/migration/V47__assistant_analysis_titles.sql");
+        db.execute(migration.getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
+
+        assertThat(title(single)).startsWith("Order Lab catalog service").endsWith("… · Unevaluated · 15 Nov 00:00 UTC").hasSizeLessThanOrEqualTo(80);
+        assertThat(title(pair)).startsWith("Order Lab catalog").endsWith("… · Unevaluated vs Unevaluated · 15 Nov 00:00 UTC").hasSizeLessThanOrEqualTo(80);
+        assertThat(title(unnamed)).isEqualTo("Run " + comparison.toString().substring(0, 8) + " · Unevaluated · 15 Nov 00:00 UTC");
+        assertThat(title(question)).isEqualTo("How do I approve a script?");
+    }
+
+    private String title(UUID chat) {
+        return db.queryForObject("SELECT title FROM assistant_conversation WHERE id = ?", String.class, chat);
+    }
+
     @Test void skipsComparisonProviderForIncompatibleRunsOrMissingPairedEvidence() throws Exception {
         UUID baseline = completedRun(), comparison = completedRun(targetId(baseline));
         stubComparisonInputs(baseline, 5);

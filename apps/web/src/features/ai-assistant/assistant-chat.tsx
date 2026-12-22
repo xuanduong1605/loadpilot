@@ -268,7 +268,6 @@ export function AssistantChat({
   }
 
   const composerId = compact ? 'assistant-dock-message' : 'assistant-message';
-  const hintId = compact ? 'assistant-dock-message-hint' : 'assistant-message-hint';
 
   const composerBlock = full ? (
     <p className={styles.limitNotice} role="status">
@@ -286,48 +285,45 @@ export function AssistantChat({
         <p className={styles.statusNotice} role="status">{statusNotice}</p>
       )}
       <div className={styles.composer}>
-        <label className={styles.screenReader} htmlFor={composerId}>Message</label>
-        <textarea
-          id={composerId}
-          ref={textarea}
-          value={busy ? '' : text}
-          onChange={event => {
-            setText(event.target.value);
-            if (statusNotice) setStatusNotice('');
-          }}
-          maxLength={MAX_LENGTH}
-          rows={2}
-          readOnly={busy}
-          placeholder="Ask about k6 scripts, SLO bounds, or run results…"
-          aria-describedby={hintId}
-          onKeyDown={event => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              void send();
-            }
-          }}
-        />
+        {report && (
+          <div className={styles.reportContext}>
+            <a href={`#analysis-${report.requestId}`} aria-label="View attached report">
+              {report.reply.analysis?.comparison ? 'Comparison attached' : 'Run report attached'}
+            </a>
+            <button
+              type="button"
+              aria-label="Remove report context"
+              disabled={busy}
+              onClick={() => {
+                setReportSelection(null);
+                textarea.current?.focus({ preventScroll: true });
+              }}
+            >
+              ×
+            </button>
+          </div>
+        )}
         <div className={styles.composerBar}>
-          {report ? (
-            <div className={styles.reportContext}>
-              <a href={`#analysis-${report.requestId}`} aria-label="View attached report">
-                {report.reply.analysis?.comparison ? 'Comparison attached' : 'Run report attached'}
-              </a>
-              <button
-                type="button"
-                aria-label="Remove report context"
-                disabled={busy}
-                onClick={() => {
-                  setReportSelection(null);
-                  textarea.current?.focus({ preventScroll: true });
-                }}
-              >
-                ×
-              </button>
-            </div>
-          ) : (
-            <span />
-          )}
+          <label className={styles.screenReader} htmlFor={composerId}>Message</label>
+          <textarea
+            id={composerId}
+            ref={textarea}
+            value={busy ? '' : text}
+            onChange={event => {
+              setText(event.target.value);
+              if (statusNotice) setStatusNotice('');
+            }}
+            maxLength={MAX_LENGTH}
+            rows={1}
+            readOnly={busy}
+            placeholder="Ask about k6 scripts, SLO bounds, or run results…"
+            onKeyDown={event => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                void send();
+              }
+            }}
+          />
           <div className={styles.composerActions}>
             {text.length >= MAX_LENGTH * 0.9 && !busy && (
               <span className={styles.charCount}>{text.length}/{MAX_LENGTH}</span>
@@ -337,28 +333,25 @@ export function AssistantChat({
                 type="button"
                 className={styles.stopBtn}
                 aria-label="Stop generating response"
+                title="Stop"
                 onClick={stopRequest}
               >
-                <Icon name="stop" width={12} height={12} />
-                <span>Stop</span>
+                <Icon name="stop" width={14} height={14} />
               </button>
             ) : (
               <button
                 type="submit"
                 className={styles.send}
                 aria-label="Send message"
+                title="Send (Enter)"
                 disabled={!text.trim() || sendError?.conflict}
               >
-                <Icon name="send" width={14} height={14} />
-                <span>Send</span>
+                <Icon name="send" width={18} height={18} />
               </button>
             )}
           </div>
         </div>
       </div>
-      <p id={hintId} className={styles.hint}>
-        AI Assistant · Advisory only · Saved in history · Keep secrets out of chat.
-      </p>
       <BrowserTransportNotice className={styles.transport} />
     </form>
   );

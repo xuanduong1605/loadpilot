@@ -3,6 +3,7 @@
 import dynamic from 'next/dynamic';
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { AssistantChat } from '../features/ai-assistant/assistant-chat';
+import { ThreadTitle } from '../features/ai-assistant/thread-title';
 import {
   formatRelativeAge,
   type Capabilities,
@@ -472,7 +473,7 @@ export function AssistantDockPanel() {
                                       setThreadsOpen(false);
                                     }}
                                   >
-                                    <span className={styles.threadName}>{item.title}</span>
+                                    <ThreadTitle title={item.title} />
                                     <time dateTime={item.updatedAt}>{formatRelativeAge(item.updatedAt)}</time>
                                   </button>
                                 </li>

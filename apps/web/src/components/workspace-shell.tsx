@@ -87,12 +87,15 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
     setSelectedProjectNamespace,
   } = useSystemScope();
   const [preference, setPreference] = useState<boolean>();
+  const [assistantPreference, setAssistantPreference] = useState<boolean>();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const dock = useAssistantDock();
   const { toggle: toggleDock } = dock;
-  const expanded = preference ?? wide;
   const onAssistantPage = pathname === '/assistant' || pathname.startsWith('/assistant/');
+  // Assistant has its own thread list, so the sidebar starts collapsed there and returns to the user's choice elsewhere.
+  const expanded = onAssistantPage ? assistantPreference ?? false : preference ?? wide;
+  const setExpanded = onAssistantPage ? setAssistantPreference : setPreference;
   const onProjectsPage = pathname === '/projects' || pathname.startsWith('/projects/');
   const toggle = useRef<HTMLButtonElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -133,15 +136,21 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
     };
   }, [pickerOpen]);
 
+  useEffect(() => {
+    if (!onAssistantPage) setAssistantPreference(undefined);
+  }, [onAssistantPage]);
+
   const wideRef = useRef(wide);
   wideRef.current = wide;
 
   const collapseSidebar = useCallback(() => {
-    if (!wideRef.current) setPreference(false);
+    if (wideRef.current) return;
+    setPreference(false);
+    setAssistantPreference(undefined);
   }, []);
 
   function handleNavigate() {
-    if (!wide) setPreference(false);
+    if (!wide) setExpanded(false);
   }
 
   function renderLink({ href, label, icon }: Destination) {
@@ -171,7 +180,7 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
   return (
     <div
       className={styles.workspace}
-      data-navigation={preference === undefined ? 'auto' : expanded ? 'expanded' : 'collapsed'}
+      data-navigation={!onAssistantPage && preference === undefined ? 'auto' : expanded ? 'expanded' : 'collapsed'}
     >
       <a className="skip-link" href="#main-content">Skip to content</a>
 
@@ -185,7 +194,7 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
             title={expanded ? 'Collapse sidebar' : 'Expand sidebar'}
             aria-expanded={expanded}
             aria-controls="workspace-navigation"
-            onClick={() => setPreference(!expanded)}
+            onClick={() => setExpanded(!expanded)}
           >
             <Icon name="menu" width={18} height={18} />
           </button>
@@ -327,13 +336,13 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
         style={dock.visible ? ({ '--dock-width': `${dock.width}px` } as React.CSSProperties) : undefined}
       >
         {!wide && expanded && (
-          <div className={styles.scrim} aria-hidden="true" onClick={() => setPreference(false)} />
+          <div className={styles.scrim} aria-hidden="true" onClick={() => setExpanded(false)} />
         )}
         <aside
           className={styles.sidebar}
           onKeyDown={event => {
             if (event.key === 'Escape' && expanded) {
-              setPreference(false);
+              setExpanded(false);
               toggle.current?.focus();
             }
           }}

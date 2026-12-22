@@ -371,15 +371,15 @@ class AssistantRunAnalysisTest {
         var singleReport = new AssistantRunAnalysis.Report(
                 AssistantRunAnalysis.Status.READY, "COMPLETED", "FAIL", List.of(obs), List.of(), null, null, null);
         assertThat(AssistantApi.analysisTitle(false, runId, inputs, singleReport))
-                .isEqualTo("Analysis · Fixture (Fail · 21 Dec 07:42 UTC)");
+                .isEqualTo("Fixture · Fail · 21 Dec 07:42 UTC");
         assertThat(AssistantApi.analysisTitle(false, runId, null, singleReport))
-                .isEqualTo("Analysis · Run 12345678 (Fail · 21 Dec 07:42 UTC)");
+                .isEqualTo("Run 12345678 · Fail · 21 Dec 07:42 UTC");
 
         var cmp = new AssistantRunAnalysis.Comparison(UUID.randomUUID(), "COMPLETED", "PASS", 3, null);
         var compareReport = new AssistantRunAnalysis.Report(
                 AssistantRunAnalysis.Status.READY, "COMPLETED", "FAIL", List.of(obs), List.of(), cmp, null, null);
         assertThat(AssistantApi.analysisTitle(true, runId, inputs, compareReport))
-                .isEqualTo("Compare · Fixture (Fail vs Pass · 21 Dec 07:42 UTC)");
+                .isEqualTo("Fixture · Fail vs Pass · 21 Dec 07:42 UTC");
 
         assertThat(AssistantGuide.formatUtcWindow(start, end))
                 .isEqualTo("21 Dec 2026, 07:42:00–07:42:30 UTC");

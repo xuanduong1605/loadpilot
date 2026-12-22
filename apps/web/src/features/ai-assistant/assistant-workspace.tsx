@@ -7,6 +7,7 @@ import { HANDOFF_DRAFT_STORAGE_KEY } from '../../components/assistant-dock';
 import { Icon } from '../../components/icon';
 import { api } from '../../lib/api';
 import { AssistantChat } from './assistant-chat';
+import { ThreadTitle } from './thread-title';
 import {
   formatRelativeAge,
   promptFromQuery,
@@ -71,7 +72,6 @@ export function AssistantWorkspace() {
   }
 
   const prompt = queryPrompt || handoffDraft;
-  const aiLive = capabilities?.providerAvailable !== false;
 
   return (
     <div className={styles.workspace} data-assistant data-transcript={Boolean(id)}>
@@ -115,11 +115,9 @@ export function AssistantWorkspace() {
             }}
           />
 
-          <div className={styles.railFooter}>
-            <span className={styles.modelMeta} data-live={aiLive}>
-              {aiLive ? 'Assistant ready' : 'Provider offline'}
-            </span>
-          </div>
+          {capabilities?.providerAvailable === false && (
+            <p className={styles.railFooter} role="status">Assistant offline</p>
+          )}
         </aside>
 
         <AssistantChat
@@ -186,7 +184,7 @@ function HistoryList({
                 onNavigate={() => onSelect(item.id)}
                 aria-current={item.id === selected ? 'page' : undefined}
               >
-                <span className={styles.threadTitle}>{item.title}</span>
+                <ThreadTitle title={item.title} />
                 <time
                   className={styles.threadAge}
                   dateTime={item.updatedAt}

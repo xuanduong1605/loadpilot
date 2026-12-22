@@ -251,18 +251,19 @@ public class AssistantApi {
     }
 
     static String analysisTitle(boolean comparing, UUID runId, ExperimentSnapshots.Inputs runInputs, AssistantRunAnalysis.Report report) {
-        String target = runInputs != null && runInputs.target() != null
+        String service = runInputs != null && runInputs.target() != null
                 && runInputs.target().name() != null && !runInputs.target().name().isBlank()
-                ? runInputs.target().name().strip()
+                ? runInputs.target().name().strip().replaceAll("\\s+", " ")
                 : "Run " + runId.toString().substring(0, 8);
         Instant observedAt = report.observations().isEmpty() ? null : report.observations().getFirst().from();
         String when = observedAt == null ? "" : " · " + TITLE_UTC.format(observedAt);
-        String baselineVerdict = verdictLabel(report.verdict());
-        if (comparing && report.comparison() != null) {
-            String candidateVerdict = verdictLabel(report.comparison().verdict());
-            return "Compare · " + target + " (" + baselineVerdict + " vs " + candidateVerdict + when + ")";
-        }
-        return "Analysis · " + target + " (" + baselineVerdict + when + ")";
+        String result = " · " + verdictLabel(report.verdict())
+                + (comparing && report.comparison() != null ? " vs " + verdictLabel(report.comparison().verdict()) : "") + when;
+        // Shorten the service, never the result, to fit the stored title.
+        int room = AssistantHistory.MAX_TITLE - result.length();
+        if (service.codePointCount(0, service.length()) > room)
+            service = service.substring(0, service.offsetByCodePoints(0, room - 1)).stripTrailing() + "…";
+        return service + result;
     }
 
     private static String verdictLabel(String verdict) {
