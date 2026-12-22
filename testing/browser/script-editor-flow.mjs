@@ -53,6 +53,7 @@ const TARGET = {
 };
 let approved = true;
 let executionFindings = [];
+let renamed = '';
 const posts = [];
 
 const server = http.createServer(async (req, res) => {
@@ -73,6 +74,12 @@ const server = http.createServer(async (req, res) => {
       activeProjectId: 'proj-1',
       projects: [{ id: 'proj-1', slug: 'order-lab-dev', name: 'order-lab-dev', createdAt: '2026-12-19T00:00:00Z' }],
     });
+  }
+  if (u.pathname.endsWith('/name') && req.method === 'PUT') {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    renamed = JSON.parse(raw).name;
+    return sendJson({ scenarioId: SCENARIO_ID, name: renamed });
   }
   if (u.pathname.endsWith('/validation')) {
     return sendJson({ id: 'r1', version: 1, sha256: APPROVED.sha256, syntaxValid: true, policyAccepted: true, policyVersion: 'static-review-v1', parserVersion: '8.19.0',
@@ -228,6 +235,20 @@ try {
   await waitFor(async () => (await text()).includes('execution rules passed for Catalog'), 'visible result on an approved script');
   assert.equal(posts.at(-1).body.targetId, TARGET.id);
   await shot('editor-check.png');
+
+  // Rename changes the title only; Escape leaves it alone.
+  await evalExpr("document.querySelector('[aria-label=\"Rename script\"]').click()");
+  await waitFor(() => evalExpr("document.activeElement?.getAttribute('aria-label') === 'Script name'"), 'rename field focused');
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await waitFor(() => evalExpr("document.activeElement?.getAttribute('aria-label') === 'Rename script'"), 'focus returns after Escape');
+  await evalExpr("document.activeElement.click()");
+  await waitFor(() => evalExpr("document.activeElement?.getAttribute('aria-label') === 'Script name'"), 'rename field focused again');
+  await send('Input.insertText', { text: 'Catalog readiness' });
+  await shot('editor-rename.png');
+  await click('Rename');
+  await waitFor(() => evalExpr("document.querySelector('h1').textContent === 'Catalog readiness'"), 'new title');
+  assert.equal(renamed, 'Catalog readiness');
+  assert.ok((await text()).includes('Approved'), 'rename keeps the approval');
 
   // 3. One highlighted control: the open Draft panel does not light up the Assistant button.
   await click('Draft with AI');

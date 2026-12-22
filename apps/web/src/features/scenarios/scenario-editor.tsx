@@ -12,6 +12,7 @@ import { useAssistantDock, useAssistantPageBridge } from '../../components/assis
 import { Icon } from '../../components/icon';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
 import controls from '../../components/form-controls.module.css';
+import { ScriptTitle } from './script-title';
 import { useSystemScope } from '../../components/system-scope';
 import { useUnsavedChanges } from '../../lib/unsaved-changes';
 import { originOf, renderScript, scriptOrigins } from './script-source';
@@ -235,6 +236,8 @@ export function ScenarioEditor() {
   return <>
     <PageHeading
       title={current ? current.name : 'New script'}
+      titleContent={current && <ScriptTitle key={current.scenarioId} scenarioId={current.scenarioId} name={current.name} disabled={busy}
+        onRenamed={next => { setName(next); setCurrent(value => value && { ...value, name: next }); }} />}
       description={summary || undefined}
       breadcrumbs={[{ label: 'Scripts', href: '/scenarios/' }]}
       actions={

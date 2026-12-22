@@ -241,6 +241,12 @@
   flex-shrink: 0;
 }
 
+.titleRow { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.titleRow h1 { margin: 0; overflow-wrap: anywhere; }
+.renameForm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.renameForm .nameInput { width: 360px; }
+.renameError { flex-basis: 100%; color: var(--danger); font-size: var(--text-metadata); }
+
 .ideIdentity {
   display: flex;
   align-items: center;

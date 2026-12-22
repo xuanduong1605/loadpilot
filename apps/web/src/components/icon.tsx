@@ -14,6 +14,7 @@ const paths = {
   plus: 'M12 5v14M5 12h14',
   search: 'M21 21l-5-5M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14',
   server: 'M3 3h18v7H3Zm0 11h18v7H3ZM7 6.5h.01M7 17.5h.01',
+  pencil: 'M4 20h4L19 9l-4-4L4 16Zm9-13 4 4',
   chart: 'M4 19h16M7 15v-4m5 4V5m5 10V8',
   check: 'm5 12 4 4L19 6',
   compare: 'M3 5h7v14H3Zm11 0h7v14h-7Z',

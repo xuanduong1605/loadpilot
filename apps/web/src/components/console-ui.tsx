@@ -5,8 +5,10 @@ import styles from './console-ui.module.css';
 
 type BreadcrumbItem = { label: string; href?: string };
 
-export function PageHeading({ title, description, breadcrumbs, actions }: {
+export function PageHeading({ title, titleContent, description, breadcrumbs, actions }: {
   title: string;
+  /** Replaces the plain heading. Must keep an h1. */
+  titleContent?: ReactNode;
   description?: string;
   breadcrumbs?: BreadcrumbItem[];
   actions?: ReactNode;
@@ -28,7 +30,7 @@ export function PageHeading({ title, description, breadcrumbs, actions }: {
         )}
         <div className={styles.headingTitle}>
           <div className={styles.headingText}>
-            <h1>{title}</h1>
+            {titleContent ?? <h1>{title}</h1>}
             {description && <p>{description}</p>}
           </div>
         </div>

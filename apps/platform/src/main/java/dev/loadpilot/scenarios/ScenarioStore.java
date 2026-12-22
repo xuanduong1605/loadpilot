@@ -68,6 +68,14 @@ public class ScenarioStore {
                 (row, index) -> new ApprovedVersion(script, row.getObject("id", UUID.class), row.getObject("validation_id", UUID.class), row.getString("policy_version"), row.getString("parser_version"), row.getString("approved_by"), row.getObject("approved_at", OffsetDateTime.class)), id, version, script.sha256())
                 .stream().findFirst().orElseThrow(() -> new Problem(409, "Current script approval is unavailable."));
     }
+    /** The name is a label: versions, hashes, approvals and experiment snapshots do not change. */
+    @Transactional public ScenarioApi.Renamed rename(UUID id, String name, String actor) {
+        String next = name.trim();
+        if (next.codePoints().anyMatch(Character::isISOControl)) throw new Problem(400, "Remove line breaks and control characters from the script name.");
+        if (db.update("UPDATE scenario SET name=? WHERE id=?", next, id) == 0) throw new Problem(404, "Scenario not found.");
+        db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES (?,'SCENARIO_RENAMED','SCENARIO',?,'SUCCESS')", actor, id);
+        return new ScenarioApi.Renamed(id, next);
+    }
     @Transactional public ScenarioApi.Version save(UUID id, ScenarioApi.Input input, String actor) {
         if (input.source().indexOf('\0') >= 0 || !StandardCharsets.UTF_8.newEncoder().canEncode(input.source()))
             throw new Problem(400, "Script source must be valid UTF-8 text without null characters.");
@@ -86,7 +94,7 @@ public class ScenarioStore {
             if (current.isEmpty()) throw new Problem(404, "Scenario not found.");
             int previous = (Integer) current.getFirst()[0];
             if (input.expectedVersion() == null || input.expectedVersion() != previous) throw new Problem(409, "A newer version exists. Reopen the scenario before saving your edits.");
-            if (!input.name().trim().equals(current.getFirst()[1])) throw new Problem(400, "Scenario name cannot change when saving a version.");
+            if (!input.name().trim().equals(current.getFirst()[1])) throw new Problem(400, "The saved script has a different name. If it was renamed in another tab, copy your edits and reload.");
             version = Math.addExact(previous, 1);
             db.update("UPDATE scenario SET latest_version=? WHERE id=?", version, id);
         }

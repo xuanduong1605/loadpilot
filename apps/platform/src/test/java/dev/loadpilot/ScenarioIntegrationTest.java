@@ -147,4 +147,18 @@ class ScenarioIntegrationTest {
         approve(script, failed.id()).andExpect(status().isConflict());
         approve(script, accepted.id()).andExpect(status().isOk());
     }
+    @Test void renameKeepsVersionsAndApproval() throws Exception {
+        var script = scenarios.save(null, new ScenarioApi.Input("Before " + UUID.randomUUID(), SOURCE, null), "admin");
+        var checked = validations.save(script, new ScriptParser.Result(true, true, "static-review-v1", "8.19.0", 24, List.of()), "admin");
+        approve(script, checked.id()).andExpect(status().isOk());
+        String url = "/api/scenarios/" + script.scenarioId();
+        mvc.perform(put(url + "/name").with(csrf()).contentType("application/json").content("{\"name\":\"  After  \"}")).andExpect(status().isOk()).andExpect(jsonPath("$.name").value("After"));
+        mvc.perform(get(url)).andExpect(jsonPath("$.name").value("After")).andExpect(jsonPath("$.version").value(1))
+                .andExpect(jsonPath("$.sha256").value(script.sha256())).andExpect(jsonPath("$.approved").value(true));
+        mvc.perform(put(url + "/name").with(csrf()).contentType("application/json").content("{\"name\":\" \"}")).andExpect(status().isBadRequest());
+        mvc.perform(put(url + "/name").with(csrf()).contentType("application/json").content("{\"name\":\"a\\nb\"}")).andExpect(status().isBadRequest());
+        mvc.perform(put(url + "/name").contentType("application/json").content("{\"name\":\"No token\"}")).andExpect(status().isForbidden());
+        mvc.perform(put("/api/scenarios/" + UUID.randomUUID() + "/name").with(csrf()).contentType("application/json").content("{\"name\":\"Missing\"}")).andExpect(status().isNotFound());
+        assertThat(db.queryForObject("SELECT count(*) FROM access_audit WHERE object_id=? AND action='SCENARIO_RENAMED'", Integer.class, script.scenarioId())).isEqualTo(1);
+    }
 }
