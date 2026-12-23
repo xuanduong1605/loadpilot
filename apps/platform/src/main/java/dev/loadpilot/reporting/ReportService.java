@@ -173,7 +173,8 @@ public class ReportService {
                 iterations,
                 droppedIterations,
                 checksPassed,
-                checksFailed
+                checksFailed,
+                verdict == null ? null : verdict.evidence().generatorHealth()
         );
 
         String encoded = encode(doc);

@@ -107,3 +107,37 @@ export function formatVerdictSummary(summary: string): string {
     return n.toLocaleString('en', { maximumFractionDigits: 2 });
   });
 }
+
+export type GeneratorHealth = {
+  state: 'HEALTHY' | 'NEAR_LIMIT' | 'OVERLOADED' | 'UNKNOWN';
+  maxCpuMillicores: number | null;
+  cpuLimitMillicores: number | null;
+  maxMemoryMiB: number | null;
+  memoryLimitMiB: number | null;
+  readings: number;
+  peakAllocatedVUs: number | null;
+  maximumVUs: number | null;
+  vuLimitReached: boolean | null;
+  reason: string | null;
+};
+
+const GENERATOR_LABELS: Record<GeneratorHealth['state'], string> = {
+  HEALTHY: 'Healthy',
+  NEAR_LIMIT: 'Near its limit',
+  OVERLOADED: 'Overloaded',
+  UNKNOWN: 'Unknown',
+};
+
+/** One line on the load generator. Results saved before this was measured have no health record. */
+export function formatGeneratorHealth(health: GeneratorHealth | null | undefined): { label: string; detail?: string } {
+  if (!health) return { label: 'Not measured' };
+  const share = (used: number | null, limit: number | null) =>
+    used != null && limit ? `${Math.round((used / limit) * 100)}%` : null;
+  const cpu = share(health.maxCpuMillicores, health.cpuLimitMillicores);
+  const memory = share(health.maxMemoryMiB, health.memoryLimitMiB);
+  const parts = health.state !== 'UNKNOWN' && cpu && memory
+    ? [`Peak CPU ${cpu}, memory ${memory} of its limits.`]
+    : health.reason ? [health.reason] : [];
+  if (health.vuLimitReached) parts.push(`All ${health.maximumVUs} virtual users were in use and work was dropped.`);
+  return { label: GENERATOR_LABELS[health.state] ?? 'Unknown', detail: parts.join(' ') || undefined };
+}

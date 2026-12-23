@@ -33,6 +33,8 @@ class KubernetesWorkerActivatorTest {
         K6PlanEnvelope.Prepared plan;V1ConfigMap files;V1NetworkPolicy network;V1Job job;volatile int patchStatus=200;volatile boolean deleted,alterAcknowledgement;
         volatile int createStatus=200;volatile boolean fresh,podMissing,podLingersAfterDelete;volatile V1Pod overridePod;V1Pod cachedPod;
         volatile String metricLogOverride;
+        /** Usage of the k6 Pod: a null CPU quantity answers with podMetricsStatus. */
+        volatile String podMetricsCpu;volatile int podMetricsStatus=404;
         volatile boolean legacyTemplateTimestamp,unknownJobField,omittedDefaults;
         volatile int cleanupVersionConflicts,cleanupDeleteError;
         final Set<String> created=ConcurrentHashMap.newKeySet();
@@ -77,6 +79,11 @@ class KubernetesWorkerActivatorTest {
                 } else if(path.endsWith("/log")) {
                     var samples=new K6LiveHttpMetricsTest();var at=Instant.now();
                     try{response=metricLogOverride!=null?metricLogOverride:(samples.request(at.minusSeconds(6),100,"200","0")+samples.request(at.minusSeconds(5),300,"500","0")).replace(samples.now.minusSeconds(1).toString(),at.minusSeconds(1).toString());}catch(Exception invalid){throw new IOException("Fixture sample encoding failed");}
+                } else if(path.startsWith("/apis/metrics.k8s.io/")) {
+                    var meta=selectedPod().getMetadata();
+                    if(podMetricsCpu==null){status=podMetricsStatus;response="{\"message\":\"private upstream detail\"}";}
+                    else response=json.writeValueAsString(Map.of("metadata",Map.of("name",meta.getName(),"namespace",meta.getNamespace()),"timestamp",Instant.now().toString(),"window","15s",
+                            "containers",List.of(Map.of("name","k6","usage",Map.of("cpu",podMetricsCpu,"memory","64Mi")))));
                 } else if(path.contains("/pods/")) response=JSON.serialize(selectedPod());
                 else if(path.endsWith("/pods")) {
                     boolean absent=podMissing || (deleted && !podLingersAfterDelete) || Boolean.TRUE.equals(job.getSpec().getSuspend());

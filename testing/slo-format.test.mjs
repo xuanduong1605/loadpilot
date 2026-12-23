@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   formatConditionLabel,
   formatConditionSource,
+  formatGeneratorHealth,
   formatVerdictSummary,
 } from '../apps/web/src/features/experiments/slo-format.ts';
 
@@ -40,4 +41,22 @@ test('formatVerdictSummary normalizes over-precise 4-decimal numbers to match ta
     formatVerdictSummary(raw),
     'SLO failed (1 of 5 conditions violated): P95 latency observed 53.74 ms > threshold 1 ms.',
   );
+});
+
+const generator = {
+  state: 'HEALTHY', maxCpuMillicores: 120, cpuLimitMillicores: 500, maxMemoryMiB: 128, memoryLimitMiB: 512,
+  readings: 6, peakAllocatedVUs: 10, maximumVUs: 50, vuLimitReached: false, reason: 'Peak CPU 24% and memory 25%.',
+};
+
+test('formatGeneratorHealth never presents missing or unknown readings as healthy', () => {
+  assert.deepEqual(formatGeneratorHealth(undefined), { label: 'Not measured' });
+  const unknown = formatGeneratorHealth({ ...generator, state: 'UNKNOWN', maxCpuMillicores: null, maxMemoryMiB: null, reason: 'Only 1 reading.' });
+  assert.deepEqual(unknown, { label: 'Unknown', detail: 'Only 1 reading.' });
+});
+
+test('formatGeneratorHealth shows peak shares and the virtual user limit', () => {
+  assert.deepEqual(formatGeneratorHealth(generator), { label: 'Healthy', detail: 'Peak CPU 24%, memory 25% of its limits.' });
+  const limited = formatGeneratorHealth({ ...generator, state: 'OVERLOADED', maxCpuMillicores: 490, vuLimitReached: true });
+  assert.equal(limited.label, 'Overloaded');
+  assert.match(limited.detail, /CPU 98%.*All 50 virtual users/);
 });

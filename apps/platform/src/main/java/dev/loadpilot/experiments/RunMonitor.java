@@ -15,16 +15,18 @@ public class RunMonitor {
     private final WorkerResultService results;
     private final WorkerRecoveryService recovery;
     private final ResourceWindowCollector resourceCollector;
+    private final GeneratorHealthCollector generator;
     public RunMonitor(RunMonitorStore queue,RunIntents runs,WorkerControlService workers,WorkerResultService results) {
-        this(queue,runs,workers,results,null,null);
+        this(queue,runs,workers,results,null,null,null);
     }
     public RunMonitor(RunMonitorStore queue,RunIntents runs,WorkerControlService workers,WorkerResultService results,WorkerRecoveryService recovery) {
-        this(queue,runs,workers,results,recovery,null);
+        this(queue,runs,workers,results,recovery,null,null);
     }
     @Autowired
     public RunMonitor(RunMonitorStore queue,RunIntents runs,WorkerControlService workers,WorkerResultService results,
-                      WorkerRecoveryService recovery, @Autowired(required = false) ResourceWindowCollector resourceCollector) {
-        this.queue=queue;this.runs=runs;this.workers=workers;this.results=results;this.recovery=recovery;this.resourceCollector=resourceCollector;
+                      WorkerRecoveryService recovery, @Autowired(required = false) ResourceWindowCollector resourceCollector,
+                      @Autowired(required = false) GeneratorHealthCollector generator) {
+        this.queue=queue;this.runs=runs;this.workers=workers;this.results=results;this.recovery=recovery;this.resourceCollector=resourceCollector;this.generator=generator;
     }
     @Transactional(propagation=Propagation.NEVER) public boolean tick() {
         var claim=queue.claimNext();return claim!=null && process(claim);
@@ -46,6 +48,7 @@ public class RunMonitor {
                 if (resourceCollector != null && run.status() == RunLifecycle.Status.RUNNING) {
                     resourceCollector.sampleIfNeeded(run);
                 }
+                if (generator != null) generator.sampleIfNeeded(run);
             }
             run=runs.enforceDeadline(run.id()); // A slow observation cannot extend the absolute budget.
             if(run.status()==RunLifecycle.Status.STOPPING && run.workerUid()!=null && run.operations().stream().anyMatch(op->op.kind().equals("SUBMIT") && op.status().equals("CONFIRMED")))

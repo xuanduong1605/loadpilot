@@ -15,6 +15,7 @@ import dev.loadpilot.integrations.k6.K6TerminalSummary;
 import dev.loadpilot.integrations.k6.KubernetesWorkerCollector;
 import dev.loadpilot.integrations.k6.KubernetesWorkerLogs;
 import dev.loadpilot.integrations.k6.RuntimeAdmission;
+import dev.loadpilot.measurements.GeneratorHealth;
 import dev.loadpilot.measurements.MeasurementService;
 import dev.loadpilot.measurements.ValidityPolicy;
 import dev.loadpilot.scenarios.ScenarioApi;
@@ -108,6 +109,7 @@ class E2eFixesIntegrationTest {
     @Autowired ExecutionPlans executionPlans;
     @Autowired ExecutionPreflight executionPreflight;
     @Autowired WorkerResultService workerResultService;
+    @Autowired GeneratorHealthCollector generatorHealth;
 
     @MockitoBean RuntimeAdmission admission;
     @MockitoBean ExecutionClusterClients clients;
@@ -599,6 +601,7 @@ class E2eFixesIntegrationTest {
         assertThat(csv)
                 .contains("measurement_scope,MEASUREMENT_WINDOW_EXCLUDING_WARMUP")
                 .contains("p99_latency_ms")
+                .contains("generator,health,UNKNOWN")
                 .contains("dropped_iterations,0")
                 .contains("checks_passed,50")
                 .contains("checks_failed,0");
@@ -690,6 +693,15 @@ class E2eFixesIntegrationTest {
                 completedLog.append(ts).append(" ").append(point("iterations", ts, 1.0, "200", ""));
                 completedLog.append(ts).append(" {\"type\":\"Point\",\"metric\":\"checks\",\"data\":{\"time\":\"" + ts + "\",\"value\":1,\"tags\":{\"scenario\":\"trial\"}}}\n");
             }
+            for (int s = 0; s < 30; s++) {
+                Instant ts = started.plusSeconds(s);
+                completedLog.append(ts).append(" {\"metric\":\"vus_max\",\"type\":\"Point\",\"data\":{\"time\":\"" + ts + "\",\"value\":1,\"tags\":{}}}\n");
+            }
+            var bounds = snapshots.get(snapshotId).inputs().executionBounds();
+            for (int s : new int[]{8, 23}) {
+                generatorHealth.record(run, new GeneratorHealthCollector.Sample(started.plusSeconds(s + 2), started.plusSeconds(s), "pod-uid",
+                        bounds.generatorCpuMillicores() * 0.5, bounds.generatorMemoryMiB() * 0.25, GeneratorHealthCollector.State.READY));
+            }
             String largeCompletedLog = completedLog.toString();
             assertThat(largeCompletedLog.getBytes(StandardCharsets.UTF_8).length).isGreaterThan(300_000);
             fixture.metricLogOverride = largeCompletedLog;
@@ -720,6 +732,13 @@ class E2eFixesIntegrationTest {
             assertThat(persistedVerdict.evidence().totalRequests()).isEqualTo(600L);
             assertThat(persistedVerdict.evidence().checksPassed()).isEqualTo(600L);
             assertThat(persistedVerdict.evidence().droppedIterations()).isZero();
+            var generator = persistedVerdict.evidence().generatorHealth();
+            assertThat(generator.state()).isEqualTo(GeneratorHealth.State.HEALTHY);
+            assertThat(generator.readings()).isEqualTo(2);
+            assertThat(persistedVerdict.evidence().generatorCpuUtilizationRatio()).isEqualTo(0.5);
+            assertThat(persistedVerdict.evidence().generatorMemoryUtilizationRatio()).isEqualTo(0.25);
+            assertThat(generator.peakAllocatedVUs()).isEqualTo(1L);
+            assertThat(generator.vuLimitReached()).isFalse();
             assertThat(fixture.requests).anyMatch(req -> req.contains("/log?") && req.contains("limitBytes=" + K6MeasurementWindow.MAX_LOG_BYTES));
 
             // 4. Verdict detail endpoint returns HTTP 200 with persisted FAIL verdict.

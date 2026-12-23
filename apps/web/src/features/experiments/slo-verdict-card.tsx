@@ -8,7 +8,7 @@ import { Button, Notice } from '../../components/form-controls';
 import controls from '../../components/form-controls.module.css';
 import { StatusBadge } from '../../components/console-ui';
 import { Icon } from '../../components/icon';
-import { formatConditionLabel, formatConditionSource, formatVerdictSummary } from './slo-format';
+import { formatConditionLabel, formatConditionSource, formatGeneratorHealth, formatVerdictSummary, type GeneratorHealth } from './slo-format';
 import runStyles from './run-monitor.module.css';
 
 export type VerdictCondition = {
@@ -47,6 +47,7 @@ export type VerdictView = {
     checksPassed?: number | null;
     checksFailed?: number | null;
     captureNote?: string | null;
+    generatorHealth?: GeneratorHealth | null;
   } | null;
   evaluation: {
     outcome: string;
@@ -242,6 +243,7 @@ export function SloVerdictCard({
 
   const evalData = view.evaluation;
   const ev = view.evidence;
+  const generator = formatGeneratorHealth(ev?.generatorHealth);
   const runReports = reports.filter(item => item.runId === runId);
 
   return (
@@ -386,7 +388,14 @@ export function SloVerdictCard({
                   → {ev?.achievedLoadRate != null ? `${fmtNum(ev.achievedLoadRate)} ${ev.requestedLoadUnit ?? ''}` : '—'}
                 </dd>
               </div>
+              <div className={runStyles.scopeItem}>
+                <dt>Load generator</dt>
+                <dd>{generator.label}</dd>
+              </div>
             </dl>
+            {generator.detail && ev?.generatorHealth && (ev.generatorHealth.state !== 'HEALTHY' || ev.generatorHealth.vuLimitReached) && (
+              <p className={runStyles.cardNote}>Load generator: {generator.detail}</p>
+            )}
 
             <div className={runStyles.tableWrap}>
               <table className={runStyles.verdictTable}>
@@ -464,6 +473,10 @@ export function SloVerdictCard({
                       {' / '}
                       {ev?.droppedIterations != null ? fmtNum(ev.droppedIterations, 0) : 'Not reported'}
                     </dd>
+                  </div>
+                  <div className={runStyles.kvItem}>
+                    <dt>Load generator</dt>
+                    <dd>{generator.detail ?? generator.label}</dd>
                   </div>
                   {(ev?.checksPassed != null || ev?.checksFailed != null) && (
                     <div className={runStyles.kvItem}>

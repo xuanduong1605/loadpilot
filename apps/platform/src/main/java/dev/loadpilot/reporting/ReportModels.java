@@ -1,6 +1,7 @@
 package dev.loadpilot.reporting;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import dev.loadpilot.measurements.GeneratorHealth;
 import dev.loadpilot.measurements.SloVerdict;
 import java.time.Instant;
 import java.util.List;
@@ -54,7 +55,8 @@ public final class ReportModels {
             @JsonInclude(JsonInclude.Include.NON_NULL) Long iterations,
             @JsonInclude(JsonInclude.Include.NON_NULL) Long droppedIterations,
             @JsonInclude(JsonInclude.Include.NON_NULL) Long checksPassed,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Long checksFailed
+            @JsonInclude(JsonInclude.Include.NON_NULL) Long checksFailed,
+            @JsonInclude(JsonInclude.Include.NON_NULL) GeneratorHealth generatorHealth
     ) {
         public ReportDocument(
                 UUID reportId, String schemaVersion, Instant generatedAt, String generatedBy,
@@ -71,7 +73,7 @@ public final class ReportModels {
                     scriptVersion, scriptSha256, mode, loadUnit, requestedLoadRate, achievedLoadRate,
                     warmupSeconds, measurementSeconds, executionStatus, sloVerdict, restorationOutcome,
                     totalRequests, failedRequests, totalThroughputRps, successfulThroughputRps, p95LatencyMs,
-                    errorRatio, validityReasons, conditions, limitations, null, null, null, null, null, null, null);
+                    errorRatio, validityReasons, conditions, limitations, null, null, null, null, null, null, null, null);
         }
     }
 

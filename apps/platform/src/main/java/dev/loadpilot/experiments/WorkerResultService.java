@@ -25,20 +25,23 @@ public class WorkerResultService {
     private final MeasurementService measurements;
     private final ResourceDiagnostics resources;
     private final ResourceWindowCollector resourceCollector;
+    private final GeneratorHealthCollector generator;
 
     public WorkerResultService(RunIntents runs, ExecutionPlans plans, ExecutionClusterClients clients, RunResults results, ObjectMapper json) {
-        this(runs, plans, clients, results, json, null, null, null, null);
+        this(runs, plans, clients, results, json, null, null, null, null, null);
     }
 
     public WorkerResultService(RunIntents runs, ExecutionPlans plans, ExecutionClusterClients clients, RunResults results,
                                ObjectMapper json, ExperimentSnapshots.Store snapshots, MeasurementService measurements, ResourceDiagnostics resources) {
-        this(runs, plans, clients, results, json, snapshots, measurements, resources, null);
+        this(runs, plans, clients, results, json, snapshots, measurements, resources, null, null);
     }
 
     @Autowired
     public WorkerResultService(RunIntents runs, ExecutionPlans plans, ExecutionClusterClients clients, RunResults results,
                                ObjectMapper json, ExperimentSnapshots.Store snapshots, MeasurementService measurements,
-                               ResourceDiagnostics resources, @Autowired(required = false) ResourceWindowCollector resourceCollector) {
+                               ResourceDiagnostics resources, @Autowired(required = false) ResourceWindowCollector resourceCollector,
+                               @Autowired(required = false) GeneratorHealthCollector generator) {
+        this.generator = generator;
         this.resources = resources;
         this.resourceCollector = resourceCollector;
         this.runs = runs;
@@ -177,6 +180,12 @@ public class WorkerResultService {
                 evidence = evidence.withResourceDiagnostic(diag);
             }
         }
+        var bounds = inputs.executionBounds();
+        var health = generator == null || !parsed.complete()
+                ? GeneratorHealth.unknown("Generator usage could not be matched to a complete measurement window.")
+                : generator.summarize(run.id(), run.attemptId(), evidence.windowStartAt(), evidence.windowEndAt(), bounds);
+        evidence = evidence.withGeneratorHealth(health.withVirtualUsers(parsed.peakAllocatedVUs(),
+                bounds == null ? null : bounds.maximumVUs(), parsed.complete() ? parsed.droppedIterations() : null));
         var verdict = measurements.evaluateAndPersist(run.id(), evidence, ValidityPolicy.defaults(), "worker-results");
         if (!parsed.complete()) {
             log.warn("measurement_window_incomplete run_id={} outcome={} note={}", run.id(), verdict.outcome(), parsed.note());

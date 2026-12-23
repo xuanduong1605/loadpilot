@@ -35,7 +35,7 @@ class KubernetesWorkerLogsTest {
     class Fixture implements AutoCloseable {
         final HttpsServer server;final ExecutorService executor=Executors.newFixedThreadPool(2);final String ca;
         final List<String> requests=new CopyOnWriteArrayList<>();volatile V1Job job=expected();volatile List<V1Pod> selected=List.of(pod(job));
-        volatile boolean replacePod,denyLogs;int podReads;String text;
+        volatile boolean replacePod,denyLogs;int podReads;String text;volatile int usageStatus=200;volatile String usageName=ticket.workerName()+"-pod";
         Fixture() throws Exception {
             var samples=new K6LiveHttpMetricsTest();text=samples.request(now.minusSeconds(6),100,"200","0")+samples.request(now.minusSeconds(5),300,"500","0");
             // Kubernetes adds its own current timestamps; the sample generator's fixed clock is intentionally replaced.
@@ -46,6 +46,7 @@ class KubernetesWorkerLogsTest {
                 requests.add(exchange.getRequestMethod()+" "+exchange.getRequestURI());String path=exchange.getRequestURI().getPath(),body;int status=200;boolean log=path.endsWith("/log");
                 if(!"GET".equals(exchange.getRequestMethod()) || !"Bearer fixture-token".equals(exchange.getRequestHeaders().getFirst("Authorization"))) {status=403;body="private upstream detail";}
                 else if(log) {status=denyLogs?403:200;body=denyLogs?"private upstream detail":text;}
+                else if(path.startsWith("/apis/metrics.k8s.io/")) {status=usageStatus;body=status!=200?"private upstream detail":"{\"metadata\":{\"name\":\""+usageName+"\",\"namespace\":\"runners\"},\"timestamp\":\""+Instant.now()+"\",\"window\":\"15s\",\"containers\":[{\"name\":\"k6\",\"usage\":{\"cpu\":\"250m\",\"memory\":\"64Mi\"}}]}";}
                 else if(path.contains("/jobs/")) body=JSON.serialize(job);
                 else if(path.endsWith("/pods")) body=JSON.serialize(new V1PodList().metadata(new V1ListMeta().resourceVersion("1")).items(selected));
                 else {
@@ -91,6 +92,31 @@ class KubernetesWorkerLogsTest {
                 assertThatThrownBy(()->api.readNamespacedPod("other-pod","runners").execute()).isInstanceOf(ApiException.class);
                 assertThatThrownBy(()->api.readNamespacedPodLog(identity().name(),"runners").container("k6").follow(true).previous(false).timestamps(true).sinceSeconds(20).limitBytes(262144).execute()).isInstanceOf(ApiException.class);
                 assertThat(server.requests).isEmpty();assertThat(logs.collect(ticket,expected(),identity(),now).state()).isEqualTo("READY");assertThat(server.requests).hasSize(3);
+            }
+        }
+    }
+    @Test void metricGrantReadsUsageOfOnlyTheProvenRunningPod() throws Exception {
+        try(var server=new Fixture()) {
+            var id=UUID.randomUUID();var store=mock(ConnectionStore.class);when(store.view(id)).thenReturn(new ConnectionStore.View(1,server.origin(),server.ca,true,"","",false,null));when(store.kubernetesMaterial(id)).thenReturn(new ConnectionStore.KubernetesMaterial(1,server.origin(),server.ca,"fixture-token"));
+            var config=json.writeValueAsString(List.of(Map.of("targetId",id.toString(),"connectionRevision",1,"origin",server.origin(),"addresses",List.of("127.0.0.1"),"namespace","runners","operations",List.of("METRICS"))));
+            var provider=new ExecutionClusterClients(config,json,store);var binding=provider.binding(id,"runners");var scope=new ExecutionClusterClients.Scope(id,1,"runners",ticket.workerName(),"job-uid",ExecutionClusterClients.Access.METRICS);
+            String usage="/apis/metrics.k8s.io/v1beta1/namespaces/runners/pods";
+            try(var session=provider.openWorkerLogs(scope,binding,identity());var reader=new KubernetesWorkerUsage(session.client())) {
+                for(String path:List.of(usage,usage+"/other-pod",usage+"/"+identity().name()+"?watch=true","/apis/metrics.k8s.io/v1beta1/nodes"))
+                    assertThatThrownBy(()->session.client().getHttpClient().newCall(new okhttp3.Request.Builder().url(server.origin()+path).build()).execute()).hasMessageContaining("scope rejected");
+                assertThatThrownBy(()->session.client().getHttpClient().newCall(new okhttp3.Request.Builder().url(server.origin()+usage+"/"+identity().name()).delete().build()).execute()).hasMessageContaining("scope rejected");
+                assertThat(server.requests).isEmpty();
+                var read=reader.read(identity(),Instant.now());
+                assertThat(read.state()).isEqualTo("READY");assertThat(read.cpuMillicores()).isEqualByComparingTo("250");assertThat(read.memoryBytes()).isEqualByComparingTo("67108864");
+                assertThat(server.requests).containsExactly("GET "+usage+"/"+identity().name());
+                server.usageName="replacement-pod";assertThat(reader.read(identity(),Instant.now()).state()).isEqualTo("INVALID");
+                for(var expected:Map.of(401,"FORBIDDEN",403,"FORBIDDEN",404,"MISSING",503,"UNAVAILABLE").entrySet()) {
+                    server.usageStatus=expected.getKey();var denied=reader.read(identity(),Instant.now());
+                    assertThat(denied.state()).isEqualTo(expected.getValue());assertThat(denied.toString()).doesNotContain("private upstream");
+                }
+            }
+            try(var completed=provider.openCompletedWorkerLogs(scope,binding,identity())) {
+                assertThatThrownBy(()->completed.client().getHttpClient().newCall(new okhttp3.Request.Builder().url(server.origin()+usage+"/"+identity().name()).build()).execute()).hasMessageContaining("scope rejected");
             }
         }
     }

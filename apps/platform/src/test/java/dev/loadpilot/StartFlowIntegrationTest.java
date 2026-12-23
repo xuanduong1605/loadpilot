@@ -158,6 +158,26 @@ class StartFlowIntegrationTest {
    verifyNoInteractions(clients);
   }finally{helper.closeObservationFixture(id);}
  }
+ @Test void monitorSamplesGeneratorUsageOncePerIntervalThroughTheScopedClient() throws Exception {
+  UUID id=start(input());server.podMetricsCpu="125m";processor.process(id);
+  monitorQueue.wake(id);monitor.process(id);assertThat(runs.get(id).status()).isEqualTo(RunLifecycle.Status.RUNNING);
+  assertThat(db.queryForMap("SELECT state,cpu_millicores,memory_mib FROM experiment_generator_sample WHERE run_id=?",id))
+     .containsEntry("state","READY").containsEntry("cpu_millicores",125.0).containsEntry("memory_mib",64.0);
+  monitorQueue.wake(id);monitor.process(id);
+  assertThat(server.requests.stream().filter(r->r.contains("/apis/metrics.k8s.io/")).count()).isEqualTo(1);
+ }
+ @Test void credentialWithoutPodMetricsPermissionStillRunsAndReportsUnknownGeneratorHealth() throws Exception {
+  UUID id=start(input());server.podMetricsStatus=403;processor.process(id);
+  monitorQueue.wake(id);assertThat(monitor.process(id)).isTrue();
+  assertThat(runs.get(id).status()).isEqualTo(RunLifecycle.Status.RUNNING);
+  assertThat(db.queryForObject("SELECT state FROM experiment_generator_sample WHERE run_id=?",String.class,id)).isEqualTo("FORBIDDEN");
+  finishWorker(0,helper.finalMessage(runs.get(id),server.job).put("durationMs",1000).toString());
+  monitorQueue.wake(id);assertThat(monitor.process(id)).isTrue();
+  assertThat(runs.get(id).status()).isEqualTo(RunLifecycle.Status.COMPLETED);assertCleanup(id);
+  mvc.perform(get("/api/experiments/runs/"+id+"/verdict")).andExpect(status().isOk())
+     .andExpect(jsonPath("$.evidence.generatorHealth.state").value("UNKNOWN"))
+     .andExpect(jsonPath("$.evidence.generatorSaturated").value(false));
+ }
  @Test void unavailableSampleAndStopRaceNeverPersistUnverifiedPartialEvidence() throws Exception {
   UUID id=start(input());processor.process(id);
   monitorQueue.wake(id);monitor.process(id);

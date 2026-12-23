@@ -112,6 +112,15 @@ public final class ReportExporter {
         row(sb, "metrics", "dropped_iterations", num(doc.droppedIterations()), "count", "", "");
         row(sb, "metrics", "checks_passed", num(doc.checksPassed()), "count", "", "");
         row(sb, "metrics", "checks_failed", num(doc.checksFailed()), "count", "", "");
+        var generator = doc.generatorHealth();
+        if (generator != null) {
+            row(sb, "generator", "health", generator.state().name(), "", generator.state().name(), str(generator.reason()));
+            row(sb, "generator", "peak_cpu_ratio", num(generator.cpuRatio()), "ratio", "", "");
+            row(sb, "generator", "peak_memory_ratio", num(generator.memoryRatio()), "ratio", "", "");
+            row(sb, "generator", "readings", num(generator.readings()), "count", "", "");
+            row(sb, "generator", "peak_allocated_vus", num(generator.peakAllocatedVUs()), "count", "", "");
+            row(sb, "generator", "vu_limit_reached", str(generator.vuLimitReached()), "", "", "");
+        }
         if (doc.conditions() != null) {
             for (SloVerdict.ConditionResult c : doc.conditions()) {
                 row(sb, "slo_condition", c.metric(), num(c.actualValue()), c.unit(), c.status().name(),
@@ -161,6 +170,9 @@ public final class ReportExporter {
         htmlRow(sb, "Error Ratio", display(doc.errorRatio()));
         htmlRow(sb, "Iterations / Dropped", display(doc.iterations()) + " / " + display(doc.droppedIterations()));
         htmlRow(sb, "Fixture Checks (Passed / Failed)", display(doc.checksPassed()) + " / " + display(doc.checksFailed()));
+        var generator = doc.generatorHealth();
+        htmlRow(sb, "Load Generator Health", generator == null ? "Not measured" : generator.state().name() + " — " + str(generator.reason())
+                + (Boolean.TRUE.equals(generator.vuLimitReached()) ? " Virtual user limit reached." : ""));
         sb.append("</tbody></table></section>");
 
         if (doc.conditions() != null && !doc.conditions().isEmpty()) {

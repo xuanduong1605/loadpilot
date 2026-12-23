@@ -117,6 +117,9 @@ public class MeasurementService {
                 || !run.snapshotId().equals(evidence.snapshotId())) {
             throw new ExperimentDrafts.Problem(409, "Measurement evidence identity does not match the experiment run.");
         }
+        if (evidence.generatorHealth() == null && evidence.generatorCpuUtilizationRatio() == null && evidence.generatorMemoryUtilizationRatio() == null) {
+            evidence = evidence.withGeneratorHealth(GeneratorHealth.unknown("Generator usage was not measured for this result."));
+        }
         var evaluation = SloEvaluator.evaluate(policy, evidence, validityPolicy);
         String evidenceJson = encode(evidence);
         String verdictJson = encode(evaluation);

@@ -108,6 +108,24 @@ class K6MeasurementWindowTest {
     }
 
     @Test
+    void readsCreatedVirtualUsersFromTheWindowEvenWithoutAScenarioTag() {
+        Instant t0 = Instant.parse("2026-12-14T10:00:00Z");
+        StringBuilder log = new StringBuilder();
+        for (int s = 0; s < 35; s++) {
+            Instant ts = t0.plusSeconds(s);
+            appendHttp(log, ts, 200, 0, 2.0);
+            appendIter(log, ts);
+            // Real k6 output: the gauges carry no scenario tag, and "vus" can read below the peak.
+            log.append("{\"metric\":\"vus\",\"type\":\"Point\",\"data\":{\"time\":\"").append(ts).append("\",\"value\":3,\"tags\":{}}}\n");
+            log.append("{\"metric\":\"vus_max\",\"type\":\"Point\",\"data\":{\"time\":\"").append(ts).append("\",\"value\":").append(s < 5 ? 9 : 4).append(",\"tags\":{}}}\n");
+        }
+        var parsed = new K6MeasurementWindow(JSON).parse(log.toString(), t0, t0.plusSeconds(35), 5, 30);
+        assertThat(parsed.complete()).isTrue();
+        assertThat(parsed.totalRequests()).isEqualTo(30L);
+        assertThat(parsed.peakAllocatedVUs()).isEqualTo(4L);
+    }
+
+    @Test
     void preservesExactLargeDroppedIterationsWithoutCappingAtOneThousand() {
         Instant t0 = Instant.parse("2026-12-14T10:00:00Z");
         StringBuilder log = new StringBuilder();

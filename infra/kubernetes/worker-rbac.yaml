@@ -30,6 +30,10 @@ rules:
   - apiGroups: ['']
     resources: [pods/log]
     verbs: [get]
+  # Read-only generator CPU and memory. Without it runs still work, but generator health is unknown.
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [get]
   - apiGroups: ['']
     resources: [serviceaccounts/token]
     resourceNames: [replace-worker-sa]

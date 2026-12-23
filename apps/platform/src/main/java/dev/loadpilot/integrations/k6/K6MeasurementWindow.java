@@ -35,7 +35,8 @@ public final class K6MeasurementWindow {
             Double p95LatencyMs,
             Double p99LatencyMs,
             boolean complete,
-            String note
+            String note,
+            Long peakAllocatedVUs
     ) {
         public MeasurementEvidence toEvidence(
                 UUID runId, UUID attemptId, UUID shardId, UUID snapshotId,
@@ -120,6 +121,7 @@ public final class K6MeasurementWindow {
         List<Instant> iterationTimes = new ArrayList<>();
         List<DroppedPoint> droppedPoints = new ArrayList<>();
         List<Map.Entry<Instant, Boolean>> checkPoints = new ArrayList<>();
+        List<Map.Entry<Instant, Long>> allocatedVUs = new ArrayList<>();
         Instant earliestTrialPoint = null;
         Instant latestTrialPoint = null;
 
@@ -143,6 +145,13 @@ public final class K6MeasurementWindow {
                 String metric = point.path("metric").asText();
                 JsonNode data = point.path("data");
                 JsonNode tags = data.path("tags");
+                // k6 reports VU gauges for the whole test, without a scenario tag. "vus" is a momentary count that can miss
+                // the peak; "vus_max" is the number of VUs k6 has created, which reaches the limit when none were left.
+                if ("vus_max".equals(metric)) {
+                    long count = data.path("value").asLong(-1L);
+                    if (count >= 0) allocatedVUs.add(Map.entry(Instant.parse(data.path("time").asText()), count));
+                    continue;
+                }
                 String scenario = tags.path("scenario").asText("");
                 if (!"trial".equals(scenario)) continue;
                 String timeText = data.path("time").asText("");
@@ -264,7 +273,9 @@ public final class K6MeasurementWindow {
                 totalRequests, failedRequests, iterations, dropped,
                 checksPassed, checksFailed, p90, p95, p99,
                 true,
-                "Reconciled " + totalRequests + " HTTP requests in post-warm-up window (" + measurementSeconds + " s)."
+                "Reconciled " + totalRequests + " HTTP requests in post-warm-up window (" + measurementSeconds + " s).",
+                allocatedVUs.stream().filter(v -> !v.getKey().isBefore(windowStart) && v.getKey().isBefore(windowEnd))
+                        .map(Map.Entry::getValue).max(Long::compare).orElse(null)
         );
     }
 
@@ -284,6 +295,6 @@ public final class K6MeasurementWindow {
     private static ParsedWindow incomplete(Instant start, Instant end, int warmup, int measurement, double coverage, String note) {
         Instant winStart = start == null ? null : start.plusSeconds(warmup);
         Instant winEnd = winStart == null ? end : winStart.plusSeconds(measurement);
-        return new ParsedWindow(start, winStart, winEnd, coverage, 0L, 0L, 0L, 0L, 0L, 0L, null, null, null, false, note);
+        return new ParsedWindow(start, winStart, winEnd, coverage, 0L, 0L, 0L, 0L, 0L, 0L, null, null, null, false, note, null);
     }
 }

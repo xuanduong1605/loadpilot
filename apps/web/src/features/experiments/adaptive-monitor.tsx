@@ -263,7 +263,7 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
                             <td className={runStyles.metricCell}>{trial.requestedRate} iter/s</td>
                             <td className={runStyles.metricCell}>{trial.achievedRate != null ? `${trial.achievedRate.toFixed(2)} iter/s` : 'Unverified'}</td>
                             <td><StatusBadge tone={tone(trial.outcome)}>{humanize(trial.outcome)}</StatusBadge></td>
-                            <td>{trial.generatorSaturated ? 'Saturated (inconclusive)' : 'Healthy'}</td>
+                            <td>{trial.generatorSaturated ? 'Overloaded (inconclusive)' : 'No overload found'}</td>
                             <td className={runStyles.metricCell}>{trial.elapsedSeconds} s</td>
                             <td>
                               {runId ? (

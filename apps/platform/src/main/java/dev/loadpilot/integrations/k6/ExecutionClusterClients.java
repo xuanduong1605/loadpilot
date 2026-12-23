@@ -88,7 +88,7 @@ public class ExecutionClusterClients {
         try {return openBound(scope,expected,null,null,new Activation(strict.readTree(command.patchJson())),null);}
         catch(JsonProcessingException invalid) {throw new Problem(403,"Exact saved activation patch is required.");}
     }
-    /** Exact running-Pod reads/logs only (20s lookback, 256 KiB cap). The collector must prove Job ownership first. */
+    /** Exact running-Pod reads, current usage and logs only (20s lookback, 256 KiB cap). The collector must prove Job ownership first. */
     public Session openWorkerLogs(Scope scope,Binding expected,KubernetesWorkerLogs.PodIdentity pod) {
         validateLogScope(scope,pod);
         return openBound(scope,expected,null,new LogScope(pod,false),null,null);
@@ -223,6 +223,7 @@ public class ExecutionClusterClients {
                         String pod=logs==null?"":"/api/v1/namespaces/"+logs.pod().namespace()+"/pods/"+logs.pod().name();
                         boolean liveMetrics=scope.access()==Access.METRICS && logs!=null && !logs.completed() && request.method().equals("GET")
                                 && ((url.encodedPath().equals(pod) && url.query()==null)
+                                || (url.encodedPath().equals(KubernetesWorkerUsage.path(logs.pod())) && url.query()==null)
                                 || (url.encodedPath().equals(pod+"/log") && url.querySize()==6 && url.queryParameterNames().equals(Set.of("container","follow","previous","timestamps","sinceSeconds","limitBytes"))
                                 && "k6".equals(url.queryParameter("container")) && "false".equals(url.queryParameter("follow")) && "false".equals(url.queryParameter("previous"))
                                 && "true".equals(url.queryParameter("timestamps")) && "20".equals(url.queryParameter("sinceSeconds")) && "262144".equals(url.queryParameter("limitBytes"))));
