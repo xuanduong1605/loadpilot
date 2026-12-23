@@ -12,9 +12,11 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 @RequestMapping("/api/reports")
 public class ReportingApi {
     private final ReportService reports;
+    private final EvaluationExport evaluation;
 
-    public ReportingApi(ReportService reports) {
+    public ReportingApi(ReportService reports, EvaluationExport evaluation) {
         this.reports = reports;
+        this.evaluation = evaluation;
     }
 
     @PostMapping("/runs/{runId}")
@@ -49,6 +51,18 @@ public class ReportingApi {
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"loadpilot-report-" + id + "." + normalized + "\"")
                 .header("X-Content-Type-Options", "nosniff")
                 .body(body);
+    }
+
+    /** All capacity sessions and their trials, optionally for one service: JSON with both tables, or one table as CSV. */
+    @GetMapping("/evaluation")
+    public ResponseEntity<?> evaluation(@RequestParam(required = false) UUID targetId,
+                                        @RequestParam(required = false) EvaluationExport.Table table) {
+        String name = "loadpilot-evaluation" + (table == null ? ".json" : "-" + table.name().toLowerCase(Locale.ROOT) + ".csv");
+        return ResponseEntity.ok()
+                .contentType(table == null ? MediaType.APPLICATION_JSON : MediaType.parseMediaType("text/csv;charset=UTF-8"))
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + name + "\"")
+                .header("X-Content-Type-Options", "nosniff")
+                .body(table == null ? evaluation.read(targetId) : evaluation.csv(targetId, table));
     }
 
     @GetMapping("/compatibility")

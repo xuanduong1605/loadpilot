@@ -242,6 +242,12 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
               <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/review/?snapshot=${encodeURIComponent(s.snapshotId)}`}>
                 Parent snapshot
               </Link>
+              <a className={`${controls.button} ${controls.secondary}`} href={`/api/reports/evaluation?table=SESSIONS&targetId=${encodeURIComponent(s.targetId)}`}>
+                Export sessions
+              </a>
+              <a className={`${controls.button} ${controls.secondary}`} href={`/api/reports/evaluation?table=TRIALS&targetId=${encodeURIComponent(s.targetId)}`}>
+                Export trials
+              </a>
             </div>
             <div className={runStyles.cardBody}>
               {session.trials.length === 0 ? (

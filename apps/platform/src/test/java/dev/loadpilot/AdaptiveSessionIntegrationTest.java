@@ -198,6 +198,55 @@ class AdaptiveSessionIntegrationTest {
                 .content("{\"snapshotId\":\"" + snap.id() + "\",\"method\":\"GUESS\"}")).andExpect(status().isBadRequest());
     }
 
+    @Test
+    void evaluationExportHasOneRowPerSessionAndTrialIncludingInconclusiveOnes() throws Exception {
+        var snap = createAdaptiveSnapshot(2);
+        UUID target = snap.inputs().target().id();
+        var answered = adaptive.create(snap.id(), AdaptiveModels.Method.STOPPING_SWEEP, "admin").summary().id();
+        record(answered, 10, SloVerdict.Outcome.PASS, SloVerdict.Outcome.FAIL, SloVerdict.Outcome.PASS);
+        record(answered, 15, SloVerdict.Outcome.FAIL, SloVerdict.Outcome.FAIL);
+        var inconclusive = adaptive.create(snap.id(), "admin").summary().id();
+        record(inconclusive, 10, SloVerdict.Outcome.INSUFFICIENT_DATA, SloVerdict.Outcome.INSUFFICIENT_DATA);
+        var stopped = adaptive.create(snap.id(), AdaptiveModels.Method.FULL_SWEEP, "admin").summary().id();
+        adaptive.stop(stopped, "admin");
+        var active = adaptive.create(snap.id(), "admin").summary().id();
+        db.update("UPDATE adaptive_load_trial SET note='=HYPERLINK(1), \"x\"', started_at=recorded_at - interval '90 seconds' WHERE session_id=? AND trial_index=1", answered);
+
+        var body = json.readTree(mvc.perform(get("/api/reports/evaluation?targetId=" + target)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+        assertThat(body.path("format").asText()).isEqualTo("loadpilot-evaluation-v1");
+        assertThat(body.path("sessions")).hasSize(4);
+        assertThat(body.path("trials")).hasSize(7);
+        for (UUID id : List.of(answered, inconclusive, stopped, active)) {
+            var saved = adaptive.get(id);
+            var row = java.util.stream.StreamSupport.stream(body.path("sessions").spliterator(), false)
+                    .filter(r -> r.path("session_id").asText().equals(id.toString())).findFirst().orElseThrow();
+            assertThat(row.path("method").asText()).isEqualTo(saved.summary().method().name());
+            assertThat(row.path("algorithm_version").asText()).isEqualTo(saved.summary().algorithmVersion());
+            assertThat(row.path("status").asText()).isEqualTo(saved.summary().status());
+            assertThat(row.path("conclusion").asText()).isEqualTo(saved.summary().conclusion().name());
+            assertThat(row.path("trials").asInt()).isEqualTo(saved.trials().size());
+            assertThat(row.path("finished_at").isNull()).isEqualTo(id.equals(active));
+            assertThat(row.path("clock_seconds").isNull()).isEqualTo(id.equals(active));
+            assertThat(row.path("snapshot_sha256").asText()).isEqualTo(snap.sha256());
+            assertThat(row.path("mixed_levels").asInt()).isEqualTo(id.equals(answered) ? 1 : 0);
+            assertThat(row.path("insufficient_trials").asInt()).isEqualTo(id.equals(inconclusive) ? 2 : 0);
+        }
+        assertThat(body.at("/trials/0/clock_seconds").asDouble()).isEqualTo(90.0);
+        assertThat(body.at("/trials/0/outcome").asText()).isEqualTo("PASS");
+        assertThat(body.at("/trials/1/clock_seconds").isNull()).isTrue();
+        assertThat(body.toString()).doesNotContain("http://", "import http", "\"admin\"");
+
+        String trials = mvc.perform(get("/api/reports/evaluation?table=TRIALS&targetId=" + target)).andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith("text/csv")).andReturn().getResponse().getContentAsString();
+        assertThat(trials.lines()).hasSize(8).first().asString().startsWith("session_id,method,trial_index,run_id,requested_rate");
+        assertThat(trials).doesNotContain(",=HYPERLINK").contains("HYPERLINK");
+        String none = mvc.perform(get("/api/reports/evaluation?table=SESSIONS&targetId=" + UUID.randomUUID())).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(none.lines()).hasSize(1);
+        mvc.perform(get("/api/reports/evaluation?table=users")).andExpect(status().isBadRequest());
+    }
+
     private AdaptiveSessionStore.SessionView record(UUID session, int rate, SloVerdict.Outcome... outcomes) {
         for (var outcome : outcomes) adaptive.recordTrial(session, new AdaptiveSessionStore.RecordTrialRequest(
                 null, rate, (double) rate, outcome, UUID.randomUUID(), 30, false, null), "admin");
