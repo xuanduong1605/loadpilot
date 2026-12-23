@@ -141,7 +141,38 @@ class AdaptiveSessionIntegrationTest {
         assertThat(rec2.trialRunIds().get(1)).isEqualTo(reservedRun.id());
     }
 
-    private ExperimentSnapshots.Snapshot createAdaptiveSnapshot() {
+    @Test
+    void sessionKeepsTheRulesItWasStartedOn() {
+        var snap = createAdaptiveSnapshot(2);
+        // New session: a tie is broken by a third trial, also when every step reloads the session from the database.
+        var current = adaptive.create(snap.id(), "admin");
+        assertThat(current.summary().algorithmVersion()).isEqualTo("adaptive-bracket-v2");
+        var tie = record(current.summary().id(), 10, SloVerdict.Outcome.PASS, SloVerdict.Outcome.FAIL);
+        assertThat(tie.summary().status()).isEqualTo("ACTIVE");
+        assertThat(tie.summary().nextProposedRate()).isEqualTo(10);
+        var decided = record(current.summary().id(), 10, SloVerdict.Outcome.PASS);
+        assertThat(decided.summary().nextProposedRate()).isEqualTo(20);
+        assertThat(decided.replayVerified()).isTrue();
+
+        // A session an earlier release left active finishes on its own rules.
+        var old = adaptive.create(snap.id(), "admin");
+        db.update("UPDATE adaptive_load_session SET algorithm_version='adaptive-bracket-v1' WHERE id=?", old.summary().id());
+        var stopped = record(old.summary().id(), 10, SloVerdict.Outcome.PASS, SloVerdict.Outcome.FAIL);
+        assertThat(stopped.summary().conclusion()).isEqualTo(AdaptiveModels.Conclusion.INCONCLUSIVE_CONTRADICTORY);
+        assertThat(stopped.summary().algorithmVersion()).isEqualTo("adaptive-bracket-v1");
+        assertThat(stopped.decisions().getLast().algorithmVersion()).isEqualTo("adaptive-bracket-v1");
+        assertThat(stopped.replayVerified()).isTrue();
+    }
+
+    private AdaptiveSessionStore.SessionView record(UUID session, int rate, SloVerdict.Outcome... outcomes) {
+        for (var outcome : outcomes) adaptive.recordTrial(session, new AdaptiveSessionStore.RecordTrialRequest(
+                null, rate, (double) rate, outcome, UUID.randomUUID(), 30, false, null), "admin");
+        return adaptive.get(session);
+    }
+
+    private ExperimentSnapshots.Snapshot createAdaptiveSnapshot() { return createAdaptiveSnapshot(1); }
+
+    private ExperimentSnapshots.Snapshot createAdaptiveSnapshot(int repetitions) {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         var target = targets.create(new TargetInput(
                 "AdaptSvc " + suffix, "http://adapt-" + suffix + ".local:8080", "STAGING",
@@ -154,7 +185,7 @@ class AdaptiveSessionIntegrationTest {
         db.update("INSERT INTO scenario_approval(id, scenario_id, version, sha256, validation_id, policy_version, parser_version, approved_by) VALUES (?,?,?,?,?, 'static-review-v1', '8.19.0', 'admin')",
                 UUID.randomUUID(), scenario.scenarioId(), scenario.version(), scenario.sha256(), valId);
 
-        var settings = new ExperimentSettingsApi.Settings(10, 50, 30, 5, 250, 0.02, 1, 10, 600);
+        var settings = new ExperimentSettingsApi.Settings(10, 50, 30, 5, 250, 0.02, repetitions, 10, 600);
         var bounds = new ExecutionBounds(5, 50, 50, 1, 250, 256, 2000, 15, 10, 2);
         var profile = new LoadProfile(LoadProfile.Mode.ADAPTIVE_LOAD, LoadProfile.Shape.STEADY, null, List.of(), 25);
         var slo = new SloPolicy(SloPolicy.Percentile.P95, 250, 0.02,

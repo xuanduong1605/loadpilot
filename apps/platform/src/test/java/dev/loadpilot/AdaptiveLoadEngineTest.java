@@ -1,6 +1,7 @@
 package dev.loadpilot;
 
 import dev.loadpilot.loadtesting.AdaptiveLoadEngine;
+import dev.loadpilot.loadtesting.AdaptiveModels;
 import dev.loadpilot.loadtesting.AdaptiveModels.*;
 import dev.loadpilot.measurements.SloVerdict;
 import java.util.*;
@@ -93,7 +94,7 @@ class AdaptiveLoadEngineTest {
     @Test
     void contradictoryAndNonMonotonicObservationsHaltRefinementAndRetainEvidence() {
         var config = new Config(10, 100, 5, 2, 10, 600, 30, 1);
-        var noisy = AdaptiveLoadEngine.decide(config, List.of(
+        var noisy = AdaptiveLoadEngine.decide(AdaptiveModels.BRACKET_V1, config, List.of(
                 obs(1, 10, SloVerdict.Outcome.PASS),
                 obs(2, 10, SloVerdict.Outcome.FAIL)), 60, false);
         assertThat(noisy.conclusion()).isEqualTo(Conclusion.INCONCLUSIVE_CONTRADICTORY);
@@ -104,6 +105,70 @@ class AdaptiveLoadEngineTest {
                 obs(1, 20, SloVerdict.Outcome.FAIL),
                 obs(2, 40, SloVerdict.Outcome.PASS)), 60, false);
         assertThat(nonMono.conclusion()).isEqualTo(Conclusion.INCONCLUSIVE_CONTRADICTORY);
+    }
+
+    private static List<TrialObservation> at(int rate, String results) {
+        List<TrialObservation> out = new ArrayList<>();
+        for (char c : results.toCharArray())
+            out.add(obs(out.size() + 1, rate, c == 'P' ? SloVerdict.Outcome.PASS : c == 'F' ? SloVerdict.Outcome.FAIL : SloVerdict.Outcome.INSUFFICIENT_DATA));
+        return out;
+    }
+
+    /** Best of 3 at the minimum load: a pass moves on to 20, a fail ends the search, anything open repeats 10. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "P,10,false", "F,10,false", "PP,20,false", "FF,0,false", "PF,10,true", "FP,10,true",
+            "PFP,20,true", "FPP,20,true", "PFF,0,true", "FPF,0,true",
+            "I,10,false", "PI,10,false", "PIP,20,false", "PFI,10,true", "PFIP,20,true", "FIPF,0,true"})
+    void twoMatchingResultsDecideALoadInAnyOrder(String results, int next, boolean mixed) {
+        var decision = AdaptiveLoadEngine.decide(new Config(10, 100, 5, 2, 20, 6000, 30, 2), at(10, results), 0, false);
+        if (next == 0) {
+            assertThat(decision.conclusion()).isEqualTo(Conclusion.NO_PASSING_LOAD_IN_RANGE);
+        } else {
+            assertThat(decision.proposedRate()).isEqualTo(next);
+        }
+        assertThat(decision.highestValidPassRate()).isEqualTo(next == 20 ? 10 : null);
+        assertThat(decision.contradictoryRates()).isEqualTo(mixed ? List.of(10) : List.of());
+        assertThat(decision.algorithmVersion()).isEqualTo("adaptive-bracket-v2");
+    }
+
+    @Test
+    void insufficientResultsKeepTheirRetryLimitDuringATieBreak() {
+        var config = new Config(10, 100, 5, 2, 20, 6000, 30, 1);
+        assertThat(AdaptiveLoadEngine.decide(config, at(10, "PFI"), 0, false).proposedRate()).isEqualTo(10);
+        assertThat(AdaptiveLoadEngine.decide(config, at(10, "PFII"), 0, false).conclusion()).isEqualTo(Conclusion.INCONCLUSIVE_INSUFFICIENT_DATA);
+    }
+
+    @Test
+    void budgetCanEndBeforeATieIsBroken() {
+        var decision = AdaptiveLoadEngine.decide(new Config(10, 100, 5, 2, 2, 6000, 30, 1), at(10, "PF"), 0, false);
+        assertThat(decision.conclusion()).isEqualTo(Conclusion.BUDGET_EXHAUSTED);
+        assertThat(decision.highestValidPassRate()).isNull();
+        assertThat(decision.lowestValidFailRate()).isNull();
+    }
+
+    @Test
+    void oneOddResultPerLoadStillEndsInTheRightInterval() {
+        var config = new Config(10, 100, 5, 2, 60, 60000, 30, 1);
+        List<TrialObservation> history = new ArrayList<>();
+        Decision decision = AdaptiveLoadEngine.decide(config, history, 0, false);
+        while (decision.action() == Action.PROPOSE_LOAD) {
+            int rate = decision.proposedRate();
+            boolean first = history.stream().noneMatch(t -> t.requestedRate() == rate);
+            boolean truth = rate <= 32;
+            history.add(obs(history.size() + 1, rate, truth != first ? SloVerdict.Outcome.PASS : SloVerdict.Outcome.FAIL));
+            decision = AdaptiveLoadEngine.decide(config, history, 0, false);
+        }
+        assertThat(decision.conclusion()).isEqualTo(Conclusion.BRACKETED_INTERVAL);
+        assertThat(decision.highestValidPassRate()).isLessThanOrEqualTo(32);
+        assertThat(decision.lowestValidFailRate()).isGreaterThan(32);
+        assertThat(decision.contradictoryRates()).hasSameSizeAs(decision.rateSummaries());
+    }
+
+    @Test
+    void unknownVersionIsRefused() {
+        assertThatThrownBy(() -> AdaptiveLoadEngine.decide("adaptive-bracket-v9", new Config(10, 100, 5, 2, 20, 6000, 30, 2), List.of(), 0, false))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

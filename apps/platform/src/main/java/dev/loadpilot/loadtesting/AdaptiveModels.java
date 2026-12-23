@@ -6,7 +6,11 @@ import java.util.UUID;
 
 /** Pure domain contracts for deterministic bounded adaptive capacity testing. */
 public final class AdaptiveModels {
-    public static final String ALGORITHM_VERSION = "adaptive-bracket-v1";
+    /** v1 stopped at the first load that both passed and failed. Kept so sessions started on it finish on it. */
+    public static final String BRACKET_V1 = "adaptive-bracket-v1";
+    /** v2 decides a load by majority: the first result seen `repetitions` times wins, so 2 means best of 3. */
+    public static final String BRACKET_V2 = "adaptive-bracket-v2";
+    public static final String ALGORITHM_VERSION = BRACKET_V2;
 
     private AdaptiveModels() {}
 

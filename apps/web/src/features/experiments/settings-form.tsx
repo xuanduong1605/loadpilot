@@ -107,10 +107,10 @@ const starterPresets: Preset[] = [
   {
     id: 'adaptive-search',
     label: 'Adaptive capacity',
-    caption: '5–50 iter/s · step 5 · 45 s/trial',
+    caption: '5–50 iter/s · step 5 · best of 3',
     values: {
       minimumRate: '5', maximumRate: '50', durationSeconds: '45', warmupSeconds: '10',
-      p95LatencyMs: '250', maximumErrorRatio: '0.01', repetitions: '1', maximumRuns: '8', totalBudgetSeconds: '900',
+      p95LatencyMs: '250', maximumErrorRatio: '0.01', repetitions: '2', maximumRuns: '20', totalBudgetSeconds: '3600',
     },
     executionValues: {
       precisionIterationsPerSecond: '5', preAllocatedVUs: '30', maximumVUs: '120', workerCount: '1',
@@ -780,7 +780,7 @@ export function ExperimentSettingsForm({
                     )}
                     <div className={styles.boundFields}>
                       {advancedFieldKeys.map(([key, label, min, max, fieldStep]) => (
-                        <TextField key={key} id={key} name={key} label={label} type="number" required min={min} max={max} step={fieldStep}
+                        <TextField key={key} id={key} name={key} label={key === 'repetitions' && profile.mode === 'ADAPTIVE_LOAD' ? 'Matching results per load' : label} type="number" required min={min} max={max} step={fieldStep}
                           value={values[key] ?? ''} onChange={event => setValues(previous => ({ ...previous, [key]: event.target.value }))} />
                       ))}
                       {advancedExecutionFields.map(([key, label, min, max]) => (

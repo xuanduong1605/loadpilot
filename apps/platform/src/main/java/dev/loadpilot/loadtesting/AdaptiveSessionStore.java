@@ -189,7 +189,7 @@ public class AdaptiveSessionStore {
         allTrials.add(new TrialObservation(nextTrialIndex, request.requestedRate(), request.achievedRate(),
                 request.outcome(), request.evidenceId(), clampedElapsed, request.generatorSaturated(), request.note()));
 
-        Decision decision = AdaptiveLoadEngine.decide(config, allTrials, totalElapsed, false);
+        Decision decision = AdaptiveLoadEngine.decide(summary.algorithmVersion(), config, allTrials, totalElapsed, false);
         String nextStatus = decision.action() == Action.PROPOSE_LOAD ? "ACTIVE" : "COMPLETED";
         int nextDecisionIndex = Objects.requireNonNullElse(db.queryForObject(
                 "SELECT count(*) FROM adaptive_load_decision WHERE session_id = ?", Integer.class, sessionId), 0);
@@ -269,7 +269,7 @@ public class AdaptiveSessionStore {
         if (!"ACTIVE".equals(summary.status())) return get(sessionId);
         List<TrialObservation> trials = loadTrials(sessionId);
         long elapsed = Math.max(summary.elapsedSeconds(), totalElapsedSeconds);
-        Decision decision = AdaptiveLoadEngine.decide(config, trials, elapsed, false);
+        Decision decision = AdaptiveLoadEngine.decide(summary.algorithmVersion(), config, trials, elapsed, false);
         if (decision.action() != Action.STOP) return get(sessionId);
         int nextDecisionIndex = Objects.requireNonNullElse(db.queryForObject(
                 "SELECT count(*) FROM adaptive_load_decision WHERE session_id = ?", Integer.class, sessionId), 0);
@@ -298,7 +298,7 @@ public class AdaptiveSessionStore {
             return get(sessionId); // Idempotent stop
         }
         var current = get(sessionId);
-        Decision decision = AdaptiveLoadEngine.decide(current.config(), current.trials(), current.summary().elapsedSeconds(), true);
+        Decision decision = AdaptiveLoadEngine.decide(current.summary().algorithmVersion(), current.config(), current.trials(), current.summary().elapsedSeconds(), true);
         List<UUID> evidenceIds = current.trials().stream().map(TrialObservation::evidenceId).filter(Objects::nonNull).toList();
         insertDecision(sessionId, current.decisions().size(), evidenceIds, decision);
 
@@ -325,7 +325,7 @@ public class AdaptiveSessionStore {
         List<TrialObservation> trials = loadTrials(sessionId);
         List<DecisionRecord> decisions = loadDecisions(sessionId);
         Map<Integer, UUID> runIds = loadTrialRunIds(sessionId);
-        Decision replayed = AdaptiveLoadEngine.decide(config, trials, summary.elapsedSeconds(), "CANCELLED".equals(summary.status()));
+        Decision replayed = AdaptiveLoadEngine.decide(summary.algorithmVersion(), config, trials, summary.elapsedSeconds(), "CANCELLED".equals(summary.status()));
         boolean replayMatches = replayed.conclusion() == summary.conclusion()
                 && Objects.equals(replayed.proposedRate(), summary.nextProposedRate())
                 && Objects.equals(replayed.highestValidPassRate(), summary.highestValidPassRate())

@@ -1,0 +1,12 @@
+/** Loads whose valid trials disagree. The search decides them by majority, so they must stay visible. */
+export function mixedLoads(trials: { requestedRate: number; outcome: string }[]): string | null {
+  const counts = new Map<number, { pass: number; fail: number }>();
+  for (const { requestedRate, outcome } of trials) {
+    const count = counts.get(requestedRate) ?? { pass: 0, fail: 0 };
+    if (outcome === 'PASS') count.pass++;
+    if (outcome === 'FAIL') count.fail++;
+    counts.set(requestedRate, count);
+  }
+  const mixed = [...counts].filter(([, { pass, fail }]) => pass && fail).sort(([a], [b]) => a - b);
+  return mixed.length ? mixed.map(([rate, { pass, fail }]) => `${rate} iter/s (${pass} pass, ${fail} fail)`).join(', ') : null;
+}

@@ -10,6 +10,7 @@ import { api, mutate } from '../../lib/api';
 import { formatUtcDateTime, humanize } from '../../lib/format';
 import { cleanUserMessage } from '../../lib/user-errors';
 import { StopConfirm } from './stop-confirm';
+import { mixedLoads } from './adaptive-format';
 import runStyles from './run-monitor.module.css';
 
 type AdaptiveTrial = {
@@ -141,6 +142,8 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
           ? `< ${s.lowestValidFailRate} iter/s (no passing load)`
           : 'Unestablished';
 
+  const mixed = session ? mixedLoads(session.trials) : null;
+
   return (
     <div className={runStyles.resultsStack}>
       <PageHeading
@@ -201,8 +204,10 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
                 <div className={runStyles.kvItem}><dt>Trials used</dt><dd className={runStyles.kvMono}>{s.usedTrials} / {cfg.maximumTrials}</dd></div>
                 <div className={runStyles.kvItem}><dt>Remaining budget</dt><dd className={runStyles.kvMono}>{remainingBudget} s / {cfg.totalBudgetSeconds} s</dd></div>
                 <div className={runStyles.kvItem}><dt>Algorithm</dt><dd className={runStyles.kvMono}>{s.algorithmVersion}</dd></div>
+                <div className={runStyles.kvItem}><dt>Matching results per load</dt><dd className={runStyles.kvMono}>{cfg.repetitions}</dd></div>
                 <div className={runStyles.kvItem}><dt>Updated</dt><dd className={runStyles.kvMono}>{formatUtcDateTime(s.updatedAt)}</dd></div>
               </dl>
+              {mixed && <p className={runStyles.cardNote}><strong>Mixed results:</strong> {mixed}</p>}
               {s.stopReason && <p className={runStyles.cardNote}><strong>Stop reason:</strong> {s.stopReason}</p>}
               {s.activeRunId && (
                 <Notice title={`Trial #${s.activeTrialIndex ?? s.usedTrials + 1} is running`}>
