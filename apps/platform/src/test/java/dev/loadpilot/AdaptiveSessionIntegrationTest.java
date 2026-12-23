@@ -139,6 +139,8 @@ class AdaptiveSessionIntegrationTest {
         assertThat(rec1.summary().usedTrials()).isEqualTo(1);
         assertThat(rec2.summary().usedTrials()).isEqualTo(1);
         assertThat(rec2.trialRunIds().get(1)).isEqualTo(reservedRun.id());
+        assertThat(db.queryForObject("SELECT t.started_at = r.created_at FROM adaptive_load_trial t JOIN experiment_run r ON r.id = t.run_id WHERE t.run_id = ?",
+                Boolean.class, reservedRun.id())).isTrue();
     }
 
     @Test
@@ -162,6 +164,38 @@ class AdaptiveSessionIntegrationTest {
         assertThat(stopped.summary().algorithmVersion()).isEqualTo("adaptive-bracket-v1");
         assertThat(stopped.decisions().getLast().algorithmVersion()).isEqualTo("adaptive-bracket-v1");
         assertThat(stopped.replayVerified()).isTrue();
+    }
+
+    @Test
+    void sweepsUseTheSameSessionsAndSaveMethodVersionAndClockTimes() throws Exception {
+        var snap = createAdaptiveSnapshot(2);
+        for (var method : AdaptiveModels.Method.values()) {
+            var created = mvc.perform(post("/api/experiments/adaptive").with(csrf()).contentType("application/json")
+                            .content("{\"snapshotId\":\"" + snap.id() + "\",\"method\":\"" + method + "\"}"))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.summary.method").value(method.name()))
+                    .andExpect(jsonPath("$.summary.algorithmVersion").value(method.version()))
+                    .andExpect(jsonPath("$.summary.finishedAt").doesNotExist()).andReturn();
+            var view = adaptive.get(UUID.fromString(json.readTree(created.getResponse().getContentAsString()).at("/summary/id").asText()));
+            var loads = new ArrayList<Integer>();
+            // Range 10-50, step 5, true capacity 17; the budget of 10 trials ends the full sweep early.
+            while ("ACTIVE".equals(view.summary().status())) {
+                int rate = view.summary().nextProposedRate();
+                loads.add(rate);
+                view = record(view.summary().id(), rate, rate <= 17 ? SloVerdict.Outcome.PASS : SloVerdict.Outcome.FAIL);
+            }
+            assertThat(loads).isEqualTo(switch (method) {
+                case ADAPTIVE -> List.of(10, 10, 20, 20, 15, 15);
+                case STOPPING_SWEEP -> List.of(10, 10, 15, 15, 20, 20);
+                case FULL_SWEEP -> List.of(10, 10, 15, 15, 20, 20, 25, 25, 30, 30);
+            });
+            assertThat(view.summary().finishedAt()).isNotNull();
+            assertThat(view.summary().highestValidPassRate()).isEqualTo(15);
+            assertThat(view.summary().lowestValidFailRate()).isEqualTo(20);
+            assertThat(view.replayVerified()).isTrue();
+        }
+        mvc.perform(post("/api/experiments/adaptive").with(csrf()).contentType("application/json")
+                .content("{\"snapshotId\":\"" + snap.id() + "\",\"method\":\"GUESS\"}")).andExpect(status().isBadRequest());
     }
 
     private AdaptiveSessionStore.SessionView record(UUID session, int rate, SloVerdict.Outcome... outcomes) {

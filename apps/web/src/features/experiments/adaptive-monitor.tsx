@@ -10,7 +10,7 @@ import { api, mutate } from '../../lib/api';
 import { formatUtcDateTime, humanize } from '../../lib/format';
 import { cleanUserMessage } from '../../lib/user-errors';
 import { StopConfirm } from './stop-confirm';
-import { mixedLoads } from './adaptive-format';
+import { mixedLoads, type SearchMethod } from './adaptive-format';
 import runStyles from './run-monitor.module.css';
 
 type AdaptiveTrial = {
@@ -31,6 +31,7 @@ type AdaptiveSessionView = {
     targetId: string;
     status: string;
     algorithmVersion: string;
+    method?: SearchMethod;
     conclusion: string;
     highestValidPassRate: number | null;
     lowestValidFailRate: number | null;
@@ -147,7 +148,7 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
   return (
     <div className={runStyles.resultsStack}>
       <PageHeading
-        title="Adaptive capacity"
+        title={s?.method === 'FULL_SWEEP' ? 'Full capacity sweep' : s?.method === 'STOPPING_SWEEP' ? 'Stopping capacity sweep' : 'Adaptive capacity'}
         description={cfg ? `Range ${cfg.minimumRate}–${cfg.maximumRate} iter/s · step ${cfg.precisionStep} iter/s · max ${cfg.maximumTrials} trials` : undefined}
         breadcrumbs={[
           { label: 'Experiments', href: '/experiments/' },

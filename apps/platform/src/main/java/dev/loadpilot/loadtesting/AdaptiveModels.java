@@ -12,6 +12,15 @@ public final class AdaptiveModels {
     public static final String BRACKET_V2 = "adaptive-bracket-v2";
     public static final String ALGORITHM_VERSION = BRACKET_V2;
 
+    /** How the next load is chosen. Sweeps are the comparison methods; all use the same best-of rule and trial path. */
+    public enum Method {
+        ADAPTIVE(ALGORITHM_VERSION), FULL_SWEEP("sweep-full-v1"), STOPPING_SWEEP("sweep-stopping-v1");
+
+        private final String version;
+        Method(String version) { this.version = version; }
+        public String version() { return version; }
+    }
+
     private AdaptiveModels() {}
 
     public enum Conclusion {

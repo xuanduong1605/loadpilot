@@ -20,8 +20,8 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class AdaptiveSessionStore {
-    public record CreateRequest(@NotNull UUID snapshotId, Boolean startExecution) {
-        public CreateRequest(UUID snapshotId) { this(snapshotId, null); }
+    public record CreateRequest(@NotNull UUID snapshotId, Boolean startExecution, Method method) {
+        public CreateRequest(UUID snapshotId) { this(snapshotId, null, null); }
     }
 
     public record RecordTrialRequest(
@@ -68,7 +68,9 @@ public class AdaptiveSessionStore {
             @JsonInclude(JsonInclude.Include.NON_NULL) UUID activeTrialSnapshotId,
             @JsonInclude(JsonInclude.Include.NON_NULL) String waitingReason,
             @JsonInclude(JsonInclude.Include.NON_NULL) String waitingDetail,
-            @JsonInclude(JsonInclude.Include.NON_NULL) String waitingProfileSha256
+            @JsonInclude(JsonInclude.Include.NON_NULL) String waitingProfileSha256,
+            Method method,
+            @JsonInclude(JsonInclude.Include.NON_NULL) OffsetDateTime finishedAt
     ) {
         public SessionSummary(UUID id, UUID snapshotId, UUID targetId, String status, String algorithmVersion,
                               Conclusion conclusion, Integer highestValidPassRate, Integer lowestValidFailRate,
@@ -76,7 +78,7 @@ public class AdaptiveSessionStore {
                               String createdBy, OffsetDateTime createdAt, OffsetDateTime updatedAt) {
             this(id, snapshotId, targetId, status, algorithmVersion, conclusion, highestValidPassRate, lowestValidFailRate,
                     nextProposedRate, stopReason, usedTrials, elapsedSeconds, createdBy, createdAt, updatedAt,
-                    null, null, null, null, null, null);
+                    null, null, null, null, null, null, Method.ADAPTIVE, null);
         }
     }
 
@@ -105,7 +107,10 @@ public class AdaptiveSessionStore {
     }
 
     @Transactional
-    public SessionView create(UUID snapshotId, String actor) {
+    public SessionView create(UUID snapshotId, String actor) { return create(snapshotId, Method.ADAPTIVE, actor); }
+
+    @Transactional
+    public SessionView create(UUID snapshotId, Method method, String actor) {
         var snapshot = snapshots.get(snapshotId);
         var inputs = snapshot.inputs();
         if (!"ADAPTIVE_LOAD".equals(inputs.mode())) {
@@ -133,20 +138,20 @@ public class AdaptiveSessionStore {
                 bounds.maximumAttemptSeconds(settings),
                 maxRetries
         );
-        Decision initial = AdaptiveLoadEngine.decide(config, List.of(), 0L, false);
+        Decision initial = AdaptiveLoadEngine.decide(method.version(), config, List.of(), 0L, false);
         UUID id = UUID.randomUUID();
         String status = initial.action() == Action.PROPOSE_LOAD ? "ACTIVE" : "COMPLETED";
         db.update("""
                 INSERT INTO adaptive_load_session
                     (id, snapshot_id, target_id, status, algorithm_version, config_json, conclusion,
                      highest_valid_pass_rate, lowest_valid_fail_rate, next_proposed_rate, stop_reason,
-                     used_trials, elapsed_seconds, created_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
+                     used_trials, elapsed_seconds, created_by, method)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
                 """, id, snapshotId, inputs.target().id(), status, initial.algorithmVersion(),
                 encode(config), initial.conclusion().name(),
                 initial.highestValidPassRate(), initial.lowestValidFailRate(),
                 initial.proposedRate(), initial.action() == Action.STOP ? initial.reason() : null,
-                actor);
+                actor, method.name());
         insertDecision(id, 0, List.of(), initial);
         db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, 'ADAPTIVE_SESSION_CREATED', 'EXPERIMENT', ?, 'SUCCESS')",
                 actor, id);
@@ -178,11 +183,11 @@ public class AdaptiveSessionStore {
         db.update("""
                 INSERT INTO adaptive_load_trial
                     (id, session_id, trial_index, run_id, requested_rate, achieved_rate, outcome,
-                     evidence_id, elapsed_seconds, generator_saturated, note)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     evidence_id, elapsed_seconds, generator_saturated, note, started_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT created_at FROM experiment_run WHERE id = ?))
                 """, UUID.randomUUID(), sessionId, nextTrialIndex, request.runId(), request.requestedRate(),
                 request.achievedRate(), request.outcome().name(), request.evidenceId(),
-                clampedElapsed, request.generatorSaturated(), request.note());
+                clampedElapsed, request.generatorSaturated(), request.note(), request.runId());
 
         List<TrialObservation> allTrials = new ArrayList<>(existingTrials.size() + 1);
         allTrials.addAll(existingTrials);
@@ -203,12 +208,13 @@ public class AdaptiveSessionStore {
                     next_proposed_rate = ?, stop_reason = ?, used_trials = ?, elapsed_seconds = ?,
                     active_trial_index = NULL, active_run_id = NULL, active_trial_snapshot_id = NULL,
                     waiting_reason = NULL, waiting_detail = NULL, waiting_profile_sha256 = NULL,
+                    finished_at = CASE WHEN ? = 'ACTIVE' THEN NULL ELSE CURRENT_TIMESTAMP END,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """, nextStatus, decision.conclusion().name(), decision.highestValidPassRate(),
                 decision.lowestValidFailRate(), decision.proposedRate(),
                 decision.action() == Action.STOP ? decision.reason() : null,
-                allTrials.size(), totalElapsed, sessionId);
+                allTrials.size(), totalElapsed, nextStatus, sessionId);
 
         db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, 'ADAPTIVE_TRIAL_RECORDED', 'EXPERIMENT', ?, 'SUCCESS')",
                 actor == null ? "adaptive-orchestrator" : actor, sessionId);
@@ -277,7 +283,7 @@ public class AdaptiveSessionStore {
         insertDecision(sessionId, nextDecisionIndex, evidenceIds, decision);
         db.update("""
                 UPDATE adaptive_load_session
-                SET status = 'COMPLETED', conclusion = ?, highest_valid_pass_rate = ?, lowest_valid_fail_rate = ?,
+                SET status = 'COMPLETED', finished_at = CURRENT_TIMESTAMP, conclusion = ?, highest_valid_pass_rate = ?, lowest_valid_fail_rate = ?,
                     next_proposed_rate = NULL, stop_reason = ?, elapsed_seconds = ?,
                     active_trial_index = NULL, active_run_id = NULL, active_trial_snapshot_id = NULL,
                     waiting_reason = NULL, waiting_detail = NULL, waiting_profile_sha256 = NULL,
@@ -304,7 +310,7 @@ public class AdaptiveSessionStore {
 
         db.update("""
                 UPDATE adaptive_load_session
-                SET status = 'CANCELLED', conclusion = ?, next_proposed_rate = NULL, stop_reason = ?,
+                SET status = 'CANCELLED', finished_at = CURRENT_TIMESTAMP, conclusion = ?, next_proposed_rate = NULL, stop_reason = ?,
                     active_trial_index = NULL, active_run_id = NULL, active_trial_snapshot_id = NULL,
                     waiting_reason = NULL, waiting_detail = NULL, waiting_profile_sha256 = NULL,
                     updated_at = CURRENT_TIMESTAMP
@@ -414,7 +420,9 @@ public class AdaptiveSessionStore {
                 row.getObject("active_trial_snapshot_id", UUID.class),
                 row.getString("waiting_reason"),
                 row.getString("waiting_detail"),
-                row.getString("waiting_profile_sha256")
+                row.getString("waiting_profile_sha256"),
+                Method.valueOf(row.getString("method")),
+                row.getObject("finished_at", OffsetDateTime.class)
         );
     }
 

@@ -38,9 +38,10 @@ public class AdaptiveApi {
     @PostMapping
     public ResponseEntity<AdaptiveSessionStore.SessionView> create(
             @Valid @RequestBody AdaptiveSessionStore.CreateRequest request, Principal actor) {
+        var method = request.method() == null ? AdaptiveModels.Method.ADAPTIVE : request.method();
         var view = orchestrator != null && Boolean.TRUE.equals(request.startExecution())
-                ? orchestrator.start(request.snapshotId(), actor.getName())
-                : store.create(request.snapshotId(), actor.getName());
+                ? orchestrator.start(request.snapshotId(), method, actor.getName())
+                : store.create(request.snapshotId(), method, actor.getName());
         return ResponseEntity.created(URI.create("/api/experiments/adaptive/" + view.summary().id())).body(view);
     }
 

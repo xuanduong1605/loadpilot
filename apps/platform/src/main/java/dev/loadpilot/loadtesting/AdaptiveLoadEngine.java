@@ -25,6 +25,8 @@ public final class AdaptiveLoadEngine {
 
     /** Decides with the rules a session was started on. */
     public static Decision decide(String version, Config config, List<TrialObservation> observations, long elapsedSeconds, boolean cancelled) {
+        if (Method.FULL_SWEEP.version().equals(version) || Method.STOPPING_SWEEP.version().equals(version))
+            return LoadSweepEngine.decide(version, config, observations, elapsedSeconds, cancelled);
         boolean majority = AdaptiveModels.BRACKET_V2.equals(version);
         if (!majority && !AdaptiveModels.BRACKET_V1.equals(version))
             throw new IllegalArgumentException("Unknown adaptive algorithm version.");
@@ -33,14 +35,7 @@ public final class AdaptiveLoadEngine {
         int usedTrials = obs.size();
         long elapsed = Math.max(0L, elapsedSeconds);
 
-        // Summarize observations per requested rate in sorted rate order
-        Map<Integer, int[]> counts = new TreeMap<>();
-        for (TrialObservation t : obs) {
-            int[] c = counts.computeIfAbsent(t.requestedRate(), k -> new int[3]);
-            if (t.outcome() == SloVerdict.Outcome.PASS) c[0]++;
-            else if (t.outcome() == SloVerdict.Outcome.FAIL) c[1]++;
-            else c[2]++;
-        }
+        Map<Integer, int[]> counts = counts(obs);
 
         List<RateSummary> summaries = new ArrayList<>();
         List<Integer> contradictoryRates = new ArrayList<>();
@@ -189,6 +184,18 @@ public final class AdaptiveLoadEngine {
         if (nextDown >= lowestValidFail) nextDown = config.minimumRate();
         return propose(version, nextDown, highestValidPass, lowestValidFail, contradictions, summaryList,
                 usedTrials, elapsed, "Stepping down from failing load " + lowestValidFail + " toward minimum bound at " + nextDown + ".");
+    }
+
+    /** Pass, fail and insufficient counts per requested rate, in rate order. */
+    static Map<Integer, int[]> counts(List<TrialObservation> obs) {
+        Map<Integer, int[]> counts = new TreeMap<>();
+        for (TrialObservation t : obs) {
+            int[] c = counts.computeIfAbsent(t.requestedRate(), k -> new int[3]);
+            if (t.outcome() == SloVerdict.Outcome.PASS) c[0]++;
+            else if (t.outcome() == SloVerdict.Outcome.FAIL) c[1]++;
+            else c[2]++;
+        }
+        return counts;
     }
 
     private static Decision propose(String version, int nextRate, Integer highPass, Integer lowFail, List<Integer> contradictions,

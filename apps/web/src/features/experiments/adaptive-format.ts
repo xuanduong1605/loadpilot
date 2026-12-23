@@ -10,3 +10,17 @@ export function mixedLoads(trials: { requestedRate: number; outcome: string }[])
   const mixed = [...counts].filter(([, { pass, fail }]) => pass && fail).sort(([a], [b]) => a - b);
   return mixed.length ? mixed.map(([rate, { pass, fail }]) => `${rate} iter/s (${pass} pass, ${fail} fail)`).join(', ') : null;
 }
+
+export const SEARCH_METHODS = {
+  ADAPTIVE: 'Adaptive search (fewest trials)',
+  STOPPING_SWEEP: 'Sweep up, stop at the first failing load',
+  FULL_SWEEP: 'Full sweep of every load',
+} as const;
+
+export type SearchMethod = keyof typeof SEARCH_METHODS;
+
+/** Trials a full sweep needs: every level once per matching result, up to a full tie-break on each. */
+export function sweepTrialRange(minimum: number, maximum: number, step: number, matching: number): { least: number; most: number } {
+  const levels = Math.ceil((maximum - minimum) / step) + 1;
+  return { least: levels * matching, most: levels * (2 * matching - 1) };
+}

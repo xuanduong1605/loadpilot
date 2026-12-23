@@ -8,7 +8,7 @@ import { ApiError, api, mutate } from '../../lib/api';
 import { formatLoadUnit, formatUtcDateTime, humanize, UUID_PATTERN } from '../../lib/format';
 import { requestId } from '../../lib/request-id';
 import { cleanUserMessage } from '../../lib/user-errors';
-import { Button, Notice } from '../../components/form-controls';
+import { Button, Notice, SelectField } from '../../components/form-controls';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
 import { Icon } from '../../components/icon';
 import controls from '../../components/form-controls.module.css';
@@ -23,6 +23,7 @@ import styles from './settings.module.css';
 import type { LoadProfile } from './load-profile';
 import type { SloPolicy } from './slo-policy';
 import { LoadSummary, SloSummary, SummaryRows } from './experiment-summary';
+import { SEARCH_METHODS, sweepTrialRange, type SearchMethod } from './adaptive-format';
 import { resolveExperimentName, useExperimentNames } from './experiment-names';
 import {
   formatElapsedSince,
@@ -954,6 +955,7 @@ function StartAdaptiveExperiment({ snapshot }: { snapshot: Snapshot }) {
   const [retry, setRetry] = useState(0);
   const [acknowledged, setAcknowledged] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [method, setMethod] = useState<SearchMethod>('ADAPTIVE');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -976,6 +978,7 @@ function StartAdaptiveExperiment({ snapshot }: { snapshot: Snapshot }) {
       const created = await mutate<{ summary: { id: string } }>('/api/experiments/adaptive', 'POST', {
         snapshotId: snapshot.id,
         startExecution: true,
+        method,
       });
       router.push(`/experiments/monitor/?adaptive=${encodeURIComponent(created.summary.id)}`);
     } catch (reason) {
@@ -987,6 +990,8 @@ function StartAdaptiveExperiment({ snapshot }: { snapshot: Snapshot }) {
 
   const startReady = readiness?.gate === 'READY';
   const staleInput = checkError instanceof ApiError && checkError.status === 409;
+  const repetitions = snapshot.inputs.settings.repetitions;
+  const sweepTrials = readiness ? sweepTrialRange(readiness.minimumRate, readiness.maximumRate, readiness.precision, repetitions) : null;
 
   return (
     <section className={summary.section} aria-labelledby="start-adaptive-title">
@@ -1055,14 +1060,22 @@ function StartAdaptiveExperiment({ snapshot }: { snapshot: Snapshot }) {
         {startReady && (
           <>
             <p className={summary.inlineNote}>{readiness.message}</p>
+            <SelectField id="search-method" label="Search method" value={method} disabled={starting} onChange={event => setMethod(event.target.value as SearchMethod)}>
+              {Object.entries(SEARCH_METHODS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </SelectField>
+            {method === 'FULL_SWEEP' && sweepTrials && sweepTrials.least > readiness.maximumRuns && (
+              <Notice title="Trial budget is too small for a full sweep" tone="warning">
+                It needs {sweepTrials.least} to {sweepTrials.most} trials and stops at {readiness.maximumRuns}.
+              </Notice>
+            )}
             <label className={summary.acknowledge}>
               <input type="checkbox" disabled={starting} checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} />
-              <span>Authorize bounded adaptive steady-load trials on this service within the finalized rate, attempt, and time budgets.</span>
+              <span>Authorize bounded steady-load trials on this service within the finalized rate, attempt, and time budgets.</span>
             </label>
             {error && <Notice title="Could not start adaptive session" tone="error">{error}</Notice>}
             <div className={summary.actions}>
               <Button busy={starting} disabled={!acknowledged} onClick={() => void startAdaptive()}>
-                Start adaptive session
+                {method === 'ADAPTIVE' ? 'Start adaptive session' : 'Start sweep'}
               </Button>
             </div>
           </>

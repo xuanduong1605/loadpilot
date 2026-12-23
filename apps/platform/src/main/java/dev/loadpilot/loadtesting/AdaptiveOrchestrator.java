@@ -146,12 +146,14 @@ public class AdaptiveOrchestrator {
     }
 
     /** Creates an adaptive session and attempts to schedule its first bounded single-run trial immediately. */
-    public AdaptiveSessionStore.SessionView start(UUID snapshotId, String actor) {
+    public AdaptiveSessionStore.SessionView start(UUID snapshotId, String actor) { return start(snapshotId, Method.ADAPTIVE, actor); }
+
+    public AdaptiveSessionStore.SessionView start(UUID snapshotId, Method method, String actor) {
         var check = readiness(snapshotId);
         if (check.gate() != RunStarts.Gate.READY) {
             throw new ExperimentDrafts.Problem(check.gate() == RunStarts.Gate.INVALID_SCRIPT_POLICY ? 422 : 503, check.message());
         }
-        var created = sessions.create(snapshotId, actor);
+        var created = sessions.create(snapshotId, method, actor);
         advanceSession(created.summary().id());
         return sessions.get(created.summary().id());
     }
