@@ -92,6 +92,31 @@ class MeasurementIntegrationTest {
     }
 
     @Test
+    void verdictSavedByAnEarlierRuleVersionIsReturnedUnchanged() {
+        var run = createTerminalRun("prometheus-ref-only");
+        Instant start = Instant.parse("2026-12-10T12:00:00Z"), end = start.plusSeconds(30);
+        var evidence = new MeasurementEvidence(
+                run.id(), run.attemptId(), run.shardId(), run.snapshotId(), "k6", "MEASUREMENT_WINDOW_EXCLUDING_WARMUP",
+                start, end, end.plusSeconds(4), true, 30.0, 1.0, 4L, 20.0, "iterations/s", 10.0, 300L, 0L, 300L, 300L,
+                false, 0.2, 0.2, 400.0, 800.0, 1200.0, null, null, null, false, false);
+        var current = measurements.evaluateAndPersist(run.id(), evidence, ValidityPolicy.defaults(), "admin");
+        assertThat(current.outcome()).isEqualTo(SloVerdict.Outcome.FAIL);
+
+        // The same evidence was Insufficient data under slo-eval-v1. Store that row as an old release would have.
+        var row = db.queryForMap("SELECT evidence_json, verdict_json FROM experiment_measurement_verdict WHERE run_id = ?", run.id());
+        String oldVerdict = ((String) row.get("verdict_json")).replace("slo-eval-v2", "slo-eval-v1").replaceFirst("\"outcome\":\"FAIL\"", "\"outcome\":\"INSUFFICIENT_DATA\"");
+        String hash = dev.loadpilot.integrations.k6.K6PlanEnvelope.hash(run.id() + "|" + run.attemptId() + "|" + run.snapshotId()
+                + "|slo-eval-v1|INSUFFICIENT_DATA|" + row.get("evidence_json") + "|" + oldVerdict);
+        db.update("UPDATE experiment_measurement_verdict SET algorithm_version='slo-eval-v1', outcome='INSUFFICIENT_DATA', verdict_json=?, sha256=? WHERE run_id=?",
+                oldVerdict, hash, run.id());
+
+        var kept = measurements.evaluateAndPersist(run.id(), evidence, ValidityPolicy.defaults(), "admin");
+        assertThat(kept.algorithmVersion()).isEqualTo("slo-eval-v1");
+        assertThat(kept.outcome()).isEqualTo(SloVerdict.Outcome.INSUFFICIENT_DATA);
+        assertThat(kept.sha256()).isEqualTo(hash);
+    }
+
+    @Test
     void invalidEvidencePersistsInsufficientDataEvenWhenLatencyBreachesThreshold() {
         var run = createTerminalRun("prometheus-ref-only");
         Instant start = Instant.parse("2026-12-10T12:00:00Z");

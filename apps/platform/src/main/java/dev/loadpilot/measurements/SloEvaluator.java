@@ -9,6 +9,11 @@ import java.util.List;
  * Enforces validity-first semantics: missing, stale, zero-request, low-coverage, or
  * generator-saturated mandatory evidence yields INSUFFICIENT_DATA even when another
  * observed metric violates its threshold.
+ *
+ * Load that was not delivered in full (slo-eval-v2) is judged after every other validity check. If the generator
+ * was measured and not overloaded, and the service broke a latency, error or resource limit at the load that did
+ * arrive, the service is the limit: FAIL. Otherwise the cause is unproven: INSUFFICIENT_DATA. A missed throughput
+ * minimum proves nothing here, because undelivered load lowers throughput by itself.
  */
 public final class SloEvaluator {
     private SloEvaluator() {}
@@ -23,6 +28,7 @@ public final class SloEvaluator {
         ValidityPolicy rules = validityPolicy == null ? ValidityPolicy.defaults() : validityPolicy;
 
         List<String> validityReasons = new ArrayList<>();
+        List<String> deliveryShortfall = new ArrayList<>();
         boolean saturated = evidence.generatorSaturated();
 
         // 1. Window & warm-up exclusion checks
@@ -81,15 +87,13 @@ public final class SloEvaluator {
             long scheduled = completed + evidence.droppedIterations();
             double dropRatio = scheduled > 0L ? (double) evidence.droppedIterations() / scheduled : 1.0;
             if (dropRatio > rules.maximumDroppedIterationRatio()) {
-                saturated = true;
-                validityReasons.add(String.format("Load generator dropped %.1f%% of scheduled iterations (max %.1f%%).",
+                deliveryShortfall.add(String.format("Load generator dropped %.1f%% of scheduled iterations (max %.1f%%).",
                         dropRatio * 100.0, rules.maximumDroppedIterationRatio() * 100.0));
             }
         }
         Double achievedRatio = evidence.achievedToRequestedRatio();
         if (achievedRatio != null && achievedRatio < rules.minimumAchievedLoadRatio()) {
-            saturated = true;
-            validityReasons.add(String.format("Achieved load was %.1f%% of requested load (minimum required %.1f%%).",
+            deliveryShortfall.add(String.format("Achieved load was %.1f%% of requested load (minimum required %.1f%%).",
                     achievedRatio * 100.0, rules.minimumAchievedLoadRatio() * 100.0));
         }
         if (evidence.generatorCpuUtilizationRatio() != null && Double.isFinite(evidence.generatorCpuUtilizationRatio())
@@ -193,6 +197,30 @@ public final class SloEvaluator {
             ));
         }
 
+        // Everything else must be valid before undelivered load can be blamed on the service.
+        boolean serviceIsTheLimit = false;
+        if (!deliveryShortfall.isEmpty()) {
+            var generator = generatorState(evidence);
+            boolean generatorCapable = !saturated
+                    && (generator == GeneratorHealth.State.HEALTHY || generator == GeneratorHealth.State.NEAR_LIMIT);
+            boolean breached = conditions.stream().anyMatch(c -> c.status() == SloVerdict.ConditionStatus.FAIL
+                    && !c.metric().endsWith("_THROUGHPUT_RPS"));
+            boolean complete = conditions.stream().noneMatch(c -> c.status() == SloVerdict.ConditionStatus.INSUFFICIENT_DATA);
+            serviceIsTheLimit = validityReasons.isEmpty() && generatorCapable && breached && complete;
+            if (!serviceIsTheLimit) {
+                validityReasons.addAll(deliveryShortfall);
+                if (!saturated && generator == GeneratorHealth.State.UNKNOWN) {
+                    validityReasons.add("Generator health is unknown, so the missing load cannot be attributed to the service.");
+                } else if (generatorCapable && !breached) {
+                    boolean limitReached = evidence.generatorHealth() != null
+                            && Boolean.TRUE.equals(evidence.generatorHealth().vuLimitReached());
+                    validityReasons.add("The generator had spare CPU and memory and the service stayed within its limits; "
+                            + (limitReached ? "all virtual users were in use, so raise the maximum virtual users."
+                                    : "check the maximum virtual users."));
+                }
+            }
+        }
+
         boolean valid = validityReasons.isEmpty();
         var validityCheck = new SloVerdict.ValidityCheck(
                 valid,
@@ -222,7 +250,9 @@ public final class SloEvaluator {
             } else if (!failed.isEmpty()) {
                 outcome = SloVerdict.Outcome.FAIL;
                 summary = "SLO failed (" + failed.size() + " of " + conditions.size() + " conditions violated): "
-                        + failed.stream().map(SloVerdict.ConditionResult::reason).reduce((a, b) -> a + " " + b).orElse("");
+                        + failed.stream().map(SloVerdict.ConditionResult::reason).reduce((a, b) -> a + " " + b).orElse("")
+                        + (serviceIsTheLimit ? " The requested load was not reached: " + String.join(" ", deliveryShortfall)
+                                + " The generator was not overloaded, so the service is the limit." : "");
             } else {
                 outcome = SloVerdict.Outcome.PASS;
                 summary = "All " + conditions.size() + " SLO conditions passed on valid post-warm-up evidence.";
@@ -268,6 +298,13 @@ public final class SloEvaluator {
                 label, actual, unit, pass ? ">=" : "<", threshold, unit);
         return new SloVerdict.ConditionResult(metric, label, actual, threshold, ">=", unit,
                 pass ? SloVerdict.ConditionStatus.PASS : SloVerdict.ConditionStatus.FAIL, source, reason);
+    }
+
+    private static GeneratorHealth.State generatorState(MeasurementEvidence evidence) {
+        if (evidence.generatorHealth() != null) return evidence.generatorHealth().state();
+        Double cpu = evidence.generatorCpuUtilizationRatio(), memory = evidence.generatorMemoryUtilizationRatio();
+        return validNonNegative(cpu) && validNonNegative(memory)
+                ? GeneratorHealth.classify(cpu, memory) : GeneratorHealth.State.UNKNOWN;
     }
 
     private static Double selectLatency(SloPolicy.Percentile percentile, MeasurementEvidence evidence) {

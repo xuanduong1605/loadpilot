@@ -120,18 +120,20 @@ public class MeasurementService {
         if (evidence.generatorHealth() == null && evidence.generatorCpuUtilizationRatio() == null && evidence.generatorMemoryUtilizationRatio() == null) {
             evidence = evidence.withGeneratorHealth(GeneratorHealth.unknown("Generator usage was not measured for this result."));
         }
+        // A verdict saved by an earlier rule version is final; it is never recalculated with newer rules.
+        var earlier = find(runId);
+        if (earlier != null && !SloVerdict.ALGORITHM_VERSION.equals(earlier.algorithmVersion())) return earlier;
         var evaluation = SloEvaluator.evaluate(policy, evidence, validityPolicy);
         String evidenceJson = encode(evidence);
         String verdictJson = encode(evaluation);
         String hash = computeHash(run.id(), run.attemptId(), run.snapshotId(), evaluation.algorithmVersion(),
                 evaluation.outcome().name(), evidenceJson, verdictJson);
 
-        var existing = find(runId);
-        if (existing != null) {
-            if (!existing.sha256().equals(hash)) {
+        if (earlier != null) {
+            if (!earlier.sha256().equals(hash)) {
                 throw new ExperimentDrafts.Problem(409, "This run already has a different immutable SLO verdict.");
             }
-            return existing;
+            return earlier;
         }
 
         UUID id = UUID.randomUUID();

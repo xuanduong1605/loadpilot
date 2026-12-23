@@ -4,7 +4,7 @@ import java.util.List;
 
 /** Deterministic SLO evaluation output with validity gates and per-condition provenance. */
 public final class SloVerdict {
-    public static final String ALGORITHM_VERSION = "slo-eval-v1";
+    public static final String ALGORITHM_VERSION = "slo-eval-v2";
 
     private SloVerdict() {}
 
