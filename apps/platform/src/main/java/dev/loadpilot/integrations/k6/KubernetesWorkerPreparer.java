@@ -26,7 +26,7 @@ public final class KubernetesWorkerPreparer implements AutoCloseable {
         V1Job job;V1ConfigMap files;V1NetworkPolicy network;
         try {
             var body=json.readTree(plan.canonicalJson());
-            if(!"k6-execution-plan-v2".equals(body.path("schemaVersion").asText()) || !Set.of("job-planner-v2","job-planner-v3","job-planner-v4","job-planner-v5","job-planner-v6").contains(body.path("plannerVersion").asText()) || body.path("submissionReady").asBoolean(true) || !submitOperationId.toString().equals(body.path("submitOperationId").asText())) throw new IllegalArgumentException();
+            if(!"k6-execution-plan-v2".equals(body.path("schemaVersion").asText()) || !Set.of("job-planner-v2","job-planner-v3","job-planner-v4","job-planner-v5","job-planner-v6","job-planner-v7").contains(body.path("plannerVersion").asText()) || body.path("submissionReady").asBoolean(true) || !submitOperationId.toString().equals(body.path("submitOperationId").asText())) throw new IllegalArgumentException();
             job=JSON.deserialize(body.path("job").toString(),V1Job.class);files=JSON.deserialize(body.path("files").toString(),V1ConfigMap.class);network=JSON.deserialize(body.path("network").toString(),V1NetworkPolicy.class);
             if(job==null || job.getSpec()==null || !Boolean.TRUE.equals(job.getSpec().getSuspend()) || job.getMetadata()==null || files==null || network==null || !Boolean.TRUE.equals(files.getImmutable())) throw new IllegalArgumentException();
             for(var metadata:List.of(job.getMetadata(),files.getMetadata(),network.getMetadata())) {

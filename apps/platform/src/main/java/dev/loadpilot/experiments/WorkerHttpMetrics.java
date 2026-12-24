@@ -30,6 +30,8 @@ public class WorkerHttpMetrics {
         if(!capacity.tryAcquire()) return K6LiveHttpMetrics.unavailable("BUSY","Live worker metrics are busy. Retry after the polling interval.",now);
         try {
             var job=plans.workerJob(run);var container=job.getSpec().getTemplate().getSpec().getContainers().getFirst();
+            if(container.getArgs()!=null && container.getArgs().contains("--log-output=none") && !container.getArgs().contains("json=-"))
+                return K6LiveHttpMetrics.unavailable("NOT_CONFIGURED","Live request numbers are shown up to "+K6MeasuredPhase.MAXIMUM_LIVE_RATE+" iterations/s. The final result is measured in full.",now);
             if(container.getArgs()==null || !container.getArgs().contains("json=-") || !container.getArgs().contains("--log-output=none"))
                 return K6LiveHttpMetrics.unavailable("NOT_CONFIGURED","This saved worker plan has no controlled live HTTP output. Review new inputs before a later run.",now);
             var binding=plans.clusterBinding(run.id());

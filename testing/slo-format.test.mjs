@@ -33,6 +33,7 @@ test('formatConditionSource handles multi-pod Kubernetes PodMetrics and k6 compl
   const k6 = formatConditionSource('k6 JSON / completed Pod log (post-warm-up)');
   assert.equal(k6.primary, 'k6 completed log');
   assert.equal(k6.detail, 'Post-warm-up');
+  assert.deepEqual(formatConditionSource('k6 summary (post-warm-up)'), { primary: 'k6 summary', detail: 'Post-warm-up' });
 });
 
 test('formatVerdictSummary normalizes over-precise 4-decimal numbers to match table formatting', () => {

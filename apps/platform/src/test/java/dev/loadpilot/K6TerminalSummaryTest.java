@@ -14,7 +14,7 @@ class K6TerminalSummaryTest {
     final K6TerminalSummary parser=new K6TerminalSummary(json);
     K6JobPlanTest.Fixture fixture() throws Exception {var factory=new K6JobPlanTest();return factory.fixture(factory.steady(),"export default function() {}");}
     ObjectNode message(K6JobPlanTest.Fixture fixture) {
-        var root=json.createObjectNode();root.put("schemaVersion",K6TerminalSummary.SCHEMA).put("runId",fixture.ticket().runId().toString()).put("attemptId",fixture.ticket().attemptId().toString()).put("shardId",fixture.ticket().shardId().toString())
+        var root=json.createObjectNode();root.put("schemaVersion",K6TerminalSummary.FIRST_SCHEMA).put("runId",fixture.ticket().runId().toString()).put("attemptId",fixture.ticket().attemptId().toString()).put("shardId",fixture.ticket().shardId().toString())
                 .put("snapshotSha256",fixture.snapshot().sha256()).put("scriptSha256",fixture.snapshot().inputs().scenario().script().sha256()).put("durationMs",20000).put("httpRequests",100).put("k6HttpFailureRate",.02).put("iterations",100).put("droppedIterations",2);
         root.putObject("httpDurationMs").put("min",10).put("max",500).put("avg",100).put("med",90).put("p90",200).put("p95",300).put("p99",450);return root;
     }
@@ -32,6 +32,18 @@ class K6TerminalSummaryTest {
         for(String bad:List.of("",valid.substring(0,valid.length()-1),valid+" {}"," ".repeat(3072),valid.replace("\"durationMs\":20000","\"durationMs\":20000,\"durationMs\":1000"),
                 message(f).put("url","https://private-token.invalid").toString(),message(f).put("runId",UUID.randomUUID().toString()).toString(),message(f).put("scriptSha256","a".repeat(64)).toString()))
             assertThatThrownBy(()->parser.parse(bad,f.ticket(),job)).isInstanceOf(IllegalArgumentException.class).hasMessageNotContaining("private-token");
+    }
+    @Test void readsTheMeasuredPhaseOnlyWithTheVersionThatDefinesIt() throws Exception {
+        var f=fixture();var job=job(f);var root=message(f);root.put("schemaVersion",K6TerminalSummary.SCHEMA);
+        assertThatThrownBy(()->parser.parse(root.toString(),f.ticket(),job)).isInstanceOf(IllegalArgumentException.class);
+        var part=root.putObject("measured");part.put("scenarioStart",1792000000000L).put("started",60).put("requests",60).put("failed",1).put("iterations",60).put("checksPassed",60).put("checksFailed",0).put("maximumVUs",2);
+        part.set("httpDurationMs",root.get("httpDurationMs").deepCopy());
+        var result=parser.parse(root.toString(),f.ticket(),job);
+        assertThat(result.measured().failed()).isEqualTo(1);assertThat(result.measured().httpDurationMs().p95()).isEqualTo(300);
+        assertThat(parser.parse(json.writeValueAsString(result),f.ticket(),job)).isEqualTo(result);
+        assertThat(json.writeValueAsString(parser.parse(message(f).toString(),f.ticket(),job))).doesNotContain("measured");
+        part.put("failed",-1);assertThatThrownBy(()->parser.parse(root.toString(),f.ticket(),job)).isInstanceOf(IllegalArgumentException.class);
+        root.put("schemaVersion",K6TerminalSummary.FIRST_SCHEMA);part.put("failed",1);assertThatThrownBy(()->parser.parse(root.toString(),f.ticket(),job)).isInstanceOf(IllegalArgumentException.class);
     }
     @Test void rejectsInvalidNumericCountsRatesDurationAndContradictoryPercentiles() throws Exception {
         var f=fixture();var job=job(f);

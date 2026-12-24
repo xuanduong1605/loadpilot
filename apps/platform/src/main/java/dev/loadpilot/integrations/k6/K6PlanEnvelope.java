@@ -28,7 +28,7 @@ public final class K6PlanEnvelope {
     public Prepared prepare(ExperimentSnapshots.Snapshot snapshot,RunDispatch.Ticket ticket,K6JobPlan.Policy policy,K6JobPlan.PinnedTarget target,ExecutionClusterClients.Binding binding,Instant now) {
         var plan=planner.construct(snapshot,ticket,policy,target,now);
         var values=new TreeMap<String,Object>();
-        values.put("schemaVersion",binding==null?"k6-execution-plan-v1":"k6-execution-plan-v2");values.put("plannerVersion","job-planner-v6");
+        values.put("schemaVersion",binding==null?"k6-execution-plan-v1":"k6-execution-plan-v2");values.put("plannerVersion","job-planner-v7");
         values.put("workerClock",Map.of("version",K6RuntimeGuard.VERSION,"submissionStartedAt",ticket.submissionStartedAt().toInstant().toString(),"startupTimeoutSeconds",snapshot.inputs().executionBounds().startupTimeoutSeconds(),"terminationGraceReserved",true));
         values.put("requiredSourcePolicy",Map.of("version",ExecutionSourcePolicy.VERSION,"requestTimeoutMs",snapshot.inputs().executionBounds().requestTimeoutMs(),"redirects",0,"originScope","REVIEWED_ORIGIN_ONLY"));
         if(binding!=null) {

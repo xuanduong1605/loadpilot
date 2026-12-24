@@ -117,6 +117,18 @@ public class WorkerResultService {
         Instant startedAt = saved.evidence().startedAt();
         Instant finishedAt = saved.evidence().finishedAt();
 
+        var summary = saved.evidence().summary();
+        if (summary != null && summary.measured() != null) {
+            persistWindow(run, inputs, reqRate, K6MeasuredPhase.window(summary, startedAt, finishedAt,
+                    inputs.settings().warmupSeconds(), inputs.measurementSeconds(), inputs.measurementRate()));
+            return;
+        }
+        var arguments = job.getSpec().getTemplate().getSpec().getContainers().getFirst().getArgs();
+        if (arguments != null && !arguments.contains("json=-")) {
+            persistCaptureFailure(run, inputs, reqRate, startedAt, finishedAt, "The worker ended without a usable k6 summary.");
+            return;
+        }
+
         if (terminatedPod == null) {
             log.warn("measurement_capture_unavailable run_id={} reason=pod_missing_before_log_read", run.id());
             persistCaptureFailure(run, inputs, reqRate, startedAt, finishedAt,
@@ -154,9 +166,12 @@ public class WorkerResultService {
             throw failed;
         }
 
-        var parsed = new K6MeasurementWindow(json).parse(
+        persistWindow(run, inputs, reqRate, new K6MeasurementWindow(json).parse(
                 completedLogs, startedAt, finishedAt,
-                inputs.settings().warmupSeconds(), inputs.measurementSeconds());
+                inputs.settings().warmupSeconds(), inputs.measurementSeconds()));
+    }
+
+    private void persistWindow(RunIntents.Run run, ExperimentSnapshots.Inputs inputs, Double reqRate, K6MeasurementWindow.ParsedWindow parsed) {
         var evidence = parsed.toEvidence(
                 run.id(), run.attemptId(), run.shardId(), run.snapshotId(),
                 inputs.measurementSeconds(), reqRate, inputs.loadUnit(), Instant.now());

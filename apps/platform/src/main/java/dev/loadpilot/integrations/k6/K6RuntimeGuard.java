@@ -6,7 +6,9 @@ import dev.loadpilot.experiments.*;
 public final class K6RuntimeGuard {
     public static final String VERSION="worker-clock-v1";
     private K6RuntimeGuard() {}
-    public static String entry(RunDispatch.Ticket ticket,ExecutionBounds bounds) {
+    public static String entry(RunDispatch.Ticket ticket,ExecutionBounds bounds) {return entry(ticket,bounds,"");}
+    /** The extra text is trusted platform code that runs before each accepted iteration. */
+    static String entry(RunDispatch.Ticket ticket,ExecutionBounds bounds,String beforeIteration) {
         if(ticket.submissionStartedAt()==null) throw new IllegalArgumentException("A committed submission clock is required for worker startup.");
         long submitted=ticket.submissionStartedAt().toInstant().toEpochMilli();
         long startup=Math.addExact(submitted,Math.multiplyExact(bounds.startupTimeoutSeconds().longValue(),1000));
@@ -26,8 +28,8 @@ public final class K6RuntimeGuard {
                 platformExecution.test.abort('LOADPILOT_WORKER_CLOCK_REJECTED');
                 return;
               }
-              return iteration(data);
+              %sreturn iteration(data);
             }
-            """.formatted(submitted,startup,deadline,maximum,deadline);
+            """.formatted(submitted,startup,deadline,maximum,deadline,beforeIteration.isEmpty()?"":beforeIteration+"\n  ");
     }
 }

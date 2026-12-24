@@ -228,6 +228,19 @@ class StartFlowIntegrationTest {
   mvc.perform(get("/api/experiments/runs/"+id+"/verdict")).andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("INSUFFICIENT_DATA"));
   verifyNoInteractions(clients);
  }
+ @Test void theVerdictUsesTheWindowMeasuredByK6WithoutReadingThePodLog() throws Exception {
+  UUID id=start(input());processor.process(id);
+  var message=helper.finalMessage(runs.get(id),server.job).put("schemaVersion",K6TerminalSummary.SCHEMA).put("durationMs",1000);
+  var measured=message.putObject("measured");measured.put("scenarioStart",Instant.now().toEpochMilli()).put("started",80).put("requests",80).put("failed",4).put("iterations",80).put("checksPassed",76).put("checksFailed",4).put("maximumVUs",3);
+  measured.set("httpDurationMs",message.get("httpDurationMs").deepCopy());
+  finishWorker(0,message.toString());
+  monitorQueue.wake(id);assertThat(monitor.process(id)).isTrue();
+  // The fixture worker ends after a moment, so the window is short: measured, but not enough for a verdict.
+  mvc.perform(get("/api/experiments/runs/"+id+"/verdict")).andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("INSUFFICIENT_DATA"))
+     .andExpect(jsonPath("$.evidence.source").value("k6 summary (post-warm-up)")).andExpect(jsonPath("$.evidence.totalRequests").value(80)).andExpect(jsonPath("$.evidence.failedRequests").value(4))
+     .andExpect(jsonPath("$.evidence.checksPassed").value(76));
+  verify(clients,never()).openCompletedWorkerLogs(any(),any(),any());
+ }
  @Test void workerFailureWithoutSummaryKeepsTerminationEvidenceAndFinishesCleanup() throws Exception {
   UUID id=start(input());processor.process(id);
   finishWorker(137,null);

@@ -34,7 +34,7 @@ public final class KubernetesWorkerActivator implements AutoCloseable {
         V1Job wanted;V1ConfigMap files;V1NetworkPolicy network;
         try {
             var body=json.readTree(plan.canonicalJson());
-            if(!"k6-execution-plan-v2".equals(body.path("schemaVersion").asText()) || !Set.of("job-planner-v2","job-planner-v3","job-planner-v4","job-planner-v5","job-planner-v6").contains(body.path("plannerVersion").asText()) || body.path("submissionReady").asBoolean(true)) throw new IllegalArgumentException();
+            if(!"k6-execution-plan-v2".equals(body.path("schemaVersion").asText()) || !Set.of("job-planner-v2","job-planner-v3","job-planner-v4","job-planner-v5","job-planner-v6","job-planner-v7").contains(body.path("plannerVersion").asText()) || body.path("submissionReady").asBoolean(true)) throw new IllegalArgumentException();
             wanted=JSON.deserialize(body.path("job").toString(),V1Job.class);files=JSON.deserialize(body.path("files").toString(),V1ConfigMap.class);network=JSON.deserialize(body.path("network").toString(),V1NetworkPolicy.class);
             if(wanted.getSpec()==null || !Boolean.TRUE.equals(wanted.getSpec().getSuspend()) || wanted.getMetadata()==null
                     || !body.path("workerName").asText().equals(wanted.getMetadata().getName()) || !body.path("clusterBinding").path("namespace").asText().equals(wanted.getMetadata().getNamespace())) throw new IllegalArgumentException();

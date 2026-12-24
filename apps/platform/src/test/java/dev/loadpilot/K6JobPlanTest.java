@@ -140,7 +140,7 @@ class K6JobPlanTest {
         assertThat(envelopes.prepare(f.snapshot(),f.ticket(),policy,destination,now.plusSeconds(1))).isEqualTo(first);
         assertThat(K6PlanEnvelope.hash(first.canonicalJson())).isEqualTo(first.sha256());
         var body=json.readTree(first.canonicalJson());
-        assertThat(body.path("plannerVersion").asText()).isEqualTo("job-planner-v6");
+        assertThat(body.path("plannerVersion").asText()).isEqualTo("job-planner-v7");
         assertThat(body.path("workerClock").path("version").asText()).isEqualTo("worker-clock-v1");
         assertThat(body.path("workerClock").path("submissionStartedAt").asText()).isEqualTo(now.toString());
         assertThat(body.path("requiredSourcePolicy").path("version").asText()).isEqualTo("literal-http-v2");

@@ -48,16 +48,20 @@ public final class K6JobPlan {
         scenario.put("executor",profile.executor());scenario.put("timeUnit","1s");scenario.put("preAllocatedVUs",bounds.preAllocatedVUs());scenario.put("maxVUs",bounds.maximumVUs());scenario.put("gracefulStop",bounds.gracefulStopSeconds()+"s");
         if(profile.shape()==LoadProfile.Shape.STEADY) { scenario.put("rate",profile.startRate());scenario.put("duration",input.settings().durationSeconds()+"s"); }
         else { scenario.put("startRate",profile.startRate());scenario.put("stages",profile.stages().stream().map(stage->Map.of("duration",stage.durationSeconds()+"s","target",stage.targetRate())).toList()); }
-        String options=encode(Map.of("scenarios",Map.of("trial",scenario),"discardResponseBodies",true,"maxRedirects",0,"insecureSkipTLSVerify",false,"systemTags",List.of("status","error_code","scenario"),"summaryTrendStats",List.of("min","max","avg","med","p(90)","p(95)","p(99)")));
-        String entry=K6RuntimeGuard.entry(ticket,bounds)+K6TerminalSummary.summaryFunction(json,ticket,snapshot.sha256(),script.sha256());
+        String options=encode(Map.of("scenarios",Map.of("trial",scenario),"discardResponseBodies",true,"maxRedirects",0,"insecureSkipTLSVerify",false,"systemTags",List.of("status","error_code","scenario"),"summaryTrendStats",List.of("min","max","avg","med","p(90)","p(95)","p(99)"),"thresholds",K6MeasuredPhase.thresholds()));
+        String entry=K6MeasuredPhase.prelude()+K6RuntimeGuard.entry(ticket,bounds,K6MeasuredPhase.beforeIteration(input.settings().warmupSeconds(),input.measurementSeconds()))+K6TerminalSummary.summaryFunction(json,ticket,snapshot.sha256(),script.sha256());
         var files=new V1ConfigMap().apiVersion("v1").kind("ConfigMap").immutable(true).metadata(meta(ticket.workerName(),policy.namespace(),labels,annotations))
                 .data(Map.of("scenario.js",script.source(),"entry.js",entry,"options.json",options));
         var quantities=Map.of("cpu",new Quantity(bounds.generatorCpuMillicores()+"m"),"memory",new Quantity(bounds.generatorMemoryMiB()+"Mi"),"ephemeral-storage",new Quantity(policy.temporaryStorageMiB()+"Mi"));
         var security=new V1SecurityContext().runAsNonRoot(true).runAsUser(65532L).runAsGroup(65532L).readOnlyRootFilesystem(true).allowPrivilegeEscalation(false)
                 .capabilities(new V1Capabilities().drop(List.of("ALL"))).seccompProfile(new V1SeccompProfile().type("RuntimeDefault"));
+        int peak=Math.max(profile.startRate(),profile.stages().stream().mapToInt(LoadProfile.Stage::targetRate).max().orElse(0));
+        var arguments=new ArrayList<>(List.of("--log-output=none","run","--quiet","--no-usage-report"));
+        if(peak<=K6MeasuredPhase.MAXIMUM_LIVE_RATE)arguments.addAll(List.of("--out","json=-"));
+        arguments.addAll(List.of("--config","/input/options.json","/input/entry.js"));
         var worker=new V1Container().name("k6").image(policy.imageDigest()).imagePullPolicy("IfNotPresent").command(List.of("k6"))
                 .terminationMessagePath(K6TerminalSummary.PATH).terminationMessagePolicy("File")
-                .args(List.of("--log-output=none","run","--quiet","--no-usage-report","--out","json=-","--config","/input/options.json","/input/entry.js"))
+                .args(List.copyOf(arguments))
                 .resources(new V1ResourceRequirements().requests(quantities).limits(quantities)).securityContext(security)
                 .env(List.of(new V1EnvVar().name("K6_NO_COLOR").value("true"),new V1EnvVar().name("K6_ADDRESS").value(""),new V1EnvVar().name("TMPDIR").value("/output")))
                 .volumeMounts(List.of(new V1VolumeMount().name("input").mountPath("/input").readOnly(true),new V1VolumeMount().name("output").mountPath("/output")));

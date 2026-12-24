@@ -97,7 +97,7 @@ public class WorkerPreparationDispatch {
             String namespace;
             try {
                 var body=json.readTree(saved.canonicalJson());
-                if(!"k6-execution-plan-v2".equals(body.path("schemaVersion").asText()) || !Set.of("job-planner-v2","job-planner-v3","job-planner-v4","job-planner-v5","job-planner-v6").contains(body.path("plannerVersion").asText()) || !body.path("job").path("spec").path("suspend").asBoolean()) throw new IllegalArgumentException();
+                if(!"k6-execution-plan-v2".equals(body.path("schemaVersion").asText()) || !Set.of("job-planner-v2","job-planner-v3","job-planner-v4","job-planner-v5","job-planner-v6","job-planner-v7").contains(body.path("plannerVersion").asText()) || !body.path("job").path("spec").path("suspend").asBoolean()) throw new IllegalArgumentException();
                 namespace=plans.clusterBinding(runId).namespace();
                 if(!run.workerName().equals(body.path("workerName").asText()) || !namespace.equals(body.path("job").path("metadata").path("namespace").asText())) throw new IllegalArgumentException();
             } catch(Exception invalid) {throw new ExperimentDrafts.Problem(503,"A bound suspended worker preparation plan is required.");}

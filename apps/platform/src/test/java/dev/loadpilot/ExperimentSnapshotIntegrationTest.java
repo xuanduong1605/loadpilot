@@ -380,7 +380,7 @@ class ExperimentSnapshotIntegrationTest {
     }
     ObjectNode finalMessage(RunIntents.Run run,V1Job job) {
         var annotations=job.getMetadata().getAnnotations();var value=json.createObjectNode();
-        value.put("schemaVersion",K6TerminalSummary.SCHEMA).put("runId",run.id().toString()).put("attemptId",run.attemptId().toString()).put("shardId",run.shardId().toString())
+        value.put("schemaVersion",K6TerminalSummary.FIRST_SCHEMA).put("runId",run.id().toString()).put("attemptId",run.attemptId().toString()).put("shardId",run.shardId().toString())
                 .put("snapshotSha256",annotations.get("loadpilot.dev/snapshot-sha256")).put("scriptSha256",annotations.get("loadpilot.dev/script-sha256"))
                 .put("durationMs",20000).put("httpRequests",100).put("k6HttpFailureRate",.02).put("iterations",100).put("droppedIterations",0);
         value.putObject("httpDurationMs").put("min",10).put("max",500).put("avg",100).put("med",90).put("p90",200).put("p95",300).put("p99",450);return value;

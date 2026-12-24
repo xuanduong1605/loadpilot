@@ -74,6 +74,9 @@ export function formatConditionSource(rawSource: string): FormattedSource {
     };
   }
 
+  const k6Summary = trimmed.match(/^k6 summary\s*\(([^)]+)\)$/i);
+  if (k6Summary) return { primary: 'k6 summary', detail: k6Summary[1].charAt(0).toUpperCase() + k6Summary[1].slice(1) };
+
   // Generic sanitizer: strip Deployment/workload UUIDs and humanize screaming-snake tokens
   const stripped = trimmed
     .replace(/,?\s*\buid\s*=\s*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')

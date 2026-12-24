@@ -111,7 +111,7 @@ public class ExecutionClusterClients {
         Preparation permission;
         try {
             var envelope=strict.readTree(plan.canonicalJson());
-            if(!"k6-execution-plan-v2".equals(envelope.path("schemaVersion").asText()) || !Set.of("job-planner-v2","job-planner-v3","job-planner-v4","job-planner-v5","job-planner-v6").contains(envelope.path("plannerVersion").asText())
+            if(!"k6-execution-plan-v2".equals(envelope.path("schemaVersion").asText()) || !Set.of("job-planner-v2","job-planner-v3","job-planner-v4","job-planner-v5","job-planner-v6","job-planner-v7").contains(envelope.path("plannerVersion").asText())
                     || envelope.path("submissionReady").asBoolean(true) || !envelope.path("job").path("spec").path("suspend").asBoolean()
                     || !expected.equals(strict.treeToValue(envelope.path("clusterBinding"),Binding.class))
                     || !scope.targetId().equals(expected.targetId()) || !scope.namespace().equals(expected.namespace()) || !scope.workerName().equals(envelope.path("workerName").asText())) throw new IllegalArgumentException();

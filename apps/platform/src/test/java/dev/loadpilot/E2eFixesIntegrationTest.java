@@ -657,7 +657,7 @@ class E2eFixesIntegrationTest {
             Instant started = Instant.now().minusSeconds(40).truncatedTo(ChronoUnit.SECONDS);
             Instant finished = started.plusSeconds(30);
             var summaryObj = new K6TerminalSummary.Summary(
-                    K6TerminalSummary.SCHEMA, runId, run.attemptId(), run.shardId(),
+                    K6TerminalSummary.FIRST_SCHEMA, runId, run.attemptId(), run.shardId(),
                     sha256, snapshots.get(snapshotId).inputs().scenario().script().sha256(),
                     30000.0, 60L, 0.0, 60L, 0L,
                     new K6TerminalSummary.DurationMs(2.0, 12.0, 3.5, 3.0, 4.0, 4.5, 11.5));
@@ -772,7 +772,7 @@ class E2eFixesIntegrationTest {
         db.update("UPDATE experiment_run SET status='COMPLETED' WHERE id=?", runId);
         run = runs.get(runId);
         var summaryObj = new K6TerminalSummary.Summary(
-                K6TerminalSummary.SCHEMA, runId, run.attemptId(), run.shardId(),
+                K6TerminalSummary.FIRST_SCHEMA, runId, run.attemptId(), run.shardId(),
                 sha256, snapshots.get(snapshotId).inputs().scenario().script().sha256(),
                 40007.0, 121L, 0.0, 121L, 0L,
                 new K6TerminalSummary.DurationMs(1.5, 12.0, 3.0, 2.8, 5.1, 6.63, 10.29));

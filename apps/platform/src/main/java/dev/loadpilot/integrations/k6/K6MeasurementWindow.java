@@ -36,7 +36,8 @@ public final class K6MeasurementWindow {
             Double p99LatencyMs,
             boolean complete,
             String note,
-            Long peakAllocatedVUs
+            Long peakAllocatedVUs,
+            String source
     ) {
         public MeasurementEvidence toEvidence(
                 UUID runId, UUID attemptId, UUID shardId, UUID snapshotId,
@@ -55,7 +56,7 @@ public final class K6MeasurementWindow {
                         ? Math.max(0L, Duration.between(windowEndAt, collectedAt).getSeconds()) : 0L);
             return new MeasurementEvidence(
                     runId, attemptId, shardId, snapshotId,
-                    SOURCE, SCOPE,
+                    source, SCOPE,
                     windowStartAt, windowEndAt, collectedAt,
                     complete && windowStartAt != null && windowEndAt != null,
                     windowSeconds > 0.0 ? windowSeconds : null,
@@ -275,7 +276,8 @@ public final class K6MeasurementWindow {
                 true,
                 "Reconciled " + totalRequests + " HTTP requests in post-warm-up window (" + measurementSeconds + " s).",
                 allocatedVUs.stream().filter(v -> !v.getKey().isBefore(windowStart) && v.getKey().isBefore(windowEnd))
-                        .map(Map.Entry::getValue).max(Long::compare).orElse(null)
+                        .map(Map.Entry::getValue).max(Long::compare).orElse(null),
+                SOURCE
         );
     }
 
@@ -295,6 +297,6 @@ public final class K6MeasurementWindow {
     private static ParsedWindow incomplete(Instant start, Instant end, int warmup, int measurement, double coverage, String note) {
         Instant winStart = start == null ? null : start.plusSeconds(warmup);
         Instant winEnd = winStart == null ? end : winStart.plusSeconds(measurement);
-        return new ParsedWindow(start, winStart, winEnd, coverage, 0L, 0L, 0L, 0L, 0L, 0L, null, null, null, false, note, null);
+        return new ParsedWindow(start, winStart, winEnd, coverage, 0L, 0L, 0L, 0L, 0L, 0L, null, null, null, false, note, null, SOURCE);
     }
 }

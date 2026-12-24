@@ -387,7 +387,7 @@ public final class SignedRuntimeEvidence {
             if(plan==null || plan.canonicalJson()==null || plan.canonicalJson().getBytes(StandardCharsets.UTF_8).length>524288 || !K6PlanEnvelope.hash(plan.canonicalJson()).equals(plan.sha256()))throw denied();
             var json=mapper.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
             var body=json.readTree(plan.canonicalJson());
-            if(!"job-planner-v6".equals(body.path("plannerVersion").asText()) || !"k6-execution-plan-v2".equals(body.path("schemaVersion").asText())
+            if(!"job-planner-v7".equals(body.path("plannerVersion").asText()) || !"k6-execution-plan-v2".equals(body.path("schemaVersion").asText())
                     || !ExecutionSourcePolicy.VERSION.equals(body.path("requiredSourcePolicy").path("version").asText())
                     || !K6RuntimeGuard.VERSION.equals(body.path("workerClock").path("version").asText()))throw denied();
             var job=body.path("job").path("spec").deepCopy();
@@ -398,7 +398,9 @@ public final class SignedRuntimeEvidence {
             for(String key:List.of("loadpilot.dev/run","loadpilot.dev/attempt","loadpilot.dev/shard"))if(labels.has(key))labels.put(key,"<trace>");
             var clock=body.path("workerClock").deepCopy();((ObjectNode)clock).remove("submissionStartedAt");
             var values=new TreeMap<String,Object>();
-            for(String key:List.of("clusterBinding","policy","destination","requiredSourcePolicy","options","maximumSeconds"))values.put(key,body.path(key));
+            for(String key:List.of("clusterBinding","policy","destination","requiredSourcePolicy","maximumSeconds"))values.put(key,body.path(key));
+            // The kept result groups do not change what the worker may do.
+            var options=body.path("options").deepCopy();if(options.isObject())((ObjectNode)options).remove("thresholds");values.put("options",options);
             values.put("jobSpec",job);values.put("networkSpec",network);values.put("workerClock",clock);values.put("plannerVersion",body.path("plannerVersion"));
             return K6PlanEnvelope.hash(json.writeValueAsString(json.convertValue(values,Object.class)));
         }catch(Exception invalid){throw denied();}
