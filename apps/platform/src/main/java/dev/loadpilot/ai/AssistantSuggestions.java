@@ -158,9 +158,9 @@ class AssistantSuggestions {
     private Result call(Job job, Callable<String> task) {
         if (provider == null) return Result.failed(Issue.UNAVAILABLE);
         var candidate = new Flight(job, task, new AtomicBoolean());
-        var existing = inFlight.putIfAbsent(job, candidate);
-        var active = existing == null ? candidate : existing;
-        if (existing == null) {
+        // Join only a request that is still running. A finished one stays in the map for a moment after its caller has the answer.
+        var active = inFlight.compute(job, (key, running) -> running == null || running.isDone() ? candidate : running);
+        if (active == candidate) {
             if (!slots.tryAcquire()) {
                 candidate.cancel(false);
                 metrics.counter("loadpilot.assistant.provider.saturated", "operation", job.operation()).increment();
