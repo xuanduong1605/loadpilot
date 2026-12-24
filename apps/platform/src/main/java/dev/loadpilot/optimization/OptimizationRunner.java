@@ -21,11 +21,12 @@ import org.springframework.stereotype.Component;
  *
  * Any way out of the search leads to RESTORING, and a session leaves RESTORING only when the original settings are
  * confirmed or a person has to look. A search is never resumed after a restart: the service is restored instead.
+ * Only one process may change a service. Another one takes over only after the owner has been silent for a while.
  */
 @Component
 public class OptimizationRunner {
-    public record Timing(Duration rollout, Duration waiting, Duration retry) {
-        static final Timing DEFAULT = new Timing(Duration.ofMinutes(5), Duration.ofMinutes(15), Duration.ofMinutes(1));
+    public record Timing(Duration rollout, Duration waiting, Duration retry, Duration takeover) {
+        static final Timing DEFAULT = new Timing(Duration.ofMinutes(5), Duration.ofMinutes(15), Duration.ofMinutes(1), Duration.ofMinutes(2));
     }
 
     private record Retry(int failures, Instant next) {}
@@ -73,15 +74,16 @@ public class OptimizationRunner {
     public void advance(UUID id) {
         var view = sessions.get(id);
         if (view.phase() == Phase.FINISHED) return;
-        if (view.active() && !owner.equals(view.progress().owner())) {
-            sessions.interrupt(id, "Loadpilot restarted during the search. Finished setups are kept.");
+        if (!owner.equals(view.progress().owner())) {
+            if (!sessions.takeOver(id, view.progress().owner(), owner, timing.takeover())) return;
+            if (view.active()) sessions.interrupt(id, "Loadpilot restarted during the search. Finished setups are kept.");
             view = sessions.get(id);
         }
+        workloads.keepLease(view.summary().targetId(), view.workloadSession().fencingGeneration(), LEASE_SECONDS);
         if (view.phase() == Phase.RESTORING) {
             restore(view);
             return;
         }
-        workloads.keepLease(view.summary().targetId(), view.workloadSession().fencingGeneration(), LEASE_SECONDS);
         try {
             if (view.remainingSeconds(Instant.now()) <= 0) outOfTime(view);
             else step(view);
@@ -115,7 +117,8 @@ public class OptimizationRunner {
 
     private void choose(SessionView view) {
         UUID id = view.summary().id();
-        var decision = CoordinateSearchOptimizer.decide(view.policy(), view.baseline(), view.candidates(), false);
+        var decision = view.summary().method() == Method.FULL_GRID ? FullGrid.decide(view.policy(), view.candidates())
+                : CoordinateSearchOptimizer.decide(view.policy(), view.baseline(), view.candidates(), false);
         if (decision.action() == Action.STOP) {
             sessions.conclude(id, decision);
             return;

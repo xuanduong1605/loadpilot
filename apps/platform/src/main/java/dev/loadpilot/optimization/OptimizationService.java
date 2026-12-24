@@ -71,7 +71,8 @@ public class OptimizationService {
             @NotBlank String authorizedDeploymentUid,
             @NotBlank String authorizedContainer,
             @AssertTrue boolean mutationAuthorized,
-            @NotNull @Min(60) @Max(86400) Integer timeBudgetSeconds
+            @NotNull @Min(60) @Max(86400) Integer timeBudgetSeconds,
+            Method method
     ) {}
 
     public record SessionSummary(
@@ -92,7 +93,8 @@ public class OptimizationService {
             OffsetDateTime createdAt,
             OffsetDateTime updatedAt,
             Phase phase,
-            OffsetDateTime finishedAt
+            OffsetDateTime finishedAt,
+            Method method
     ) {}
 
     /** What the search is doing now. The setup is null between setups. */
@@ -285,7 +287,11 @@ public class OptimizationService {
      */
     public SessionView start(StartRequest request, String actor) {
         var preflight = authorize(request);
-        var policy = request.policy();
+        var method = request.method() == null ? Method.SEARCH : request.method();
+        boolean grid = method == Method.FULL_GRID;
+        if (grid && request.policy().setups() > FullGrid.MAXIMUM_SETUPS)
+            throw new ExperimentDrafts.Problem(400, "These bounds give " + request.policy().setups() + " setups. A full grid can test up to " + FullGrid.MAXIMUM_SETUPS + ".");
+        var policy = grid ? request.policy().withMaximumCandidates(request.policy().setups()) : request.policy();
         var inputs = snapshots.get(request.snapshotId()).inputs();
         var settings = inputs.settings();
         if (!"experiment-input-v5".equals(inputs.schemaVersion()) || inputs.executionBounds() == null)
@@ -295,9 +301,10 @@ public class OptimizationService {
         if (policy.setups() < 2 || policy.maximumCandidates() < 2)
             throw new ExperimentDrafts.Problem(400, "Allow at least two setups, so there is something to compare.");
         long trialSeconds = inputs.executionBounds().maximumAttemptSeconds(settings);
-        long needed = 2L * MATCHING_RESULTS * trialSeconds;
+        int least = grid ? policy.setups() : 2; // A grid is only useful when it can finish.
+        long needed = (long) least * MATCHING_RESULTS * trialSeconds;
         if (request.timeBudgetSeconds() < needed)
-            throw new ExperimentDrafts.Problem(400, "Allow at least " + Math.ceilDiv(needed, 60L) + " minutes: two setups with " + MATCHING_RESULTS + " tests each.");
+            throw new ExperimentDrafts.Problem(400, "Allow at least " + Math.ceilDiv(needed, 60L) + " minutes: " + least + " setups with " + MATCHING_RESULTS + " tests each.");
         requireValidUntil(mutationAdapter.permissionExpiresAt(preflight.targetId()), request.timeBudgetSeconds(), "change");
         requireValidUntil(workers.check(preflight.targetId()).tokenExpiresAt(), request.timeBudgetSeconds(), "load test");
 
@@ -316,11 +323,11 @@ public class OptimizationService {
                         INSERT INTO optimization_session
                             (id, snapshot_id, target_id, workload_session_id, status, algorithm_version,
                              policy_json, conclusion, restoration_state, created_by, owner_id, mutation_authorized,
-                             authorized_deployment_uid, authorized_container, phase, matching_results, time_budget_seconds, trial_seconds)
-                        VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, 'CONTINUE', 'NOT_REQUIRED', ?, ?, TRUE, ?, ?, 'PREPARING', ?, ?, ?)
-                        """, id, request.snapshotId(), preflight.targetId(), workload.id(), OptimizationModels.ALGORITHM_VERSION, encode(policy),
+                             authorized_deployment_uid, authorized_container, phase, matching_results, time_budget_seconds, trial_seconds, method)
+                        VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, 'CONTINUE', 'NOT_REQUIRED', ?, ?, TRUE, ?, ?, 'PREPARING', ?, ?, ?, ?)
+                        """, id, request.snapshotId(), preflight.targetId(), workload.id(), method.version(), encode(policy),
                         actor, owner, request.authorizedDeploymentUid(), request.authorizedContainer(),
-                        MATCHING_RESULTS, request.timeBudgetSeconds(), trialSeconds);
+                        MATCHING_RESULTS, request.timeBudgetSeconds(), trialSeconds, method.name());
                 audit(actor, "OPTIMIZATION_STARTED", id, "SUCCESS");
             });
         }
@@ -336,6 +343,15 @@ public class OptimizationService {
 
     List<UUID> unfinished() {
         return db.queryForList("SELECT id FROM optimization_session WHERE phase <> 'FINISHED' ORDER BY created_at", UUID.class);
+    }
+
+    /** The owner renews its lease at every step, so an old heartbeat means that its process is gone. */
+    boolean takeOver(UUID id, String previous, String next, Duration silence) {
+        return db.update("""
+                UPDATE optimization_session s SET owner_id = ? WHERE s.id = ? AND s.owner_id = ? AND s.phase <> 'FINISHED'
+                    AND EXISTS (SELECT 1 FROM workload_lease l WHERE l.target_id = s.target_id
+                        AND l.heartbeat_at <= clock_timestamp() - ? * INTERVAL '1 second')
+                """, next, id, previous, silence.toSeconds()) == 1;
     }
 
     /** One fixed-load snapshot shared by every test, so all setups are measured with identical inputs. */
@@ -549,7 +565,8 @@ public class OptimizationService {
                 row.getObject("created_at", OffsetDateTime.class),
                 row.getObject("updated_at", OffsetDateTime.class),
                 Phase.valueOf(row.getString("phase")),
-                row.getObject("finished_at", OffsetDateTime.class)
+                row.getObject("finished_at", OffsetDateTime.class),
+                Method.valueOf(row.getString("method"))
         );
     }
 

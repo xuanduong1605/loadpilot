@@ -8,6 +8,14 @@ import java.util.UUID;
 public final class OptimizationModels {
     public static final String ALGORITHM_VERSION = "optimizer-coordinate-v1";
 
+    public enum Method {
+        SEARCH(ALGORITHM_VERSION), FULL_GRID("optimizer-grid-v1");
+
+        private final String version;
+        Method(String version) { this.version = version; }
+        public String version() { return version; }
+    }
+
     private OptimizationModels() {}
 
     public enum SidecarAccounting { TARGET_CONTAINER_ONLY, INCLUDE_FIXED_SIDECARS }
@@ -87,6 +95,11 @@ public final class OptimizationModels {
         public int totalAllocatedCpuMillicores(CandidateSpec spec) {
             int perReplica = spec.cpuMillicores() + (sidecarAccounting == SidecarAccounting.INCLUDE_FIXED_SIDECARS ? fixedSidecarCpuMillicores : 0);
             return Math.multiplyExact(spec.replicas(), perReplica);
+        }
+
+        Policy withMaximumCandidates(int candidates) {
+            return new Policy(minCpuMillicores, maxCpuMillicores, cpuStepMillicores, minReplicas, maxReplicas, replicaStep, requiredLoadRate,
+                    cpuPolicy, sidecarAccounting, fixedSidecarCpuMillicores, objective, tieBreakOrder, candidates, stagnationLimit);
         }
 
         /** How many different setups the bounds allow. */

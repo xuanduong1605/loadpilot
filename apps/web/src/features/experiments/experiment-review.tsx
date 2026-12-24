@@ -1114,6 +1114,7 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
   const [maxReplicas, setMaxReplicas] = useState('3');
   const [maxCandidates, setMaxCandidates] = useState('5');
   const [timeLimit, setTimeLimit] = useState('120');
+  const [method, setMethod] = useState<'SEARCH' | 'FULL_GRID'>('SEARCH');
   const [authorized, setAuthorized] = useState(false);
   const [starting, setStarting] = useState(false);
 
@@ -1126,6 +1127,10 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
     return () => controller.abort();
   }, [open, snapshot.id]);
 
+  const steps = (low: string, high: string, step: number) => Math.max(0, Math.floor((Number(high) - Number(low)) / step) + 1);
+  const gridSetups = Number(cpuStep) > 0 ? steps(minCpu, maxCpu, Number(cpuStep)) * steps(minReplicas, maxReplicas, 1) : 0;
+  const gridTooLarge = method === 'FULL_GRID' && gridSetups > 12;
+
   async function startOptimization() {
     if (starting || !readiness?.ready || !readiness.workloadUid || !authorized) return;
     setStarting(true);
@@ -1137,6 +1142,7 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
         authorizedContainer: readiness.container,
         mutationAuthorized: true,
         timeBudgetSeconds: Math.round(Number(timeLimit) * 60),
+        method,
         policy: {
           minCpuMillicores: Number(minCpu),
           maxCpuMillicores: Number(maxCpu),
@@ -1192,6 +1198,10 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
               )}
               {readiness.ready && (
                 <>
+                  <SelectField id="opt-method" label="Method" value={method} disabled={starting} onChange={event => setMethod(event.target.value as 'SEARCH' | 'FULL_GRID')}>
+                    <option value="SEARCH">Search (fewer tests)</option>
+                    <option value="FULL_GRID">Full grid of every setup, for comparison</option>
+                  </SelectField>
                   <div className={styles.boundFields3}>
                     <div className={controls.field}>
                       <label htmlFor="opt-min-cpu">Min CPU (mCPU)</label>
@@ -1213,15 +1223,16 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
                       <label htmlFor="opt-max-replicas">Max replicas</label>
                       <input id="opt-max-replicas" className={controls.input} type="number" min={1} max={50} value={maxReplicas} onChange={e => setMaxReplicas(e.target.value)} />
                     </div>
-                    <div className={controls.field}>
+                    {method === 'SEARCH' && <div className={controls.field}>
                       <label htmlFor="opt-max-candidates">Max setups</label>
                       <input id="opt-max-candidates" className={controls.input} type="number" min={2} max={30} value={maxCandidates} onChange={e => setMaxCandidates(e.target.value)} />
-                    </div>
+                    </div>}
                     <div className={controls.field}>
                       <label htmlFor="opt-time-limit">Time limit (minutes)</label>
                       <input id="opt-time-limit" className={controls.input} type="number" min={1} max={1440} value={timeLimit} onChange={e => setTimeLimit(e.target.value)} />
                     </div>
                   </div>
+                  {method === 'FULL_GRID' && <p role="status">{gridSetups} setups. {gridTooLarge && 'A full grid can test up to 12. Narrow the bounds or use a larger CPU step.'}</p>}
                   <p>Each setup is tested two or three times at the same load, with an equal CPU request and limit. No other test can use this service until its original settings are restored.</p>
                   <label className={summary.acknowledge}>
                     <input type="checkbox" disabled={starting} checked={authorized} onChange={e => setAuthorized(e.target.checked)} />
@@ -1230,8 +1241,8 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
                     </span>
                   </label>
                   <div className={summary.actions}>
-                    <Button busy={starting} disabled={!authorized} onClick={() => void startOptimization()}>
-                      Start CPU &amp; replica optimization
+                    <Button busy={starting} disabled={!authorized || gridTooLarge} onClick={() => void startOptimization()}>
+                      {method === 'FULL_GRID' ? 'Start full grid' : 'Start search'}
                     </Button>
                   </div>
                 </>

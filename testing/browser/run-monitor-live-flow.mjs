@@ -95,7 +95,7 @@ const server = http.createServer((req, res) => {
     return sendJson({
       summary: { id: OPTIMIZATION, snapshotId: SNAPSHOT, targetId: 'target', workloadSessionId: 'workload', status, algorithmVersion: 'fixture', conclusion: status === 'ACTIVE' ? 'CONTINUE' : 'CANCELLED',
         bestCandidateIndex: null, bestAllocatedCpuMillicores: null, recommendedReplicas: null, recommendedCpuMillicores: null, stopReason: status === 'ACTIVE' ? null : 'Stopped by a person.',
-        restorationState: restore, createdBy: 'fixture', createdAt: iso(now), updatedAt: iso(now), phase, finishedAt: phase === 'FINISHED' ? iso(now) : null },
+        restorationState: restore, createdBy: 'fixture', createdAt: iso(now), updatedAt: iso(now), phase, finishedAt: phase === 'FINISHED' ? iso(now) : null, method: 'SEARCH' },
       progress: { matchingResults: 2, timeBudgetSeconds: 7200, trialSeconds: 60, setup: status === 'ACTIVE' ? { replicas: 1, cpuMillicores: 750 } : null, setupReason: null, waitingReason: null, waitingSince: null },
       trials: [{ candidateIndex: 1, trialIndex: 1, runId: RUN, outcome: 'PASS' }, { candidateIndex: 1, trialIndex: 2, runId: RUN, outcome: 'FAIL' }, { candidateIndex: 1, trialIndex: 3, runId: RUN, outcome: 'PASS' },
         { candidateIndex: 2, trialIndex: 1, runId: RUN, outcome: 'PASS' }, { candidateIndex: 2, trialIndex: 2, runId: null, outcome: null }],

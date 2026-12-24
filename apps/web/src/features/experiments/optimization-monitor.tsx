@@ -32,6 +32,7 @@ type OptimizationView = {
     updatedAt: string;
     phase: 'PREPARING' | 'CHANGING' | 'MEASURING' | 'RESTORING' | 'FINISHED';
     finishedAt: string | null;
+    method: 'SEARCH' | 'FULL_GRID';
   };
   progress: {
     matchingResults: number;
@@ -171,7 +172,7 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
   return (
     <div className={runStyles.resultsStack}>
       <PageHeading
-        title="CPU & replica optimization"
+        title={s?.method === 'FULL_GRID' ? 'CPU & replica full grid' : 'CPU & replica optimization'}
         description={session ? `Required load ${session.policy.requiredLoadRate} iter/s · CPU ${session.policy.minCpuMillicores}–${session.policy.maxCpuMillicores} mCPU · Replicas ${session.policy.minReplicas}–${session.policy.maxReplicas} (memory fixed)` : undefined}
         breadcrumbs={[
           { label: 'Experiments', href: '/experiments/' },
@@ -258,6 +259,12 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
                 <Icon name="activity" width={15} height={15} />
                 <h2 id="opt-candidates-title">Tested setups ({session.candidates.length})</h2>
               </div>
+              <a className={`${controls.button} ${controls.secondary}`} href={`/api/reports/evaluation?table=SETUPS&targetId=${encodeURIComponent(s.targetId)}`}>
+                Export setups
+              </a>
+              <a className={`${controls.button} ${controls.secondary}`} href={`/api/reports/evaluation?table=OPTIMIZATIONS&targetId=${encodeURIComponent(s.targetId)}`}>
+                Export sessions
+              </a>
               <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/review/?snapshot=${encodeURIComponent(s.snapshotId)}`}>
                 Parent snapshot
               </Link>

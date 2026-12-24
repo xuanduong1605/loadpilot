@@ -53,8 +53,10 @@ class OptimizationIntegrationTest {
     @Autowired ObjectMapper json;
     @Autowired PlatformTransactionManager transactions;
 
-    private static final OptimizationRunner.Timing PATIENT = new OptimizationRunner.Timing(Duration.ofMinutes(5), Duration.ofMinutes(5), Duration.ZERO);
-    private static final OptimizationRunner.Timing IMPATIENT = new OptimizationRunner.Timing(Duration.ofSeconds(-1), Duration.ofSeconds(-1), Duration.ZERO);
+    private static final OptimizationRunner.Timing PATIENT = new OptimizationRunner.Timing(Duration.ofMinutes(5), Duration.ofMinutes(5), Duration.ZERO, Duration.ofMinutes(2));
+    /** Another process, long after the owner was last heard. */
+    private static final OptimizationRunner.Timing LATER = new OptimizationRunner.Timing(Duration.ofMinutes(5), Duration.ofMinutes(5), Duration.ZERO, Duration.ofSeconds(-1));
+    private static final OptimizationRunner.Timing IMPATIENT = new OptimizationRunner.Timing(Duration.ofSeconds(-1), Duration.ofSeconds(-1), Duration.ZERO, Duration.ofMinutes(2));
 
     private final WorkloadControlIntegrationTest.FakeWorkloadPort port = new WorkloadControlIntegrationTest.FakeWorkloadPort();
     private final Access access = new Access();
@@ -183,13 +185,30 @@ class OptimizationIntegrationTest {
     }
 
     @Test
+    void aSecondProcessLeavesALivingSearchAlone() {
+        var id = start(policy(2), 3600);
+        until(id, Phase.MEASURING, 2);
+        var other = runner("another process", PATIENT);
+        int sent = port.patches;
+        other.advance(id);
+        assertThat(service.get(id).summary().status()).isEqualTo("ACTIVE");
+        service.stop(id, "admin");
+        other.advance(id);
+        assertThat(port.patches).isEqualTo(sent);
+        // The owner has been silent for longer than a step can take.
+        db.update("UPDATE workload_lease SET heartbeat_at = heartbeat_at - INTERVAL '3 minutes' WHERE target_id = ?", target());
+        other.advance(id);
+        assertRestored(service.get(id), new ControlledFields(2, 750, 750));
+    }
+
+    @Test
     void anUnreachableClusterAfterARestartKeepsTheServiceProtectedUntilItIsRestored() {
         var id = start(policy(4), 3600);
         until(id, Phase.MEASURING, 2);
         var changed = port.fields;
         assertThat(changed).isNotEqualTo(new ControlledFields(2, 750, 750));
         port.failInspect = true;
-        var second = runner("another process", PATIENT);
+        var second = runner("another process", LATER);
         second.advance(id);
         var waiting = service.get(id);
         assertThat(waiting.summary().phase()).isEqualTo(Phase.RESTORING);
@@ -362,13 +381,51 @@ class OptimizationIntegrationTest {
     }
 
     @Test
+    void aFullGridTestsEverySetupThroughTheSamePathAndIsExported() throws Exception {
+        var bounds = new Policy(250, 1000, 250, 1, 3, 1, 50, CpuPolicy.COUPLED_REQUEST_AND_LIMIT, SidecarAccounting.TARGET_CONTAINER_ONLY, 0,
+                Objective.MIN_TOTAL_ALLOCATED_CPU_MILLICORES, TieBreakOrder.FEWER_REPLICAS_THEN_LOWER_P95_THEN_STABLE_ID, 2, 1);
+        assertThatThrownBy(() -> start(policy(4), 36000, Method.FULL_GRID)).hasMessageContaining("16 setups");
+        assertThatThrownBy(() -> start(bounds, 600, Method.FULL_GRID)).hasMessageContaining("12 setups");
+        var grid = finish(start(bounds, 36000, Method.FULL_GRID));
+        assertThat(grid.summary().status()).isEqualTo("COMPLETED");
+        assertThat(grid.summary().algorithmVersion()).isEqualTo("optimizer-grid-v1");
+        assertThat(grid.candidates()).hasSize(12).extracting(CandidateObservation::spec).doesNotHaveDuplicates();
+        assertThat(grid.candidates().getFirst().spec()).isEqualTo(new CandidateSpec(1, 250));
+        assertThat(grid.trials()).hasSize(24);
+        assertThat(grid.summary().bestAllocatedCpuMillicores()).isEqualTo(1000);
+        assertRestored(grid, new ControlledFields(2, 750, 750));
+
+        // The search, on the same snapshot, agrees with the grid. Both are rows of one export, also when a search was stopped.
+        var search = finish(start(policy(6), 3600));
+        assertThat(search.summary().bestAllocatedCpuMillicores()).isEqualTo(grid.summary().bestAllocatedCpuMillicores());
+        var stopped = start(policy(6), 3600);
+        service.stop(stopped, "admin");
+        finish(stopped);
+        var body = json.readTree(mvc.perform(get("/api/reports/evaluation?targetId=" + target())).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(body.path("sessions")).isEmpty();
+        assertThat(body.path("optimizations")).hasSize(3);
+        assertThat(body.at("/optimizations/0/method").asText()).isEqualTo("FULL_GRID");
+        assertThat(body.at("/optimizations/0/setups").asInt()).isEqualTo(12);
+        assertThat(body.at("/optimizations/0/original_cpu_limit_m").asInt()).isEqualTo(750);
+        assertThat(body.at("/optimizations/2/status").asText()).isEqualTo("CANCELLED");
+        assertThat(body.at("/optimizations/2/restoration_state").asText()).isEqualTo("RESTORED");
+        assertThat(body.at("/optimizations/0/snapshot_sha256").asText()).isEqualTo(body.at("/optimizations/1/snapshot_sha256").asText());
+        assertThat(body.path("setups")).hasSize(12 + search.candidates().size());
+        assertThat(body.path("setupTests")).hasSize(24 + search.trials().size());
+        assertThat(body.toString()).doesNotContain("http://", "import http", "\"admin\"");
+        for (String table : List.of("OPTIMIZATIONS", "SETUPS", "SETUP_TESTS"))
+            assertThat(mvc.perform(get("/api/reports/evaluation?table=" + table + "&targetId=" + target())).andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString()).startsWith("session_id,method,");
+    }
+
+    @Test
     void withoutPermissionNothingStarts() throws Exception {
         mvc.perform(get("/api/experiments/optimizations/readiness?snapshotId=" + snapshot.id()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.ready").value(false)).andExpect(jsonPath("$.mutationGrantConfigured").value(false));
-        var request = new OptimizationService.StartRequest(snapshot.id(), policy(4), "uid-1", "app", true, 3600);
+        var request = new OptimizationService.StartRequest(snapshot.id(), policy(4), "uid-1", "app", true, 3600, null);
         mvc.perform(post("/api/experiments/optimizations").with(csrf()).contentType("application/json").content(json.writeValueAsString(request)))
                 .andExpect(status().isForbidden());
-        var unlimited = new OptimizationService.StartRequest(snapshot.id(), policy(4), "uid-1", "app", true, null);
+        var unlimited = new OptimizationService.StartRequest(snapshot.id(), policy(4), "uid-1", "app", true, null, null);
         mvc.perform(post("/api/experiments/optimizations").with(csrf()).contentType("application/json").content(json.writeValueAsString(unlimited)))
                 .andExpect(status().isBadRequest());
     }
@@ -381,8 +438,10 @@ class OptimizationIntegrationTest {
         return new OptimizationRunner(service, workloads, access, tests, owner, timing);
     }
 
-    private UUID start(Policy policy, int seconds) {
-        return service.start(new OptimizationService.StartRequest(snapshot.id(), policy, port.uid, "app", true, seconds), "admin").summary().id();
+    private UUID start(Policy policy, int seconds) { return start(policy, seconds, null); }
+
+    private UUID start(Policy policy, int seconds, Method method) {
+        return service.start(new OptimizationService.StartRequest(snapshot.id(), policy, port.uid, "app", true, seconds, method), "admin").summary().id();
     }
 
     private OptimizationService.SessionView finish(UUID id) {
@@ -391,7 +450,7 @@ class OptimizationIntegrationTest {
     }
 
     private OptimizationService.SessionView restart(UUID id) {
-        runner = runner("process " + UUID.randomUUID(), PATIENT);
+        runner = runner("process " + UUID.randomUUID(), LATER);
         var done = finish(id);
         runner = runner(service.owner(), PATIENT);
         return done;

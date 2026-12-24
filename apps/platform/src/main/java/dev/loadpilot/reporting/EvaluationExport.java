@@ -9,7 +9,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Saved capacity sessions and trials as flat rows for comparing search methods. Read-only, and nothing is filtered by
+ * Saved capacity sessions and optimizations with their tests, as flat rows for comparing methods. Read-only, and nothing is filtered by
  * outcome: inconclusive, stopped and unfinished sessions are rows too. Contains no script source, URL or user name.
  */
 @Service
@@ -17,9 +17,15 @@ public class EvaluationExport {
     public static final String FORMAT = "loadpilot-evaluation-v1";
     static final int MAXIMUM_SESSIONS = 1000;
 
-    public enum Table { SESSIONS, TRIALS }
+    public enum Table {
+        SESSIONS(SESSION_SQL), TRIALS(TRIAL_SQL), OPTIMIZATIONS(OPTIMIZATION_SQL), SETUPS(SETUP_SQL), SETUP_TESTS(SETUP_TEST_SQL);
+        private final String sql;
+        Table(String sql) { this.sql = sql; }
+        String source() { return ordinal() < 2 ? "adaptive_load_session" : "optimization_session"; }
+    }
 
-    public record Export(String format, Instant exportedAt, List<Map<String, Object>> sessions, List<Map<String, Object>> trials) {}
+    public record Export(String format, Instant exportedAt, List<Map<String, Object>> sessions, List<Map<String, Object>> trials,
+                         List<Map<String, Object>> optimizations, List<Map<String, Object>> setups, List<Map<String, Object>> setupTests) {}
 
     private static final String SESSION_SQL = """
             SELECT s.id AS session_id, s.method, s.algorithm_version, s.status, s.conclusion,
@@ -58,26 +64,70 @@ public class EvaluationExport {
             WHERE t.session_id = ANY (?) ORDER BY s.created_at, s.id, t.trial_index
             """;
 
+    private static final String OPTIMIZATION_SQL = """
+            SELECT s.id AS session_id, s.method, s.algorithm_version, s.status, s.conclusion,
+                   i.inputs_json::jsonb #>> '{target,name}' AS service, i.inputs_json::jsonb #>> '{target,deployment}' AS deployment,
+                   s.snapshot_id, i.sha256 AS snapshot_sha256, i.inputs_json::jsonb #>> '{scenario,script,sha256}' AS script_sha256,
+                   (s.policy_json::jsonb ->> 'requiredLoadRate')::int AS required_rate,
+                   (s.policy_json::jsonb ->> 'minReplicas')::int AS minimum_replicas, (s.policy_json::jsonb ->> 'maxReplicas')::int AS maximum_replicas,
+                   (s.policy_json::jsonb ->> 'minCpuMillicores')::int AS minimum_cpu_m, (s.policy_json::jsonb ->> 'maxCpuMillicores')::int AS maximum_cpu_m,
+                   (s.policy_json::jsonb ->> 'cpuStepMillicores')::int AS cpu_step_m, s.matching_results,
+                   w.original_replicas, w.original_cpu_request_m, w.original_cpu_limit_m,
+                   s.recommended_replicas AS best_replicas, s.recommended_cpu_m AS best_cpu_m, s.best_allocated_cpu_m AS best_total_cpu_m,
+                   (SELECT count(*) FROM optimization_candidate c WHERE c.session_id = s.id)::int AS setups,
+                   (SELECT count(*) FROM optimization_trial t WHERE t.session_id = s.id)::int AS tests,
+                   (SELECT count(*) FROM optimization_trial t WHERE t.session_id = s.id AND t.outcome = 'INSUFFICIENT_DATA')::int AS insufficient_tests,
+                   s.created_at AS started_at, s.finished_at,
+                   round(extract(epoch FROM s.finished_at - s.created_at)::numeric, 1) AS clock_seconds,
+                   COALESCE(w.restoration_state, s.restoration_state) AS restoration_state, s.stop_reason
+            FROM optimization_session s JOIN experiment_input_snapshot i ON i.id = s.snapshot_id
+            LEFT JOIN workload_mutation_session w ON w.id = s.workload_session_id
+            WHERE s.id = ANY (?) ORDER BY s.created_at, s.id
+            """;
+
+    private static final String SETUP_SQL = """
+            SELECT c.session_id, s.method, c.candidate_index AS setup_index, c.replicas, c.cpu_millicores AS cpu_m, c.total_allocated_cpu_m AS total_cpu_m,
+                   c.tested_load_rate AS requested_rate, c.rollout_succeeded, c.verdict, c.feasible,
+                   (SELECT count(*) FROM optimization_trial t WHERE t.session_id = c.session_id AND t.candidate_index = c.candidate_index)::int AS tests,
+                   c.measured_p95_ms AS slowest_matching_latency_ms, c.measured_error_ratio AS error_ratio, c.evidence_id AS run_id,
+                   c.evaluated_at AS recorded_at, c.note
+            FROM optimization_candidate c JOIN optimization_session s ON s.id = c.session_id
+            WHERE c.session_id = ANY (?) ORDER BY s.created_at, s.id, c.candidate_index
+            """;
+
+    private static final String SETUP_TEST_SQL = """
+            SELECT t.session_id, s.method, t.candidate_index AS setup_index, t.trial_index AS test_index, t.run_id, t.outcome,
+                   v.algorithm_version AS verdict_version, t.latency_ms, t.error_ratio, t.achieved_rate,
+                   COALESCE(v.evidence_json::jsonb #>> '{generatorHealth,state}', 'NOT_MEASURED') AS generator_state,
+                   t.started_at, t.recorded_at, round(extract(epoch FROM t.recorded_at - t.started_at)::numeric, 1) AS clock_seconds, t.note
+            FROM optimization_trial t JOIN optimization_session s ON s.id = t.session_id
+            LEFT JOIN experiment_measurement_verdict v ON v.run_id = t.run_id
+            WHERE t.session_id = ANY (?) ORDER BY s.created_at, s.id, t.candidate_index, t.trial_index
+            """;
+
     private final JdbcTemplate db;
 
     public EvaluationExport(JdbcTemplate db) { this.db = db; }
 
     @Transactional(readOnly = true)
     public Export read(UUID targetId) {
+        return new Export(FORMAT, Instant.now(), rows(Table.SESSIONS, targetId), rows(Table.TRIALS, targetId),
+                rows(Table.OPTIMIZATIONS, targetId), rows(Table.SETUPS, targetId), rows(Table.SETUP_TESTS, targetId));
+    }
+
+    private List<Map<String, Object>> rows(Table table, UUID targetId) {
         var ids = targetId == null
-                ? db.queryForList("SELECT id FROM adaptive_load_session ORDER BY created_at LIMIT ?", UUID.class, MAXIMUM_SESSIONS + 1)
-                : db.queryForList("SELECT id FROM adaptive_load_session WHERE target_id = ? ORDER BY created_at LIMIT ?", UUID.class, targetId, MAXIMUM_SESSIONS + 1);
+                ? db.queryForList("SELECT id FROM " + table.source() + " ORDER BY created_at LIMIT ?", UUID.class, MAXIMUM_SESSIONS + 1)
+                : db.queryForList("SELECT id FROM " + table.source() + " WHERE target_id = ? ORDER BY created_at LIMIT ?", UUID.class, targetId, MAXIMUM_SESSIONS + 1);
         // Refuse rather than silently leave sessions out of an evaluation.
         if (ids.size() > MAXIMUM_SESSIONS)
             throw new ExperimentDrafts.Problem(409, "More than " + MAXIMUM_SESSIONS + " sessions match. Export one service at a time.");
-        UUID[] keys = ids.toArray(UUID[]::new);
-        return new Export(FORMAT, Instant.now(), rows(SESSION_SQL, keys), rows(TRIAL_SQL, keys));
+        return rows(table.sql, ids.toArray(UUID[]::new));
     }
 
     @Transactional(readOnly = true)
     public String csv(UUID targetId, Table table) {
-        var export = read(targetId);
-        var rows = table == Table.SESSIONS ? export.sessions() : export.trials();
+        var rows = rows(table, targetId);
         var csv = new StringBuilder(String.join(",", columns(table))).append('\n');
         for (var row : rows) {
             var cells = new StringJoiner(",");
@@ -88,7 +138,7 @@ public class EvaluationExport {
     }
 
     private List<String> columns(Table table) {
-        return db.query(table == Table.SESSIONS ? SESSION_SQL : TRIAL_SQL, statement -> statement.setArray(1, statement.getConnection().createArrayOf("uuid", new UUID[0])), result -> {
+        return db.query(table.sql, statement -> statement.setArray(1, statement.getConnection().createArrayOf("uuid", new UUID[0])), result -> {
             var names = new ArrayList<String>();
             for (int i = 1; i <= result.getMetaData().getColumnCount(); i++) names.add(result.getMetaData().getColumnLabel(i));
             return names;
