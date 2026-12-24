@@ -1,0 +1,39 @@
+# Template only: replace the namespace and Deployment name before operator review.
+# Lets Loadpilot change ONE Deployment while it searches for a cheaper CPU/replica setup.
+# Kubernetes cannot limit patch to single fields; Loadpilot itself sends only replicas and one container's CPU.
+# Keep this account separate from the inspection and worker accounts. Do not apply automatically.
+# Token: kubectl -n replace-target-namespace create token loadpilot-changer --duration=24h
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: loadpilot-changer
+  namespace: replace-target-namespace
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loadpilot-change
+  namespace: replace-target-namespace
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [replace-deployment]
+    verbs: [get, patch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loadpilot-change
+  namespace: replace-target-namespace
+subjects:
+  - kind: ServiceAccount
+    name: loadpilot-changer
+    namespace: replace-target-namespace
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: loadpilot-change

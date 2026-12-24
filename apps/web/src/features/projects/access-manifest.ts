@@ -1,4 +1,4 @@
-/** Kubernetes RBAC and kubectl text for the access Loadpilot needs. Every rule is additive and read-only, except self-renewal. */
+/** Kubernetes RBAC and kubectl text for the access Loadpilot needs. Every rule is additive and read-only, except self-renewal and the separate change account. */
 
 export const DEFAULT_ACCOUNT = 'loadpilot-inspector';
 
@@ -107,6 +107,24 @@ metadata:
 ---
 ${readManifest(namespace, account)}---
 ${renewalManifest(account)}`;
+}
+
+export const CHANGE_ACCOUNT = 'loadpilot-changer';
+
+/** A separate account that can change one Deployment. Kubernetes cannot limit patch to single fields. */
+export function changeManifest(namespace: string, deployment: string): string {
+  const account = { namespace: checked(namespace, DNS_LABEL), name: CHANGE_ACCOUNT };
+  return `apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ${account.name}
+  namespace: ${account.namespace}
+automountServiceAccountToken: false
+---
+${role('loadpilot-change', account.namespace, account, [
+    rule('apps', ['deployments'], ['get', 'patch'], [checked(deployment, DNS_NAME)]),
+    rule('autoscaling', ['horizontalpodautoscalers'], ['list']),
+  ])}`;
 }
 
 /** Double quotes keep this identical in PowerShell, cmd, bash and zsh. The first line names the cluster kubectl uses. */

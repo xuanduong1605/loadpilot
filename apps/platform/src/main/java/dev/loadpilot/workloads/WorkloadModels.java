@@ -87,8 +87,9 @@ public final class WorkloadModels {
      * Port for reading, narrowly patching, and verifying rollout of a single Deployment/container.
      * Implementations must NEVER modify memory, unrelated containers, labels, or annotations.
      */
-    public interface WorkloadPort {
+    public interface WorkloadPort extends AutoCloseable {
         WorkloadState inspect(WorkloadScope scope);
         PatchReceipt patchControlledFields(WorkloadScope scope, String expectedUid, ControlledFields desired);
+        @Override default void close() {}
     }
 }

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  accountFromToken, parseAccount, prometheusManifest, readManifest, renewalManifest, setupManifest,
+  accountFromToken, changeManifest, parseAccount, prometheusManifest, readManifest, renewalManifest, setupManifest,
 } from '../apps/web/src/features/projects/access-manifest.ts';
 
 const account = { namespace: 'shop', name: 'reader' };
@@ -17,6 +17,13 @@ test('setup grants read verbs plus renewal of its own token only', () => {
 test('repair manifests target the connected account', () => {
   assert.match(readManifest('shop', { namespace: 'ops', name: 'reader' }), /name: reader\n    namespace: ops/);
   assert.match(renewalManifest(account), /resourceNames: \["reader"\]/);
+});
+test('the change account can only read and patch one Deployment and list autoscalers', () => {
+  const yaml = changeManifest('shop', 'catalog');
+  assert.match(yaml, /resources: \["deployments"\]\n    resourceNames: \["catalog"\]\n    verbs: \["get", "patch"\]/);
+  assert.deepEqual([...yaml.matchAll(/verbs: \[(.*)\]/g)].map(match => match[1]), ['"get", "patch"', '"list"']);
+  assert.match(yaml, /name: loadpilot-changer/);
+  assert.throws(() => changeManifest('shop', 'a"]'));
 });
 test('Prometheus access is limited to the discovered Service and port', () => {
   const base = 'https://127.0.0.1:16443/api/v1/namespaces/shop/services/';

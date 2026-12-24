@@ -2,7 +2,6 @@ package dev.loadpilot.workloads;
 
 import dev.loadpilot.workloads.WorkloadModels.*;
 import io.kubernetes.client.custom.Quantity;
-import io.kubernetes.client.custom.V1Patch;
 import io.kubernetes.client.openapi.ApiClient;
 import io.kubernetes.client.openapi.apis.AppsV1Api;
 import io.kubernetes.client.openapi.apis.AutoscalingV2Api;
@@ -10,6 +9,9 @@ import io.kubernetes.client.openapi.models.V1Container;
 import io.kubernetes.client.openapi.models.V1Deployment;
 import java.math.BigDecimal;
 import java.util.*;
+import okhttp3.MediaType;
+import okhttp3.Request;
+import okhttp3.RequestBody;
 
 /**
  * Narrow Kubernetes adapter implementing WorkloadPort for a single Deployment and named container.
@@ -23,10 +25,14 @@ public final class KubernetesWorkloadAdapter implements WorkloadPort {
             "helm.toolkit.fluxcd.io/"
     );
 
+    private static final MediaType STRATEGIC_MERGE = MediaType.get("application/strategic-merge-patch+json");
+
+    private final ApiClient client;
     private final AppsV1Api apps;
     private final AutoscalingV2Api autoscaling;
 
     public KubernetesWorkloadAdapter(ApiClient client) {
+        this.client = client;
         this.apps = new AppsV1Api(client);
         this.autoscaling = new AutoscalingV2Api(client);
     }
@@ -101,13 +107,15 @@ public final class KubernetesWorkloadAdapter implements WorkloadPort {
         if (!Objects.equals(expectedUid, current.uid())) {
             throw new IllegalStateException("Deployment UID changed before narrow patch.");
         }
-        String patchJson = buildNarrowStrategicPatch(scope.container(), desired);
-        try {
-            V1Deployment patched = apps.patchNamespacedDeployment(
-                    scope.deployment(),
-                    scope.namespace(),
-                    new V1Patch(patchJson)
-            ).execute();
+        String patchJson = buildNarrowStrategicPatch(scope.container(), expectedUid, desired);
+        // The generated client labels every patch as JSON Patch, which the API server rejects for this body.
+        var request = new Request.Builder()
+                .url(client.getBasePath() + "/apis/apps/v1/namespaces/" + scope.namespace() + "/deployments/" + scope.deployment())
+                .header("Accept", "application/json")
+                .patch(RequestBody.create(patchJson.getBytes(java.nio.charset.StandardCharsets.UTF_8), STRATEGIC_MERGE)).build();
+        try (var response = client.getHttpClient().newCall(request).execute()) {
+            if (!response.isSuccessful() || response.body() == null) throw new IllegalStateException(refusal(response.code()));
+            V1Deployment patched = client.getJSON().deserialize(response.body().string(), V1Deployment.class);
             if (patched == null || patched.getMetadata() == null) {
                 throw new IllegalStateException("Patched Deployment response lacked metadata.");
             }
@@ -121,6 +129,27 @@ public final class KubernetesWorkloadAdapter implements WorkloadPort {
         } catch (Exception e) {
             throw new IllegalStateException("Kubernetes Deployment narrow patch failed.", e);
         }
+    }
+
+    private static String refusal(int status) {
+        return switch (status) {
+            case 401 -> "The cluster rejected the change token.";
+            case 403 -> "The change permission does not allow this.";
+            case 404 -> "The Deployment no longer exists.";
+            case 409 -> "The Deployment was replaced or changed at the same time.";
+            default -> "The cluster refused the change (HTTP " + status + ").";
+        };
+    }
+
+    @Override public void close() {
+        client.getHttpClient().connectionPool().evictAll();
+        client.getHttpClient().dispatcher().executorService().shutdown();
+    }
+
+    /** The UID makes the API server refuse the patch if the Deployment was deleted and created again. */
+    static String buildNarrowStrategicPatch(String containerName, String expectedUid, ControlledFields desired) {
+        if (!expectedUid.matches("[A-Za-z0-9._:-]{1,128}")) throw new IllegalArgumentException("Unexpected Deployment UID.");
+        return "{\"metadata\":{\"uid\":\"" + expectedUid + "\"}," + buildNarrowStrategicPatch(containerName, desired).substring(1);
     }
 
     /** Builds a minimal strategic merge patch touching ONLY spec.replicas and the single container's CPU. */

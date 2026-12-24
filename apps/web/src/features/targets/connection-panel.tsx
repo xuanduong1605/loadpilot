@@ -8,6 +8,7 @@ import { StatusBadge } from '../../components/console-ui';
 import { api, mutate } from '../../lib/api';
 import { formatUtcDateTime, humanize } from '../../lib/format';
 import { cleanUserMessage } from '../../lib/user-errors';
+import { ChangeAccessCard } from './change-access-card';
 import { ConnectionForm } from './connection-form';
 import { DynamicMetricsPanel } from './dynamic-metrics-panel';
 import { ExecutionCredentialForm } from './execution-credential-form';
@@ -394,6 +395,8 @@ export function ConnectionPanel(props: PanelProps) {
         secureTransport={policy.secureTransport} encryptionAvailable={policy.encryptionAvailable}
         autoRenewalEnabled={policy.workerTokenAutoRenewal} renewBeforeSeconds={policy.workerTokenRenewBeforeSeconds}
         onSaved={setConnection} />}
+      {connection && policy && !error && connection.revision > 0 && <ChangeAccessCard target={target}
+        canWrite={Boolean(policy.secureTransport) && policy.encryptionAvailable} />}
     </>;
   }
 

@@ -49,6 +49,8 @@ public class OptimizationService {
     /** Optional operator-provisioned target-cluster mutation adapter (never reuses read-only inspection accounts). */
     public interface TargetMutationAdapter {
         boolean isConfiguredFor(UUID targetId, String namespace, String deployment, String container);
+        /** Asks the cluster whether the permission is still exact. Null means it is. */
+        String permissionProblem(UUID targetId);
         WorkloadPort openPort(UUID targetId, String namespace, String deployment, String container, String authorizedDeploymentUid);
     }
 
@@ -233,8 +235,8 @@ public class OptimizationService {
                 workloadUid, curReplicas, curCpu, curMemReq, curMemLim, reqRate, true);
     }
 
-    /** Validates explicit authorization and mutation grant before starting a live optimization workflow. */
-    public SessionView startAuthorized(StartRequest request, CandidateEvaluator evaluator, String actor) {
+    /** Checks explicit authorization, scope and live permission. Changes nothing. */
+    public Readiness authorize(StartRequest request) {
         if (!request.mutationAuthorized()) {
             throw new ExperimentDrafts.Problem(400, "Explicit workload mutation authorization is required.");
         }
@@ -249,6 +251,13 @@ public class OptimizationService {
                 || !request.authorizedContainer().equals(preflight.container())) {
             throw new ExperimentDrafts.Problem(409, "Authorized Deployment UID or container no longer matches the target workload.");
         }
+        String refused = mutationAdapter.permissionProblem(preflight.targetId());
+        if (refused != null) throw new ExperimentDrafts.Problem(403, refused);
+        return preflight;
+    }
+
+    public SessionView startAuthorized(StartRequest request, CandidateEvaluator evaluator, String actor) {
+        var preflight = authorize(request);
         var port = mutationAdapter.openPort(preflight.targetId(), preflight.namespace(),
                 preflight.deployment(), preflight.container(), request.authorizedDeploymentUid());
         String ownerId = "opt-" + UUID.randomUUID();
