@@ -1,26 +1,32 @@
 package dev.loadpilot;
 
 import dev.loadpilot.experiments.*;
-import dev.loadpilot.measurements.MeasurementEvidence;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.loadpilot.integrations.*;
+import dev.loadpilot.integrations.k6.ExecutionSourcePolicy;
+import dev.loadpilot.measurements.SloVerdict;
 import dev.loadpilot.optimization.*;
 import dev.loadpilot.optimization.OptimizationModels.*;
 import dev.loadpilot.scenarios.*;
 import dev.loadpilot.targets.*;
 import dev.loadpilot.workloads.*;
 import dev.loadpilot.workloads.WorkloadModels.*;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.jupiter.api.Test;
+import java.util.function.BiFunction;
+import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import static org.assertj.core.api.Assertions.*;
-import static org.springframework.security.test.context.support.WithMockUser.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -34,7 +40,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 })
 @AutoConfigureMockMvc
 @WithMockUser(username = "admin", roles = "OPERATOR")
-@Transactional
 class OptimizationIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate db;
@@ -42,137 +47,381 @@ class OptimizationIntegrationTest {
     @Autowired ScenarioStore scenarios;
     @Autowired ExperimentDrafts.Store drafts;
     @Autowired ExperimentSnapshots.Store snapshots;
-    @Autowired OptimizationService optimizations;
     @Autowired WorkloadControlService workloads;
 
+    @Autowired RunIntents runs;
+    @Autowired ObjectMapper json;
+    @Autowired PlatformTransactionManager transactions;
+
+    private static final OptimizationRunner.Timing PATIENT = new OptimizationRunner.Timing(Duration.ofMinutes(5), Duration.ofMinutes(5), Duration.ZERO);
+    private static final OptimizationRunner.Timing IMPATIENT = new OptimizationRunner.Timing(Duration.ofSeconds(-1), Duration.ofSeconds(-1), Duration.ZERO);
+
+    private final WorkloadControlIntegrationTest.FakeWorkloadPort port = new WorkloadControlIntegrationTest.FakeWorkloadPort();
+    private final Access access = new Access();
+    private final Tests tests = new Tests();
+    private ExperimentSnapshots.Snapshot snapshot;
+    private OptimizationService service;
+    private OptimizationRunner runner;
+
+    private final class Access implements OptimizationService.TargetMutationAdapter {
+        Instant expires;
+        ConnectionProblem refusal;
+        public boolean isConfiguredFor(UUID target, String namespace, String deployment, String container) { return true; }
+        public String permissionProblem(UUID target) { return null; }
+        public Instant permissionExpiresAt(UUID target) { return expires; }
+        public WorkloadPort openPort(UUID target, String namespace, String deployment, String container, String uid) {
+            if (refusal != null) throw refusal;
+            return port;
+        }
+    }
+
+    /** Reserves real runs, then answers from a rule about the settings that were live when the test started. */
+    private final class Tests implements TrialRuns {
+        String notReady;
+        boolean running;
+        BiFunction<ControlledFields, Integer, SloVerdict.Outcome> rule = (fields, test) ->
+                fields.replicas() * fields.cpuRequestMillicores() >= 1000 ? SloVerdict.Outcome.PASS : SloVerdict.Outcome.FAIL;
+        final Map<UUID, ControlledFields> measured = new LinkedHashMap<>();
+        final List<UUID> stopped = new ArrayList<>();
+        public void requireReady(UUID snapshotId, String actor) { if (notReady != null) throw new NotYet(notReady); }
+        public UUID start(UUID snapshotId, UUID key, String label, String actor) {
+            var saved = snapshots.get(snapshotId);
+            assertThat(saved.inputs().measurementRate()).isEqualTo(50);
+            var run = runs.reserve(new RunIntents.Start(snapshotId, key, saved.sha256(), true, true, null, label), actor);
+            measured.put(run.id(), port.fields);
+            if (!running) runs.stop(run.id(), actor);
+            return run.id();
+        }
+        public Result result(UUID runId) {
+            if (running) return null;
+            var fields = measured.get(runId);
+            int test = (int) measured.values().stream().filter(fields::equals).count();
+            return new Result(rule.apply(fields, test), 100.0 + test, 0.001, 50.0, "measured");
+        }
+        public void stop(UUID key, String actor) { stopped.add(key); var run = runs.findRequest(key); if (run != null) runs.stop(run, actor); }
+    }
+
+    @BeforeEach
+    void prepare() {
+        snapshot = createSnapshot();
+        port.fields = new ControlledFields(2, 750, 750);
+        var workload = mock(Inspection.class, RETURNS_DEEP_STUBS);
+        when(workload.workload().uid()).thenReturn(port.uid);
+        when(workload.pods()).thenReturn(List.of());
+        var inspector = mock(SystemInspector.class);
+        when(inspector.resources(any())).thenReturn(workload);
+        var workers = mock(WorkerConnections.class);
+        when(workers.check(any())).thenReturn(new WorkerCredentialVerifier.Check(WorkerCredentialVerifier.State.READY, "ready", null, false));
+        service = new OptimizationService(db, snapshots, workloads, json, transactions, inspector, workers, mock(ExecutionSourcePolicy.class), runs, access, true);
+        runner = runner(service.owner(), PATIENT);
+    }
+
+    /** These tests commit, so leave nothing that other tests would see as unresolved. */
+    @AfterEach
+    void close() {
+        db.update("UPDATE optimization_session SET phase = 'FINISHED' WHERE target_id = ?", target());
+        db.update("UPDATE workload_mutation_session SET restoration_state = 'RESTORED' WHERE target_id = ?", target());
+        db.update("UPDATE workload_lease SET status = 'RELEASED' WHERE target_id = ?", target());
+        db.queryForList("SELECT id FROM experiment_run WHERE target_id = ?", UUID.class, target()).forEach(id -> runs.stop(id, "admin"));
+    }
+
     @Test
-    void comparesMultipleFeasibleCandidatesAtCommonLoadAndRestoresOriginalFields() throws Exception {
-        var snap = createSnapshot();
-        var port = new WorkloadControlIntegrationTest.FakeWorkloadPort();
+    void measuresEverySetupAtTheSameLoadWithBestOfThreeAndRestores() {
+        // The second test of the original setup disagrees, so a third one decides.
+        tests.rule = (fields, test) -> fields.equals(new ControlledFields(2, 750, 750)) && test == 2 ? SloVerdict.Outcome.FAIL
+                : fields.replicas() * fields.cpuRequestMillicores() >= 1000 ? SloVerdict.Outcome.PASS : SloVerdict.Outcome.FAIL;
+        var id = start(policy(6), 3600);
+        assertThat(port.patches).isZero(); // Starting returns before anything is changed.
+        assertThat(service.get(id).summary().status()).isEqualTo("ACTIVE");
+
+        var done = finish(id);
+        assertThat(done.summary().status()).isEqualTo("COMPLETED");
+        assertThat(done.summary().finishedAt()).isNotNull();
+        assertThat(done.summary().bestAllocatedCpuMillicores()).isEqualTo(1000);
+        assertThat(done.rankedFeasible()).hasSizeGreaterThanOrEqualTo(2);
+        assertThat(done.candidates()).allMatch(c -> c.testedLoadRate() == 50);
+        assertThat(done.trials().stream().filter(t -> t.candidateIndex() == 1).map(OptimizationService.Trial::outcome))
+                .containsExactly(SloVerdict.Outcome.PASS, SloVerdict.Outcome.FAIL, SloVerdict.Outcome.PASS);
+        assertThat(done.candidates().getFirst().measuredP95LatencyMs()).isEqualTo(103.0); // The slowest matching test, not an average.
+        assertThat(done.trials().stream().filter(t -> t.candidateIndex() == 2)).hasSize(2);
+        assertThat(db.queryForObject("SELECT count(DISTINCT snapshot_id) FROM experiment_run WHERE target_id = ?", Integer.class, target())).isEqualTo(1);
+        assertRestored(done, new ControlledFields(2, 750, 750));
+    }
+
+    @Test
+    void theChangeIsSavedBeforeItIsSent() {
+        var seen = new ArrayList<String>();
+        port.beforePatch = () -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            seen.add(db.queryForObject("SELECT restoration_state || ' ' || (SELECT kind || ' ' || status FROM workload_operation_intent WHERE session_id = w.id ORDER BY created_at DESC LIMIT 1) FROM workload_mutation_session w WHERE target_id = ?", String.class, target()));
+        };
+        finish(start(policy(2), 3600));
+        assertThat(seen).containsExactly("PENDING PATCH_CANDIDATE PENDING", "PENDING PATCH_CANDIDATE PENDING", "RUNNING RESTORE_ORIGINAL PENDING");
+    }
+
+    @Test
+    void aRestartBeforeDuringOrAfterAChangeRestoresTheService() {
+        // Before any change.
+        var early = start(policy(4), 3600);
+        assertRestored(restart(early), new ControlledFields(2, 750, 750));
+        assertThat(port.patches).isZero();
+
+        // The change was saved but never sent, then: it was sent and the answer was lost. Both on the first and on a later setup.
+        for (int setup : new int[] {1, 2}) for (boolean sent : new boolean[] {false, true}) {
+            var id = start(policy(4), 3600);
+            int goal = port.patches + setup;
+            Runnable crash = () -> { if (port.patches == (sent ? goal : goal - 1)) throw new Crash(); };
+            if (sent) port.afterPatch = crash; else port.beforePatch = crash;
+            assertThatThrownBy(() -> { while (true) runner.advance(id); }).isInstanceOf(Crash.class);
+            port.beforePatch = port.afterPatch = () -> {};
+            var done = restart(id);
+            assertThat(done.summary().status()).isEqualTo("FAILED");
+            assertThat(done.summary().stopReason()).contains("restarted");
+            assertThat(done.candidates()).hasSize(setup - 1);
+            assertRestored(done, new ControlledFields(2, 750, 750));
+        }
+    }
+
+    @Test
+    void anUnreachableClusterAfterARestartKeepsTheServiceProtectedUntilItIsRestored() {
+        var id = start(policy(4), 3600);
+        until(id, Phase.MEASURING, 2);
+        var changed = port.fields;
+        assertThat(changed).isNotEqualTo(new ControlledFields(2, 750, 750));
+        port.failInspect = true;
+        var second = runner("another process", PATIENT);
+        second.advance(id);
+        var waiting = service.get(id);
+        assertThat(waiting.summary().phase()).isEqualTo(Phase.RESTORING);
+        assertThat(waiting.workloadSession().restorationState()).isEqualTo(RestorationState.PENDING);
+        assertThat(waiting.workloadSession().conflictReason()).contains("unreachable");
+        assertThat(workloads.getLease(target()).status()).isEqualTo(LeaseStatus.RECOVERY_LOCKED);
+        assertThatThrownBy(() -> start(policy(4), 3600)).hasMessageContaining("unresolved restoration");
+        assertThatThrownBy(this::reserveOutside).hasMessageContaining("changing this service");
+        // The permission can be missing too, for example when the token ended.
+        port.failInspect = false;
+        access.refusal = new ConnectionProblem(403, "CHANGE_ACCESS_REQUIRED", "no permission");
+        second.advance(id);
+        assertThat(service.get(id).workloadSession().conflictReason()).isEqualTo("no permission");
+        access.refusal = null;
+        second.advance(id);
+        assertRestored(service.get(id), new ControlledFields(2, 750, 750));
+        assertThatCode(this::reserveOutside).doesNotThrowAnyException();
+    }
+
+    @Test
+    void someoneElsesEditStopsTheSearchAndIsNeverOverwritten() throws Exception {
+        var id = start(policy(4), 3600);
+        until(id, Phase.MEASURING, 2);
+        runner.advance(id); // The test is running now.
+        port.fields = new ControlledFields(5, 1000, 1000);
+        port.readyReplicas = 5;
+        var done = finish(id);
+        assertThat(done.summary().status()).isEqualTo("FAILED");
+        assertThat(done.summary().stopReason()).contains("Someone else changed");
+        assertThat(done.candidates()).hasSize(1);
+        assertThat(done.summary().restorationState()).isEqualTo(RestorationState.DRIFT_DETECTED);
+        assertThat(port.fields).isEqualTo(new ControlledFields(5, 1000, 1000));
+        assertThat(workloads.getLease(target()).status()).isEqualTo(LeaseStatus.RECOVERY_LOCKED);
+        // The person puts the settings back and asks again.
         port.fields = new ControlledFields(2, 750, 750);
         port.readyReplicas = 2;
+        mvc.perform(post("/api/experiments/optimizations/" + id + "/restore").with(csrf())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.phase").value("RESTORING")).andExpect(jsonPath("$.progress.owner").doesNotExist());
+        assertRestored(finish(id), new ControlledFields(2, 750, 750));
+        mvc.perform(post("/api/experiments/optimizations/" + id + "/restore").with(csrf())).andExpect(status().isConflict());
+    }
 
-        var policy = new Policy(
-                250, 1000, 250, 1, 4, 1, 50,
-                CpuPolicy.COUPLED_REQUEST_AND_LIMIT,
-                SidecarAccounting.TARGET_CONTAINER_ONLY, 0,
-                Objective.MIN_TOTAL_ALLOCATED_CPU_MILLICORES,
-                TieBreakOrder.FEWER_REPLICAS_THEN_LOWER_P95_THEN_STABLE_ID,
-                6, 3);
+    @Test
+    void aMemoryChangeAlsoEndsTheComparisonButStillRestores() {
+        var id = start(policy(4), 3600);
+        until(id, Phase.MEASURING, 1);
+        port.memoryLimit = "512Mi";
+        var done = finish(id);
+        assertThat(done.summary().stopReason()).contains("Someone else changed");
+        assertRestored(done, new ControlledFields(2, 750, 750));
+        assertThat(port.memoryLimit).isEqualTo("512Mi");
+    }
 
-        var result = optimizations.execute(snap.id(), policy, "opt-controller-1", port,
-                (candidate, load) -> {
-                    int totalCpu = candidate.replicas() * candidate.cpuMillicores();
-                    double p95 = totalCpu >= 1000 ? 120.0 : 480.0; // Threshold is 250ms
-                    return validEvidence(snap.id(), load, p95, totalCpu >= 1000 ? 1L : 80L);
-                },
-                () -> false, "admin");
+    @Test
+    void stopEndsTheRunningTestAndRestores() {
+        var id = start(policy(4), 3600);
+        until(id, Phase.MEASURING, 2);
+        tests.running = true;
+        runner.advance(id);
+        runner.advance(id);
+        assertThatThrownBy(this::reserveOutside).hasMessageContaining("changing this service");
+        var stopped = service.stop(id, "admin");
+        assertThat(stopped.summary().status()).isEqualTo("CANCELLED");
+        assertThat(stopped.summary().restorationState()).isNotEqualTo(RestorationState.RESTORED);
+        var done = finish(id);
+        assertThat(tests.stopped).isNotEmpty();
+        assertThat(runs.hasActiveOrUnresolvedRun(target())).isFalse();
+        assertThat(done.candidates()).hasSize(1);
+        assertThat(done.summary().conclusion()).isEqualTo(Conclusion.CANCELLED);
+        assertThat(service.stop(id, "admin").summary().stopReason()).isEqualTo("Stopped by a person.");
+        assertRestored(done, new ControlledFields(2, 750, 750));
+    }
 
-        assertThat(result.summary().status()).isEqualTo("COMPLETED");
-        assertThat(result.summary().restorationState()).isEqualTo(RestorationState.RESTORED);
-        assertThat(result.rankedFeasible().size()).isGreaterThanOrEqualTo(2);
-        assertThat(result.summary().bestAllocatedCpuMillicores()).isEqualTo(1000);
-        // Original fields MUST be restored on exit (no permanent promotion!)
+    @Test
+    void slowRolloutsAreAwaitedAndFailedOnesAreNotSloFailures() {
+        var id = start(policy(2), 3600);
+        port.simulateRolloutFailure = true;
+        runner.advance(id);
+        runner.advance(id);
+        assertThat(service.get(id).summary().phase()).isEqualTo(Phase.CHANGING);
+        assertThat(tests.measured).isEmpty();
+        runner(service.owner(), IMPATIENT).advance(id);
+        var failed = service.get(id).candidates().getFirst();
+        assertThat(failed.verdict()).isEqualTo(CandidateVerdict.ROLLOUT_FAILED);
+        assertThat(failed.rolloutSucceeded()).isFalse();
+        port.simulateRolloutFailure = false;
+        var done = finish(id);
+        assertThat(done.candidates()).hasSize(2);
+        assertThat(done.candidates().getLast().verdict()).isEqualTo(CandidateVerdict.PASS);
+        assertRestored(done, new ControlledFields(2, 750, 750));
+    }
+
+    @Test
+    void theOriginalSettingsCountAsRestoredOnlyWhenTheirPodsAreReady() {
+        var id = start(policy(4), 3600);
+        until(id, Phase.MEASURING, 1);
+        until(id, Phase.MEASURING, 2);
+        service.stop(id, "admin");
+        port.simulateRolloutFailure = true;
+        runner.advance(id);
         assertThat(port.fields).isEqualTo(new ControlledFields(2, 750, 750));
-        assertThat(workloads.getLease(snap.inputs().target().id()).status()).isEqualTo(LeaseStatus.RELEASED);
-
-        mvc.perform(get("/api/experiments/optimizations/" + result.summary().id()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.summary.restorationState").value("RESTORED"))
-                .andExpect(jsonPath("$.summary.bestAllocatedCpuMillicores").value(1000));
-    }
-
-    @Test
-    void cancellationMidSearchRestoresOriginalsAndPreservesPartialCandidates() {
-        var snap = createSnapshot();
-        var port = new WorkloadControlIntegrationTest.FakeWorkloadPort();
-        port.fields = new ControlledFields(2, 500, 500);
+        assertThat(service.get(id).summary().restorationState()).isEqualTo(RestorationState.RUNNING);
+        runner(service.owner(), IMPATIENT).advance(id);
+        assertThat(service.get(id).summary().restorationState()).isEqualTo(RestorationState.FAILED);
+        assertThat(service.get(id).summary().phase()).isEqualTo(Phase.RESTORING);
+        int sent = port.patches;
         port.readyReplicas = 2;
-        var calls = new AtomicInteger();
-
-        var policy = new Policy(
-                250, 1000, 250, 1, 4, 1, 50,
-                CpuPolicy.COUPLED_REQUEST_AND_LIMIT,
-                SidecarAccounting.TARGET_CONTAINER_ONLY, 0,
-                Objective.MIN_TOTAL_ALLOCATED_CPU_MILLICORES,
-                TieBreakOrder.FEWER_REPLICAS_THEN_LOWER_P95_THEN_STABLE_ID,
-                6, 3);
-
-        var result = optimizations.execute(snap.id(), policy, "opt-controller-2", port,
-                (candidate, load) -> validEvidence(snap.id(), load, 110.0, 1L),
-                () -> calls.incrementAndGet() > 1, "admin");
-
-        assertThat(result.summary().status()).isEqualTo("CANCELLED");
-        assertThat(result.summary().conclusion()).isEqualTo(Conclusion.CANCELLED);
-        assertThat(result.candidates()).hasSize(1);
-        assertThat(result.summary().restorationState()).isEqualTo(RestorationState.RESTORED);
-        assertThat(port.fields).isEqualTo(new ControlledFields(2, 500, 500));
+        assertRestored(finish(id), new ControlledFields(2, 750, 750));
+        assertThat(port.patches).isEqualTo(sent);
     }
 
     @Test
-    void lp02ReadinessRequiresTargetMutationGrantStartFailsClosedAndReconcileRestoresOrphanedSession() throws Exception {
-        var snap = createSnapshot();
-        // Without a target mutation grant, readiness reports MUTATION_GRANT_REQUIRED and POST fails closed (403)
-        mvc.perform(get("/api/experiments/optimizations/readiness?snapshotId=" + snap.id()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.ready").value(false))
-                .andExpect(jsonPath("$.mutationGrantConfigured").value(false));
+    void theTimeLimitEndsTheSearchAndRestores() {
+        var id = start(policy(6), 3600);
+        until(id, Phase.MEASURING, 2);
+        tests.running = true;
+        runner.advance(id);
+        db.update("UPDATE optimization_session SET created_at = created_at - INTERVAL '1 hour' WHERE id = ?", id);
+        var done = finish(id);
+        assertThat(done.summary().conclusion()).isEqualTo(Conclusion.BUDGET_EXHAUSTED);
+        assertThat(done.summary().recommendedCpuMillicores()).isEqualTo(750); // The best finished setup is kept.
+        assertThat(runs.hasActiveOrUnresolvedRun(target())).isFalse();
+        assertRestored(done, new ControlledFields(2, 750, 750));
+    }
 
-        String body = """
-                {
-                  "snapshotId": "%s",
-                  "authorizedDeploymentUid": "uid-1",
-                  "authorizedContainer": "app",
-                  "mutationAuthorized": true,
-                  "policy": {
-                    "minCpuMillicores": 250, "maxCpuMillicores": 1000, "cpuStepMillicores": 250,
-                    "minReplicas": 1, "maxReplicas": 4, "replicaStep": 1, "requiredLoadRate": 50,
-                    "cpuPolicy": "COUPLED_REQUEST_AND_LIMIT",
-                    "sidecarAccounting": "TARGET_CONTAINER_ONLY", "fixedSidecarCpuMillicores": 0,
-                    "objective": "MIN_TOTAL_ALLOCATED_CPU_MILLICORES",
-                    "tieBreakOrder": "FEWER_REPLICAS_THEN_LOWER_P95_THEN_STABLE_ID",
-                    "maximumCandidates": 4, "stagnationLimit": 2
-                  }
-                }
-                """.formatted(snap.id());
-        mvc.perform(post("/api/experiments/optimizations").with(csrf()).contentType("application/json").content(body))
+    @Test
+    void waitingIsHarmlessBeforeAChangeAndLimitedAfterIt() {
+        tests.notReady = "Runtime check is running.";
+        var id = start(policy(4), 3600);
+        var impatient = runner(service.owner(), IMPATIENT);
+        impatient.advance(id);
+        impatient.advance(id);
+        assertThat(service.get(id).summary().phase()).isEqualTo(Phase.PREPARING);
+        assertThat(service.get(id).progress().waitingReason()).isEqualTo("Runtime check is running.");
+        assertThat(port.patches).isZero();
+        tests.notReady = null;
+        until(id, Phase.MEASURING, 1);
+        assertThat(service.get(id).progress().waitingReason()).isNull();
+        tests.notReady = "Runtime check is running.";
+        impatient.advance(id);
+        assertThat(service.get(id).summary().stopReason()).contains("waiting too long");
+        assertRestored(finish(id), new ControlledFields(2, 750, 750));
+    }
+
+    @Test
+    void invalidTestsNeverQualifyASetup() {
+        tests.rule = (fields, test) -> SloVerdict.Outcome.INSUFFICIENT_DATA;
+        var done = finish(start(policy(2), 3600));
+        assertThat(done.trials()).hasSize(4);
+        assertThat(done.candidates()).allMatch(c -> c.verdict() == CandidateVerdict.INSUFFICIENT_DATA);
+        assertThat(done.rankedFeasible()).isEmpty();
+        assertThat(done.summary().conclusion()).isEqualTo(Conclusion.NO_FEASIBLE_CANDIDATE);
+        assertRestored(done, new ControlledFields(2, 750, 750));
+    }
+
+    @Test
+    void aSearchThatCouldNotFinishOrCompareIsRefusedBeforeAnyChange() {
+        assertThatThrownBy(() -> start(policy(1), 3600)).hasMessageContaining("at least two setups");
+        assertThatThrownBy(() -> start(policy(4), 60)).hasMessageContaining("Allow at least");
+        access.expires = Instant.now().plusSeconds(3700);
+        assertThatThrownBy(() -> start(policy(4), 3600)).hasMessageContaining("change token ends before");
+        access.expires = Instant.now().plusSeconds(6000);
+        reserveOutside();
+        assertThatThrownBy(() -> start(policy(4), 3600)).hasMessageContaining("is using this service");
+        assertThat(workloads.getLease(target())).isNull();
+        db.queryForList("SELECT id FROM experiment_run WHERE target_id = ?", UUID.class, target()).forEach(run -> runs.stop(run, "admin"));
+        var id = start(policy(4), 3600);
+        assertThatThrownBy(() -> start(policy(4), 3600)).hasMessageContaining("owned by another");
+        assertRestored(restart(id), new ControlledFields(2, 750, 750));
+    }
+
+    @Test
+    void withoutPermissionNothingStarts() throws Exception {
+        mvc.perform(get("/api/experiments/optimizations/readiness?snapshotId=" + snapshot.id()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.ready").value(false)).andExpect(jsonPath("$.mutationGrantConfigured").value(false));
+        var request = new OptimizationService.StartRequest(snapshot.id(), policy(4), "uid-1", "app", true, 3600);
+        mvc.perform(post("/api/experiments/optimizations").with(csrf()).contentType("application/json").content(json.writeValueAsString(request)))
                 .andExpect(status().isForbidden());
-
-        // Orphaned ACTIVE session reconciliation restores original controlled fields and releases lock
-        var port = new WorkloadControlIntegrationTest.FakeWorkloadPort();
-        port.fields = new ControlledFields(2, 500, 500);
-        port.readyReplicas = 2;
-        var wk = workloads.acquireAndSnapshot(snap.inputs().target().id(), "crashed-controller", 600, port, "admin");
-        workloads.applyCandidate(wk.id(), wk.fencingGeneration(), ControlledFields.coupled(1, 250), port, "admin");
-        assertThat(port.fields).isEqualTo(new ControlledFields(1, 250, 250));
-
-        UUID orphanedId = UUID.randomUUID();
-        var policyJson = """
-                {"minCpuMillicores":250,"maxCpuMillicores":1000,"cpuStepMillicores":250,"minReplicas":1,"maxReplicas":4,"replicaStep":1,"requiredLoadRate":50,"cpuPolicy":"COUPLED_REQUEST_AND_LIMIT","sidecarAccounting":"TARGET_CONTAINER_ONLY","fixedSidecarCpuMillicores":0,"objective":"MIN_TOTAL_ALLOCATED_CPU_MILLICORES","tieBreakOrder":"FEWER_REPLICAS_THEN_LOWER_P95_THEN_STABLE_ID","maximumCandidates":4,"stagnationLimit":2}
-                """;
-        db.update("""
-                INSERT INTO optimization_session
-                    (id, snapshot_id, target_id, workload_session_id, status, algorithm_version, policy_json, conclusion, restoration_state, created_by)
-                VALUES (?, ?, ?, ?, 'ACTIVE', 'optimizer-coordinate-v1', ?, 'CONTINUE', 'PENDING', 'admin')
-                """, orphanedId, snap.id(), snap.inputs().target().id(), wk.id(), policyJson);
-
-        var reconciled = optimizations.reconcileAfterRestart(orphanedId, port, "admin");
-        assertThat(reconciled.summary().status()).isEqualTo("FAILED");
-        assertThat(reconciled.summary().restorationState()).isEqualTo(RestorationState.RESTORED);
-        assertThat(port.fields).isEqualTo(new ControlledFields(2, 500, 500));
+        var unlimited = new OptimizationService.StartRequest(snapshot.id(), policy(4), "uid-1", "app", true, null);
+        mvc.perform(post("/api/experiments/optimizations").with(csrf()).contentType("application/json").content(json.writeValueAsString(unlimited)))
+                .andExpect(status().isBadRequest());
     }
 
-    private static MeasurementEvidence validEvidence(UUID snapshotId, int load, double p95Ms, long failed) {
-        Instant start = Instant.parse("2026-12-10T14:00:10Z");
-        Instant end = Instant.parse("2026-12-10T14:00:40Z");
-        long total = load * 30L;
-        return new MeasurementEvidence(
-                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), snapshotId,
-                "k6+prometheus", "MEASUREMENT_WINDOW_EXCLUDING_WARMUP",
-                start, end, end.plusSeconds(3), true, 30.0, 1.0, 3L,
-                (double) load, "iterations/s", (double) load, total, failed, total, 0L,
-                false, 0.25, 0.3, p95Ms * 0.85, p95Ms, p95Ms * 1.2,
-                350.0, 128.0, "prometheus", true, true);
+    private static final class Crash extends Error {}
+
+    private UUID target() { return snapshot.inputs().target().id(); }
+
+    private OptimizationRunner runner(String owner, OptimizationRunner.Timing timing) {
+        return new OptimizationRunner(service, workloads, access, tests, owner, timing);
+    }
+
+    private UUID start(Policy policy, int seconds) {
+        return service.start(new OptimizationService.StartRequest(snapshot.id(), policy, port.uid, "app", true, seconds), "admin").summary().id();
+    }
+
+    private OptimizationService.SessionView finish(UUID id) {
+        for (int i = 0; i < 200 && service.get(id).summary().phase() != Phase.FINISHED; i++) runner.advance(id);
+        return service.get(id);
+    }
+
+    private OptimizationService.SessionView restart(UUID id) {
+        runner = runner("process " + UUID.randomUUID(), PATIENT);
+        var done = finish(id);
+        runner = runner(service.owner(), PATIENT);
+        return done;
+    }
+
+    /** Advances until the given setup reaches the phase. */
+    private void until(UUID id, Phase phase, int setup) {
+        for (int i = 0; i < 100; i++) {
+            var view = service.get(id);
+            if (view.summary().phase() == phase && view.candidates().size() == setup - 1) return;
+            runner.advance(id);
+        }
+        throw new AssertionError("Never reached " + phase + ": " + service.get(id).summary());
+    }
+
+    private void reserveOutside() {
+        var single = snapshots.deriveSingleRunTrial(snapshot.id(), 20, "outside", "admin");
+        runs.reserve(new RunIntents.Start(single.id(), UUID.randomUUID(), single.sha256(), true), "admin");
+    }
+
+    private void assertRestored(OptimizationService.SessionView done, ControlledFields original) {
+        assertThat(done.summary().phase()).isEqualTo(Phase.FINISHED);
+        assertThat(done.summary().restorationState()).isEqualTo(RestorationState.RESTORED);
+        assertThat(port.fields).isEqualTo(original);
+        assertThat(workloads.getLease(target()).status()).isEqualTo(LeaseStatus.RELEASED);
+    }
+
+    private static Policy policy(int setups) {
+        return new Policy(250, 1000, 250, 1, 4, 1, 50, CpuPolicy.COUPLED_REQUEST_AND_LIMIT, SidecarAccounting.TARGET_CONTAINER_ONLY, 0,
+                Objective.MIN_TOTAL_ALLOCATED_CPU_MILLICORES, TieBreakOrder.FEWER_REPLICAS_THEN_LOWER_P95_THEN_STABLE_ID, setups, 3);
     }
 
     private ExperimentSnapshots.Snapshot createSnapshot() {

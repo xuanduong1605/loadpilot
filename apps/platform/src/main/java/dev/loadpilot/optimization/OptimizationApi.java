@@ -1,7 +1,9 @@
 package dev.loadpilot.optimization;
 
 import dev.loadpilot.experiments.ExperimentDrafts;
+import dev.loadpilot.integrations.ConnectionProblem;
 import jakarta.validation.Valid;
+import java.net.URI;
 import java.security.Principal;
 import java.util.*;
 import org.springframework.http.ResponseEntity;
@@ -12,9 +14,11 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 @RequestMapping("/api/experiments/optimizations")
 public class OptimizationApi {
     private final OptimizationService optimizations;
+    private final OptimizationRunner runner;
 
-    public OptimizationApi(OptimizationService optimizations) {
+    public OptimizationApi(OptimizationService optimizations, OptimizationRunner runner) {
         this.optimizations = optimizations;
+        this.runner = runner;
     }
 
     @GetMapping("/readiness")
@@ -25,9 +29,8 @@ public class OptimizationApi {
     @PostMapping
     public ResponseEntity<OptimizationService.SessionView> start(
             @Valid @RequestBody OptimizationService.StartRequest request, Principal actor) {
-        // Refuse before any change: nothing can measure a candidate yet, so starting would only disturb the service.
-        optimizations.authorize(request);
-        throw new ExperimentDrafts.Problem(503, "Live optimization is not available yet.");
+        var view = optimizations.start(request, actor.getName());
+        return ResponseEntity.created(URI.create("/api/experiments/optimizations/" + view.summary().id())).body(view);
     }
 
     @GetMapping
@@ -47,11 +50,22 @@ public class OptimizationApi {
         return optimizations.stop(id, actor.getName());
     }
 
+    /** Tries again to put the original settings back when that needed a person. */
+    @PostMapping("/{id}/restore")
+    public OptimizationService.SessionView restore(@PathVariable UUID id, Principal actor) {
+        return runner.retryRestore(id, actor.getName());
+    }
+
     @RestControllerAdvice(basePackageClasses = OptimizationApi.class)
     static class Errors {
         @ExceptionHandler(ExperimentDrafts.Problem.class)
         ResponseEntity<?> problem(ExperimentDrafts.Problem error) {
             return ResponseEntity.status(error.status()).body(Map.of("code", "OPTIMIZATION_ERROR", "message", error.getMessage()));
+        }
+
+        @ExceptionHandler(ConnectionProblem.class)
+        ResponseEntity<?> access(ConnectionProblem error) {
+            return ResponseEntity.status(error.status()).body(Map.of("code", error.code(), "message", error.getMessage()));
         }
 
         @ExceptionHandler({IllegalArgumentException.class, MethodArgumentTypeMismatchException.class})

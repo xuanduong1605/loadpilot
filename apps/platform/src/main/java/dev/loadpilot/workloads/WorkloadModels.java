@@ -55,6 +55,7 @@ public final class WorkloadModels {
             int updatedReplicas,
             int readyReplicas,
             int availableReplicas,
+            int totalReplicas,
             boolean hpaManaged,
             List<String> gitOpsMarkers,
             Map<String, String> unrelatedAnnotations
@@ -66,7 +67,8 @@ public final class WorkloadModels {
                     && observedGeneration >= generation
                     && updatedReplicas == expected.replicas()
                     && readyReplicas == expected.replicas()
-                    && availableReplicas == expected.replicas();
+                    && availableReplicas == expected.replicas()
+                    && totalReplicas == expected.replicas(); // An old pod may still serve while the new ones start.
         }
     }
 

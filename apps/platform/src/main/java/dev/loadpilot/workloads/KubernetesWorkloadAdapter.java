@@ -70,6 +70,8 @@ public final class KubernetesWorkloadAdapter implements WorkloadPort {
             int ready = status == null || status.getReadyReplicas() == null ? 0 : status.getReadyReplicas();
             int available = status == null || status.getAvailableReplicas() == null ? 0 : status.getAvailableReplicas();
 
+            int total = status == null || status.getReplicas() == null ? 0 : status.getReplicas();
+
             boolean hpaManaged = hasTargetingHpa(scope);
             List<String> gitOps = collectGitOpsMarkers(dep.getMetadata().getAnnotations(), dep.getMetadata().getLabels());
             Map<String, String> annotations = dep.getMetadata().getAnnotations() == null
@@ -89,6 +91,7 @@ public final class KubernetesWorkloadAdapter implements WorkloadPort {
                     updated,
                     ready,
                     available,
+                    total,
                     hpaManaged,
                     gitOps,
                     annotations

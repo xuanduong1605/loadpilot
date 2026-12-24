@@ -1,5 +1,6 @@
 package dev.loadpilot.optimization;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.experiments.*;
 import dev.loadpilot.integrations.Inspection;
@@ -13,15 +14,17 @@ import dev.loadpilot.workloads.*;
 import dev.loadpilot.workloads.WorkloadModels.*;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.*;
-import java.util.function.BooleanSupplier;
-import java.util.function.Supplier;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -29,28 +32,19 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Coordinates the bounded test-optimize-retest loop (F-007 & F-008 / LP-02) over a single shared
- * workload control, measurement, and deterministic SLO evaluation pipeline.
- *
- * Transaction safety:
- * - execute() does NOT hold a single long-lived transaction across external Kubernetes mutations or load tests.
- * - Lease acquisition and original-field capture commit BEFORE any cluster patch.
- * - Each candidate observation commits immediately so progress and operator cancellation (/stop) are visible mid-run.
- * - Restoration always executes in its own committed transaction and is reconcilable after restart.
+ * Saved state of CPU/replica optimizations: readiness, start, progress, stop and results.
+ * It never contacts the service except to read the original settings at start. OptimizationRunner does all changes,
+ * and every step it takes is committed here, so progress, stop and restart recovery do not depend on one request.
  */
 @Service
 public class OptimizationService {
-    /** Evaluates one applied candidate at the exact required load and returns scoped measurement evidence. */
-    @FunctionalInterface
-    public interface CandidateEvaluator {
-        MeasurementEvidence measure(CandidateSpec candidate, int requiredLoadRate);
-    }
-
     /** Optional operator-provisioned target-cluster mutation adapter (never reuses read-only inspection accounts). */
     public interface TargetMutationAdapter {
         boolean isConfiguredFor(UUID targetId, String namespace, String deployment, String container);
         /** Asks the cluster whether the permission is still exact. Null means it is. */
         String permissionProblem(UUID targetId);
+        /** When the permission ends, or null when it is not known to end. */
+        Instant permissionExpiresAt(UUID targetId);
         WorkloadPort openPort(UUID targetId, String namespace, String deployment, String container, String authorizedDeploymentUid);
     }
 
@@ -76,7 +70,8 @@ public class OptimizationService {
             @NotNull @Valid Policy policy,
             @NotBlank String authorizedDeploymentUid,
             @NotBlank String authorizedContainer,
-            @AssertTrue boolean mutationAuthorized
+            @AssertTrue boolean mutationAuthorized,
+            @NotNull @Min(60) @Max(86400) Integer timeBudgetSeconds
     ) {}
 
     public record SessionSummary(
@@ -95,16 +90,62 @@ public class OptimizationService {
             RestorationState restorationState,
             String createdBy,
             OffsetDateTime createdAt,
-            OffsetDateTime updatedAt
+            OffsetDateTime updatedAt,
+            Phase phase,
+            OffsetDateTime finishedAt
+    ) {}
+
+    /** What the search is doing now. The setup is null between setups. */
+    public record Progress(
+            int matchingResults,
+            Integer timeBudgetSeconds,
+            Integer trialSeconds,
+            CandidateSpec setup,
+            String setupReason,
+            String waitingReason,
+            OffsetDateTime waitingSince,
+            @JsonIgnore String owner
+    ) {}
+
+    public record Trial(
+            int candidateIndex,
+            int trialIndex,
+            UUID runId,
+            SloVerdict.Outcome outcome,
+            Double latencyMs,
+            Double errorRatio,
+            Double achievedRate,
+            String note,
+            OffsetDateTime startedAt,
+            OffsetDateTime recordedAt,
+            @JsonIgnore UUID requestKey
     ) {}
 
     public record SessionView(
             SessionSummary summary,
             Policy policy,
+            Progress progress,
             List<CandidateObservation> candidates,
+            List<Trial> trials,
             List<RankedCandidate> rankedFeasible,
             WorkloadControlService.SessionView workloadSession
-    ) {}
+    ) {
+        Phase phase() { return summary.phase(); }
+        boolean active() { return "ACTIVE".equals(summary.status()); }
+        CandidateSpec baseline() {
+            return new CandidateSpec(workloadSession.originalFields().replicas(), workloadSession.originalFields().cpuRequestMillicores());
+        }
+        /** Tests of the setup that is being measured now. */
+        List<Trial> activeTrials() { return trials.stream().filter(t -> t.candidateIndex() == candidates.size() + 1).toList(); }
+        long remainingSeconds(Instant now) {
+            return progress.timeBudgetSeconds() - Duration.between(summary.createdAt().toInstant(), now).toSeconds();
+        }
+    }
+
+    /** Best of 3: two matching results decide a setup. */
+    static final int MATCHING_RESULTS = 2;
+    /** Extra time the permission must still be valid after the time limit, to put the original settings back. */
+    private static final Duration RESTORE_MARGIN = Duration.ofMinutes(15);
 
     private final JdbcTemplate db;
     private final ExperimentSnapshots.Store snapshots;
@@ -116,47 +157,28 @@ public class OptimizationService {
     private final ExecutionSourcePolicy sourcePolicy;
     private final RunIntents runs;
     private final TargetMutationAdapter mutationAdapter;
+    private final boolean monitoring;
+    /** Identifies this process, so a search started by an earlier one is recognised after a restart. */
+    private final String owner = "opt-" + UUID.randomUUID();
 
-    public OptimizationService(JdbcTemplate db, ExperimentSnapshots.Store snapshots,
-                               WorkloadControlService workloads, ObjectMapper json) {
-        this(db, snapshots, workloads, json, null, null, null, null, null, null);
-    }
-
-    @Autowired
-    public OptimizationService(
-            JdbcTemplate db,
-            ExperimentSnapshots.Store snapshots,
-            WorkloadControlService workloads,
-            ObjectMapper json,
-            @Autowired(required = false) PlatformTransactionManager txManager,
-            @Autowired(required = false) SystemInspector inspector,
-            @Autowired(required = false) WorkerConnections workers,
-            @Autowired(required = false) ExecutionSourcePolicy sourcePolicy,
-            @Autowired(required = false) RunIntents runs,
-            @Autowired(required = false) TargetMutationAdapter mutationAdapter) {
+    public OptimizationService(JdbcTemplate db, ExperimentSnapshots.Store snapshots, WorkloadControlService workloads, ObjectMapper json,
+                               PlatformTransactionManager transactions, SystemInspector inspector, WorkerConnections workers,
+                               ExecutionSourcePolicy sourcePolicy, RunIntents runs, TargetMutationAdapter mutationAdapter,
+                               @Value("${platform.execution.monitor-enabled:false}") boolean monitoring) {
         this.db = db;
         this.snapshots = snapshots;
         this.workloads = workloads;
         this.json = json;
-        this.tx = txManager == null ? null : new TransactionTemplate(txManager);
+        this.tx = new TransactionTemplate(transactions);
         this.inspector = inspector;
         this.workers = workers;
         this.sourcePolicy = sourcePolicy;
         this.runs = runs;
         this.mutationAdapter = mutationAdapter;
+        this.monitoring = monitoring;
     }
 
-    private <T> T inTx(Supplier<T> work) {
-        return tx == null ? work.get() : tx.execute(status -> work.get());
-    }
-
-    private void inTxVoid(Runnable work) {
-        if (tx == null) {
-            work.run();
-        } else {
-            tx.executeWithoutResult(status -> work.run());
-        }
-    }
+    public String owner() { return owner; }
 
     /** Preflight check for CPU/replica optimization on a finalized snapshot. Never mutates workloads. */
     public Readiness readiness(UUID snapshotId) {
@@ -169,21 +191,17 @@ public class OptimizationService {
             return new Readiness(false, "SLO_POLICY_REQUIRED", "Snapshot lacks an explicit SLO policy for optimization.",
                     target.id(), target.namespace(), target.deployment(), target.container(), null, null, null, null, null, reqRate, false);
         }
-        if (runs != null) {
-            try {
-                runs.verifySnapshotScope(snapshotId);
-            } catch (ExperimentDrafts.Problem problem) {
-                return new Readiness(false, "SNAPSHOT_SCOPE_INVALID", problem.getMessage(),
-                        target.id(), target.namespace(), target.deployment(), target.container(), null, null, null, null, null, reqRate, false);
-            }
+        try {
+            runs.verifySnapshotScope(snapshotId);
+        } catch (ExperimentDrafts.Problem problem) {
+            return new Readiness(false, "SNAPSHOT_SCOPE_INVALID", problem.getMessage(),
+                    target.id(), target.namespace(), target.deployment(), target.container(), null, null, null, null, null, reqRate, false);
         }
-        if (sourcePolicy != null) {
-            try {
-                sourcePolicy.verify(inputs);
-            } catch (ExperimentDrafts.Problem problem) {
-                return new Readiness(false, "INVALID_SCRIPT_POLICY", problem.getMessage(),
-                        target.id(), target.namespace(), target.deployment(), target.container(), null, null, null, null, null, reqRate, false);
-            }
+        try {
+            sourcePolicy.verify(inputs);
+        } catch (ExperimentDrafts.Problem problem) {
+            return new Readiness(false, "INVALID_SCRIPT_POLICY", problem.getMessage(),
+                    target.id(), target.namespace(), target.deployment(), target.container(), null, null, null, null, null, reqRate, false);
         }
         if (workers != null) {
             var workerCheck = workers.check(target.id());
@@ -223,6 +241,11 @@ public class OptimizationService {
                     target.id(), target.namespace(), target.deployment(), target.container(),
                     workloadUid, curReplicas, curCpu, curMemReq, curMemLim, reqRate, false);
         }
+        if (!monitoring) {
+            return new Readiness(false, "MONITOR_DISABLED", RunStarts.Gate.MONITOR_DISABLED.message(),
+                    target.id(), target.namespace(), target.deployment(), target.container(),
+                    workloadUid, curReplicas, curCpu, curMemReq, curMemLim, reqRate, true);
+        }
         if (workloadUid == null || workloadUid.isBlank()) {
             return new Readiness(false, "TARGET_INSPECTION_REQUIRED",
                     "Cannot verify target Deployment UID via read-only inspection before authorizing workload mutation.",
@@ -256,188 +279,196 @@ public class OptimizationService {
         return preflight;
     }
 
-    public SessionView startAuthorized(StartRequest request, CandidateEvaluator evaluator, String actor) {
-        var preflight = authorize(request);
-        var port = mutationAdapter.openPort(preflight.targetId(), preflight.namespace(),
-                preflight.deployment(), preflight.container(), request.authorizedDeploymentUid());
-        String ownerId = "opt-" + UUID.randomUUID();
-        return execute(request.snapshotId(), request.policy(), ownerId, port, evaluator, () -> false, actor,
-                true, request.authorizedDeploymentUid(), request.authorizedContainer());
-    }
-
     /**
-     * Executes a complete coordinated optimization loop using discrete transactions:
-     * 1. Acquires exclusive workload lease and snapshots original CPU/replicas in a committed transaction BEFORE any mutation.
-     * 2. Generates bounded deduplicated candidates with CoordinateSearchOptimizer.
-     * 3. Patches narrowly, verifies rollout readiness, measures at exact common required load,
-     *    evaluates with deterministic SloEvaluator, and commits every candidate & checks DB cancellation immediately.
-     * 4. ALWAYS invokes WorkloadControlService.restore(...) in finally in its own committed transaction.
+     * Saves a new search and returns at once. Reads the original settings and saves them with exclusive ownership.
+     * Nothing is changed here; the runner picks the session up.
      */
-    public SessionView execute(UUID snapshotId, Policy policy, String ownerId,
-                               WorkloadPort workloadPort, CandidateEvaluator evaluator,
-                               BooleanSupplier cancelSignal, String actor) {
-        return execute(snapshotId, policy, ownerId, workloadPort, evaluator, cancelSignal, actor, false, null, null);
-    }
+    public SessionView start(StartRequest request, String actor) {
+        var preflight = authorize(request);
+        var policy = request.policy();
+        var inputs = snapshots.get(request.snapshotId()).inputs();
+        var settings = inputs.settings();
+        if (!"experiment-input-v5".equals(inputs.schemaVersion()) || inputs.executionBounds() == null)
+            throw new ExperimentDrafts.Problem(409, "Review a new snapshot before optimizing.");
+        if (policy.requiredLoadRate() < settings.minimumRate() || policy.requiredLoadRate() > settings.maximumRate())
+            throw new ExperimentDrafts.Problem(400, "The required load must be between " + settings.minimumRate() + " and " + settings.maximumRate() + " iterations/s.");
+        if (policy.setups() < 2 || policy.maximumCandidates() < 2)
+            throw new ExperimentDrafts.Problem(400, "Allow at least two setups, so there is something to compare.");
+        long trialSeconds = inputs.executionBounds().maximumAttemptSeconds(settings);
+        long needed = 2L * MATCHING_RESULTS * trialSeconds;
+        if (request.timeBudgetSeconds() < needed)
+            throw new ExperimentDrafts.Problem(400, "Allow at least " + Math.ceilDiv(needed, 60L) + " minutes: two setups with " + MATCHING_RESULTS + " tests each.");
+        requireValidUntil(mutationAdapter.permissionExpiresAt(preflight.targetId()), request.timeBudgetSeconds(), "change");
+        requireValidUntil(workers.check(preflight.targetId()).tokenExpiresAt(), request.timeBudgetSeconds(), "load test");
 
-    private SessionView execute(UUID snapshotId, Policy policy, String ownerId,
-                                WorkloadPort workloadPort, CandidateEvaluator evaluator,
-                                BooleanSupplier cancelSignal, String actor,
-                                boolean mutationAuthorized, String authorizedUid, String authorizedContainer) {
-        var snapshot = snapshots.get(snapshotId);
-        var inputs = snapshot.inputs();
-        if (inputs.sloPolicy() == null) {
-            throw new ExperimentDrafts.Problem(409, "Snapshot lacks an explicit SLO policy for optimization.");
-        }
-
-        // Phase 1 (committed BEFORE any cluster mutation): acquire lease, snapshot original fields, insert ACTIVE session.
-        record InitialState(UUID sessionId, WorkloadControlService.SessionView wkSession, CandidateSpec baseline) {}
-        InitialState init = inTx(() -> {
-            var wkSession = workloads.acquireAndSnapshot(inputs.target().id(), ownerId, 600, workloadPort, actor);
-            UUID id = UUID.randomUUID();
-            var baseline = new CandidateSpec(wkSession.originalFields().replicas(), wkSession.originalFields().cpuRequestMillicores());
-            db.update("""
-                    INSERT INTO optimization_session
-                        (id, snapshot_id, target_id, workload_session_id, status, algorithm_version,
-                         policy_json, conclusion, restoration_state, created_by,
-                         owner_id, mutation_authorized, authorized_deployment_uid, authorized_container)
-                    VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, 'CONTINUE', ?, ?, ?, ?, ?, ?)
-                    """, id, snapshotId, inputs.target().id(), wkSession.id(),
-                    OptimizationModels.ALGORITHM_VERSION, encode(policy), wkSession.restorationState().name(), actor,
-                    ownerId, mutationAuthorized,
-                    authorizedUid != null ? authorizedUid : wkSession.workloadUid(),
-                    authorizedContainer != null ? authorizedContainer : inputs.target().container());
-            db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, 'OPTIMIZATION_STARTED', 'EXPERIMENT', ?, 'SUCCESS')",
-                    actor, id);
-            return new InitialState(id, wkSession, baseline);
-        });
-
-        UUID sessionId = init.sessionId();
-        var wkSession = init.wkSession();
-        long fencing = wkSession.fencingGeneration();
-        var baseline = init.baseline();
-
-        List<CandidateObservation> observations = new ArrayList<>();
-        Decision finalDecision = null;
-        String finalStatus = "COMPLETED";
-
-        try {
-            while (true) {
-                boolean cancelled = (cancelSignal != null && cancelSignal.getAsBoolean()) || isCancelledInDb(sessionId);
-                Decision decision = CoordinateSearchOptimizer.decide(policy, baseline, observations, cancelled);
-                if (decision.action() == Action.STOP) {
-                    finalDecision = decision;
-                    if (decision.conclusion() == Conclusion.CANCELLED) finalStatus = "CANCELLED";
-                    break;
-                }
-
-                CandidateSpec candidate = decision.nextCandidate();
-                int candidateIndex = observations.size() + 1;
-                ControlledFields desired = ControlledFields.coupled(candidate.replicas(), candidate.cpuMillicores());
-
-                var applyResult = workloads.applyCandidate(wkSession.id(), fencing, desired, workloadPort, actor);
-                CandidateObservation obs;
-                if (applyResult.mutationState() == MutationState.DRIFT_DETECTED) {
-                    obs = new CandidateObservation(candidateIndex, candidate, policy.requiredLoadRate(),
-                            false, CandidateVerdict.ROLLOUT_FAILED, null, null, null,
-                            decision.reason(), "Workload UID or field drift detected; stopping optimization.");
-                    observations.add(obs);
-                    inTxVoid(() -> persistCandidate(sessionId, policy, obs));
-                    finalDecision = CoordinateSearchOptimizer.decide(policy, baseline, observations, true);
-                    finalStatus = "FAILED";
-                    break;
-                } else if (applyResult.mutationState() != MutationState.APPLIED) {
-                    // Rollout failure is NEVER misclassified as an SLO failure!
-                    obs = new CandidateObservation(candidateIndex, candidate, policy.requiredLoadRate(),
-                            false, CandidateVerdict.ROLLOUT_FAILED, null, null, null,
-                            decision.reason(), applyResult.conflictReason());
-                } else {
-                    MeasurementEvidence evidence = evaluator.measure(candidate, policy.requiredLoadRate());
-                    SloVerdict.Evaluation eval = SloEvaluator.evaluate(inputs.sloPolicy(), evidence, ValidityPolicy.defaults());
-                    CandidateVerdict verdict = switch (eval.outcome()) {
-                        case PASS -> CandidateVerdict.PASS;
-                        case FAIL -> CandidateVerdict.FAIL;
-                        case INSUFFICIENT_DATA -> CandidateVerdict.INSUFFICIENT_DATA;
-                    };
-                    obs = new CandidateObservation(
-                            candidateIndex,
-                            candidate,
-                            evidence.requestedLoadRate() == null ? policy.requiredLoadRate() : (int) Math.round(evidence.requestedLoadRate()),
-                            true,
-                            verdict,
-                            eval.selectedLatencyMs(),
-                            eval.errorRatio(),
-                            evidence.runId(),
-                            decision.reason(),
-                            eval.summary()
-                    );
-                }
-                observations.add(obs);
-                inTxVoid(() -> persistCandidate(sessionId, policy, obs));
-            }
-        } finally {
-            // ALWAYS restore original controlled fields in its own committed transaction on every exit path.
-            var restored = workloads.restore(wkSession.id(), fencing, workloadPort, actor);
-            final Decision resolvedDecision = finalDecision != null
-                    ? finalDecision
-                    : CoordinateSearchOptimizer.decide(policy, baseline, observations, true);
-            final String resolvedStatus = finalDecision != null ? finalStatus : "FAILED";
-            var best = resolvedDecision.bestTested();
-            inTxVoid(() -> {
+        UUID id = UUID.randomUUID();
+        try (var port = mutationAdapter.openPort(preflight.targetId(), preflight.namespace(), preflight.deployment(),
+                preflight.container(), request.authorizedDeploymentUid())) {
+            tx.executeWithoutResult(status -> {
+                var workload = workloads.acquireAndSnapshot(preflight.targetId(), "opt-" + id, 600, port, actor);
+                if (!workload.workloadUid().equals(request.authorizedDeploymentUid()))
+                    throw new ExperimentDrafts.Problem(409, "The Deployment was replaced after you approved it. Check it again.");
+                // The target row is locked now, so no other run can be reserved until this commits.
+                if (runs.hasActiveOrUnresolvedRun(preflight.targetId()) || Boolean.TRUE.equals(db.queryForObject(
+                        "SELECT EXISTS (SELECT 1 FROM adaptive_load_session WHERE target_id = ? AND status = 'ACTIVE')", Boolean.class, preflight.targetId())))
+                    throw new ExperimentDrafts.Problem(409, "A load test or capacity search is using this service. Wait until it ends.");
                 db.update("""
-                        UPDATE optimization_session
-                        SET status = ?, conclusion = ?, best_candidate_index = ?, best_allocated_cpu_m = ?,
-                            recommended_replicas = ?, recommended_cpu_m = ?, stop_reason = ?,
-                            restoration_state = ?, updated_at = CURRENT_TIMESTAMP
-                        WHERE id = ?
-                        """,
-                        resolvedStatus,
-                        resolvedDecision.conclusion().name(),
-                        best == null ? null : best.observation().candidateIndex(),
-                        best == null ? null : best.totalAllocatedCpuMillicores(),
-                        best == null ? null : best.observation().spec().replicas(),
-                        best == null ? null : best.observation().spec().cpuMillicores(),
-                        resolvedDecision.reason(),
-                        restored.restorationState().name(),
-                        sessionId);
-                db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, 'OPTIMIZATION_FINISHED', 'EXPERIMENT', ?, ?)",
-                        actor, sessionId, "COMPLETED".equals(resolvedStatus) ? "SUCCESS" : resolvedStatus);
+                        INSERT INTO optimization_session
+                            (id, snapshot_id, target_id, workload_session_id, status, algorithm_version,
+                             policy_json, conclusion, restoration_state, created_by, owner_id, mutation_authorized,
+                             authorized_deployment_uid, authorized_container, phase, matching_results, time_budget_seconds, trial_seconds)
+                        VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, 'CONTINUE', 'NOT_REQUIRED', ?, ?, TRUE, ?, ?, 'PREPARING', ?, ?, ?)
+                        """, id, request.snapshotId(), preflight.targetId(), workload.id(), OptimizationModels.ALGORITHM_VERSION, encode(policy),
+                        actor, owner, request.authorizedDeploymentUid(), request.authorizedContainer(),
+                        MATCHING_RESULTS, request.timeBudgetSeconds(), trialSeconds);
+                audit(actor, "OPTIMIZATION_STARTED", id, "SUCCESS");
             });
         }
-
-        return get(sessionId);
+        return get(id);
     }
 
-    /** Reconciles an orphaned ACTIVE optimization session after restart by restoring its original workload fields. */
-    public SessionView reconcileAfterRestart(UUID sessionId, WorkloadPort workloadPort, String actor) {
-        var view = get(sessionId);
-        if (view.summary().workloadSessionId() == null) return view;
-        var wk = workloads.getSession(view.summary().workloadSessionId());
-        var restored = workloads.restore(wk.id(), wk.fencingGeneration(), workloadPort, actor);
-        inTxVoid(() -> {
-            db.update("""
-                    UPDATE optimization_session
-                    SET status = CASE WHEN status = 'ACTIVE' THEN 'FAILED' ELSE status END,
-                        stop_reason = COALESCE(stop_reason, 'Reconciled and restored after controller restart.'),
-                        restoration_state = ?, updated_at = CURRENT_TIMESTAMP
-                    WHERE id = ?
-                    """, restored.restorationState().name(), sessionId);
-            db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, 'OPTIMIZATION_RECONCILED', 'EXPERIMENT', ?, ?)",
-                    actor, sessionId, restored.restorationState() == RestorationState.RESTORED ? "SUCCESS" : "PENDING");
+    private static void requireValidUntil(Instant expires, int seconds, String kind) {
+        if (expires != null && expires.isBefore(Instant.now().plusSeconds(seconds).plus(RESTORE_MARGIN)))
+            throw new ExperimentDrafts.Problem(409, "The " + kind + " token ends before this search could finish and restore the service. Save a longer token or shorten the time limit.");
+    }
+
+    // Steps of the runner. Each one applies only while the search is still active, so a stop always wins.
+
+    List<UUID> unfinished() {
+        return db.queryForList("SELECT id FROM optimization_session WHERE phase <> 'FINISHED' ORDER BY created_at", UUID.class);
+    }
+
+    /** One fixed-load snapshot shared by every test, so all setups are measured with identical inputs. */
+    UUID trialSnapshot(UUID id) {
+        return tx.execute(status -> {
+            var row = db.queryForMap("SELECT snapshot_id, trial_snapshot_id, policy_json, created_by FROM optimization_session WHERE id = ? FOR UPDATE", id);
+            if (row.get("trial_snapshot_id") != null) return (UUID) row.get("trial_snapshot_id");
+            int rate = decode((String) row.get("policy_json"), Policy.class).requiredLoadRate();
+            UUID derived = snapshots.deriveSingleRunTrial((UUID) row.get("snapshot_id"), rate, "Optimization at " + rate + " iter/s", (String) row.get("created_by")).id();
+            db.update("UPDATE optimization_session SET trial_snapshot_id = ? WHERE id = ?", derived, id);
+            return derived;
         });
-        return get(sessionId);
     }
 
-    private boolean isCancelledInDb(UUID sessionId) {
-        return Boolean.TRUE.equals(inTx(() -> {
-            var rows = db.queryForList("SELECT status FROM optimization_session WHERE id = ?", String.class, sessionId);
-            return !rows.isEmpty() && "CANCELLED".equals(rows.getFirst());
-        }));
+    boolean beginSetup(UUID id, CandidateSpec spec, String reason) {
+        return db.update("""
+                UPDATE optimization_session SET phase = 'CHANGING', active_replicas = ?, active_cpu_m = ?, active_reason = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND status = 'ACTIVE' AND phase = 'PREPARING'
+                """, spec.replicas(), spec.cpuMillicores(), reason, id) == 1;
+    }
+
+    void beginMeasuring(UUID id) {
+        db.update("UPDATE optimization_session SET phase = 'MEASURING', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'ACTIVE' AND phase = 'CHANGING'", id);
+    }
+
+    /** Saves the key of the next test before the run is requested. Null when the search was stopped. */
+    Trial openTrial(SessionView view) {
+        UUID id = view.summary().id();
+        int setup = view.candidates().size() + 1, index = view.activeTrials().size() + 1;
+        return tx.execute(status -> {
+            if (!lockActive(id)) return null;
+            UUID key = UUID.randomUUID();
+            db.update("INSERT INTO optimization_trial(id, session_id, candidate_index, trial_index, request_key) VALUES (?, ?, ?, ?, ?)",
+                    UUID.randomUUID(), id, setup, index, key);
+            return new Trial(setup, index, null, null, null, null, null, null, null, null, key);
+        });
+    }
+
+    void attachRun(UUID requestKey, UUID runId) {
+        db.update("UPDATE optimization_trial SET run_id = ? WHERE request_key = ?", runId, requestKey);
+    }
+
+    void recordTrial(UUID requestKey, TrialRuns.Result result) {
+        db.update("""
+                UPDATE optimization_trial SET outcome = ?, latency_ms = ?, error_ratio = ?, achieved_rate = ?, note = ?, recorded_at = CURRENT_TIMESTAMP
+                WHERE request_key = ? AND outcome IS NULL
+                """, result.outcome().name(), result.latencyMs(), result.errorRatio(), result.achievedRate(), result.note(), requestKey);
+    }
+
+    void recordSetup(SessionView view, CandidateVerdict verdict, Trial evidence, String note) {
+        UUID id = view.summary().id();
+        var observation = new CandidateObservation(view.candidates().size() + 1, view.progress().setup(), view.policy().requiredLoadRate(),
+                verdict != CandidateVerdict.ROLLOUT_FAILED, verdict, evidence == null ? null : evidence.latencyMs(),
+                evidence == null ? null : evidence.errorRatio(), evidence == null ? null : evidence.runId(), view.progress().setupReason(), note);
+        tx.executeWithoutResult(status -> {
+            if (!lockActive(id)) return;
+            persistCandidate(id, view.policy(), observation);
+            db.update("""
+                    UPDATE optimization_session SET phase = 'PREPARING', active_replicas = NULL, active_cpu_m = NULL, active_reason = NULL,
+                        updated_at = CURRENT_TIMESTAMP WHERE id = ?
+                    """, id);
+        });
+    }
+
+    /** Returns when the waiting began. */
+    Instant waiting(UUID id, String reason) {
+        return db.query("""
+                UPDATE optimization_session SET waiting_reason = ?, waiting_since = COALESCE(waiting_since, clock_timestamp())
+                WHERE id = ? AND status = 'ACTIVE' RETURNING waiting_since
+                """, (row, i) -> row.getObject(1, OffsetDateTime.class).toInstant(), reason, id).stream().findFirst().orElse(null);
+    }
+
+    void clearWaiting(UUID id) {
+        db.update("UPDATE optimization_session SET waiting_reason = NULL, waiting_since = NULL WHERE id = ?", id);
+    }
+
+    void conclude(UUID id, Decision decision) { end(id, "COMPLETED", decision, "optimizer", "OPTIMIZATION_FINISHED"); }
+
+    void interrupt(UUID id, String reason) {
+        var view = get(id);
+        end(id, "FAILED", CoordinateSearchOptimizer.early(view.policy(), view.candidates(), Conclusion.INTERRUPTED, reason), "optimizer", "OPTIMIZATION_INTERRUPTED");
+    }
+
+    /** Every end of a search leads to restoring. */
+    private void end(UUID id, String status, Decision decision, String actor, String action) {
+        var best = decision.bestTested();
+        tx.executeWithoutResult(ignored -> {
+            int changed = db.update("""
+                    UPDATE optimization_session
+                    SET status = ?, conclusion = ?, best_candidate_index = ?, best_allocated_cpu_m = ?, recommended_replicas = ?, recommended_cpu_m = ?,
+                        stop_reason = ?, phase = 'RESTORING', active_replicas = NULL, active_cpu_m = NULL, active_reason = NULL,
+                        waiting_reason = NULL, waiting_since = NULL, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ? AND status = 'ACTIVE'
+                    """, status, decision.conclusion().name(),
+                    best == null ? null : best.observation().candidateIndex(),
+                    best == null ? null : best.totalAllocatedCpuMillicores(),
+                    best == null ? null : best.observation().spec().replicas(),
+                    best == null ? null : best.observation().spec().cpuMillicores(), decision.reason(), id);
+            if (changed == 1) audit(actor, action, id, "FAILED".equals(status) ? "FAILURE" : "SUCCESS");
+        });
+    }
+
+    void recordRestoration(UUID id, RestorationState state, boolean finished) {
+        db.update("""
+                UPDATE optimization_session SET restoration_state = ?, phase = CASE WHEN ? THEN 'FINISHED' ELSE phase END,
+                    finished_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE finished_at END, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND status <> 'ACTIVE'
+                """, state.name(), finished, finished, id);
+    }
+
+    SessionView reopenRestore(UUID id, String actor) {
+        tx.executeWithoutResult(status -> {
+            var view = get(id);
+            if (view.active() || view.workloadSession() == null || view.workloadSession().restorationState() == RestorationState.RESTORED)
+                throw new ExperimentDrafts.Problem(409, "There is nothing to restore.");
+            db.update("UPDATE optimization_session SET phase = 'RESTORING', finished_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status <> 'ACTIVE'", id);
+            audit(actor, "OPTIMIZATION_RESTORE_RETRIED", id, "SUCCESS");
+        });
+        return get(id);
+    }
+
+    private boolean lockActive(UUID id) {
+        return db.queryForList("SELECT status FROM optimization_session WHERE id = ? FOR UPDATE", String.class, id).equals(List.of("ACTIVE"));
+    }
+
+    private void audit(String actor, String action, UUID id, String outcome) {
+        db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, ?, 'EXPERIMENT', ?, ?)", actor, action, id, outcome);
     }
 
     @Transactional(readOnly = true)
     public SessionView get(UUID sessionId) {
         var rows = db.query("SELECT * FROM optimization_session WHERE id = ?",
-                (row, i) -> new Object[]{mapSummary(row), decode(row.getString("policy_json"), Policy.class)}, sessionId);
+                (row, i) -> new Object[]{mapSummary(row), decode(row.getString("policy_json"), Policy.class), mapProgress(row)}, sessionId);
         if (rows.isEmpty()) throw new ExperimentDrafts.Problem(404, "Optimization session not found.");
         SessionSummary summary = (SessionSummary) rows.getFirst()[0];
         Policy policy = (Policy) rows.getFirst()[1];
@@ -457,7 +488,13 @@ public class OptimizationService {
                 ), sessionId);
         var ranked = CoordinateSearchOptimizer.rankFeasible(policy, candidates);
         var wk = summary.workloadSessionId() == null ? null : workloads.getSession(summary.workloadSessionId());
-        return new SessionView(summary, policy, candidates, ranked, wk);
+        List<Trial> trials = db.query("SELECT * FROM optimization_trial WHERE session_id = ? ORDER BY candidate_index, trial_index",
+                (row, i) -> new Trial(row.getInt("candidate_index"), row.getInt("trial_index"), row.getObject("run_id", UUID.class),
+                        row.getString("outcome") == null ? null : SloVerdict.Outcome.valueOf(row.getString("outcome")),
+                        row.getObject("latency_ms", Double.class), row.getObject("error_ratio", Double.class), row.getObject("achieved_rate", Double.class),
+                        row.getString("note"), row.getObject("started_at", OffsetDateTime.class), row.getObject("recorded_at", OffsetDateTime.class),
+                        row.getObject("request_key", UUID.class)), sessionId);
+        return new SessionView(summary, policy, (Progress) rows.getFirst()[2], candidates, trials, ranked, wk);
     }
 
     @Transactional(readOnly = true)
@@ -471,14 +508,11 @@ public class OptimizationService {
                 (row, i) -> mapSummary(row), capped);
     }
 
-    @Transactional
+    /** Takes effect at once. The runner then stops the running test and restores the service. */
     public SessionView stop(UUID sessionId, String actor) {
-        var rows = db.queryForList("SELECT status FROM optimization_session WHERE id = ? FOR UPDATE", String.class, sessionId);
-        if (rows.isEmpty()) throw new ExperimentDrafts.Problem(404, "Optimization session not found.");
-        if ("ACTIVE".equals(rows.getFirst())) {
-            db.update("UPDATE optimization_session SET status = 'CANCELLED', conclusion = 'CANCELLED', stop_reason = 'Cancelled by operator.', updated_at = CURRENT_TIMESTAMP WHERE id = ?", sessionId);
-            db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, 'OPTIMIZATION_STOPPED', 'EXPERIMENT', ?, 'SUCCESS')", actor, sessionId);
-        }
+        var view = get(sessionId);
+        end(sessionId, "CANCELLED", CoordinateSearchOptimizer.early(view.policy(), view.candidates(), Conclusion.CANCELLED, "Stopped by a person."),
+                actor, "OPTIMIZATION_STOPPED");
         return get(sessionId);
     }
 
@@ -513,8 +547,16 @@ public class OptimizationService {
                 RestorationState.valueOf(row.getString("restoration_state")),
                 row.getString("created_by"),
                 row.getObject("created_at", OffsetDateTime.class),
-                row.getObject("updated_at", OffsetDateTime.class)
+                row.getObject("updated_at", OffsetDateTime.class),
+                Phase.valueOf(row.getString("phase")),
+                row.getObject("finished_at", OffsetDateTime.class)
         );
+    }
+
+    private static Progress mapProgress(ResultSet row) throws SQLException {
+        return new Progress(row.getInt("matching_results"), row.getObject("time_budget_seconds", Integer.class), row.getObject("trial_seconds", Integer.class),
+                row.getObject("active_replicas") == null ? null : new CandidateSpec(row.getInt("active_replicas"), row.getInt("active_cpu_m")),
+                row.getString("active_reason"), row.getString("waiting_reason"), row.getObject("waiting_since", OffsetDateTime.class), row.getString("owner_id"));
     }
 
     private String encode(Object value) {

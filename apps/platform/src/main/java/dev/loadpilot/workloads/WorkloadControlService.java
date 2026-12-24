@@ -5,18 +5,23 @@ import dev.loadpilot.targets.TargetStore;
 import dev.loadpilot.workloads.WorkloadModels.*;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Exclusive ownership/fencing, narrow bounded CPU/replica mutation, drift detection, and
  * restore-only verification service.
  *
  * Safety invariants:
- * - Persists original controlled fields, UID, resourceVersion, lease, and operation intent BEFORE any mutation.
+ * - Commits original controlled fields, UID, lease, and operation intent BEFORE any mutation. No transaction stays open during a change,
+ *   so a crash at any point leaves a record of what may have been sent.
+ * - Rollouts take time: a change is sent once and then confirmed by repeated calls until its patience runs out.
  * - Rejects competing owners, stale fencing generations, HPA/GitOps conflicts, and production-locked projects.
  * - Expired leases cannot be stolen while any unresolved restoration exists.
  * - Restoration checks UID, external controlled-field drift, field equality, AND rollout readiness.
@@ -73,10 +78,12 @@ public class WorkloadControlService {
 
     private final JdbcTemplate db;
     private final TargetStore targets;
+    private final TransactionTemplate tx;
 
-    public WorkloadControlService(JdbcTemplate db, TargetStore targets) {
+    public WorkloadControlService(JdbcTemplate db, TargetStore targets, PlatformTransactionManager transactions) {
         this.db = db;
         this.targets = targets;
+        this.tx = new TransactionTemplate(transactions);
     }
 
     /**
@@ -95,18 +102,26 @@ public class WorkloadControlService {
             throw new ExperimentDrafts.Problem(409, "This project has production lock enabled; workload mutation is denied.");
         }
 
-        // Serialize per target
+        // Serialize per Deployment, because two registered services can point to the same one, and per target.
+        db.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?, 0)) IS NULL", Boolean.class, target.namespace() + "/" + target.deployment());
         db.queryForObject("SELECT id FROM registered_target WHERE id = ? FOR UPDATE", UUID.class, targetId);
 
         // Unresolved restoration ALWAYS blocks any new owner — even if the previous lease expired!
         boolean hasUnresolved = Boolean.TRUE.equals(db.queryForObject("""
                 SELECT EXISTS (
                     SELECT 1 FROM workload_mutation_session
-                    WHERE target_id = ? AND restoration_state NOT IN ('NOT_REQUIRED', 'RESTORED')
+                    WHERE (target_id = ? OR (namespace = ? AND deployment = ?)) AND restoration_state NOT IN ('NOT_REQUIRED', 'RESTORED')
                 )
-                """, Boolean.class, targetId));
+                """, Boolean.class, targetId, target.namespace(), target.deployment()));
         if (hasUnresolved) {
             throw new ExperimentDrafts.Problem(409, "Workload has an unresolved restoration; exclusive recovery protection remains active.");
+        }
+
+        if (Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM workload_lease WHERE target_id <> ? AND namespace = ? AND deployment = ?
+                    AND status = 'ACTIVE' AND expires_at > CURRENT_TIMESTAMP)
+                """, Boolean.class, targetId, target.namespace(), target.deployment()))) {
+            throw new ExperimentDrafts.Problem(409, "This Deployment is already being changed through another registered service.");
         }
 
         var existingLease = findLeaseLocked(targetId);
@@ -136,6 +151,11 @@ public class WorkloadControlService {
         }
         if (live.controlled() == null) {
             throw new ExperimentDrafts.Problem(409, "Target container CPU request/limit or replica settings are missing.");
+        }
+
+        // A service that is not fully ready now could never be confirmed as restored.
+        if (!live.rolloutReady(live.controlled())) {
+            throw new ExperimentDrafts.Problem(409, "The service is not fully ready. Wait until all its pods are ready.");
         }
 
         // Upsert fenced lease
@@ -174,189 +194,279 @@ public class WorkloadControlService {
     }
 
     /**
-     * Step 2: Apply a bounded candidate (replicas + coupled CPU request/limit).
-     * Persists operation intent BEFORE external call, checks UID/fencing/conflicts,
-     * and verifies rollout readiness. If rollout fails, triggers verified restoration immediately.
+     * Step 2: Send a bounded candidate (replicas + coupled CPU request/limit) once.
+     * Returns APPLYING when the cluster accepted it. The rollout is confirmed by confirmCandidate.
      */
-    @Transactional
-    public SessionView applyCandidate(UUID sessionId, long fencingGeneration, ControlledFields candidate,
-                                      WorkloadPort port, String actor) {
+    public SessionView beginCandidate(UUID sessionId, long fencingGeneration, ControlledFields candidate, WorkloadPort port, String actor) {
         candidate.validateBounds();
-        var session = lockSession(sessionId);
-        verifyFencing(session, fencingGeneration);
+        var session = owned(sessionId, fencingGeneration);
+        requireOpen(session);
 
-        if (session.restorationState() == RestorationState.RESTORED) {
-            throw new ExperimentDrafts.Problem(409, "Workload session is already restored and closed.");
-        }
-        if (session.mutationState() == MutationState.DRIFT_DETECTED) {
-            throw new ExperimentDrafts.Problem(409, "Controlled-field drift was detected; no further mutations allowed.");
-        }
-
-        // Re-inspect live workload before patching to guard against UID change or newly added HPA/GitOps
         WorkloadState live;
         try {
             live = port.inspect(session.scope());
         } catch (RuntimeException unavailable) {
             throw new ExperimentDrafts.Problem(503, "Target cluster API unavailable before applying candidate.");
         }
-        if (!Objects.equals(session.workloadUid(), live.uid())) {
-            markConflict(sessionId, MutationState.DRIFT_DETECTED, RestorationState.FAILED,
-                    "Workload UID changed from " + session.workloadUid() + " to " + live.uid() + "; mutation aborted.");
-            lockLeaseForRecovery(session.targetId());
-            return getSession(sessionId);
+        boolean sameWorkload = Objects.equals(session.workloadUid(), live.uid());
+        if (session.appliedFields() == null && (!sameWorkload || !session.originalFields().equals(live.controlled()))) {
+            throw new ExperimentDrafts.Problem(409, "The Deployment was changed by someone else. Nothing was changed by Loadpilot.");
         }
+        if (!sameWorkload) return recreated(session, live, "mutation aborted");
+        if (!ownFields(session, live.controlled())) return drifted(session, live);
         List<String> conflicts = WorkloadModels.detectExternalConflicts(live);
         if (!conflicts.isEmpty()) {
             throw new ExperimentDrafts.Problem(409, String.join(" ", conflicts));
         }
 
-        // Persist mutation intent & mark restoration PENDING BEFORE calling Kubernetes
-        UUID opId = insertIntent(sessionId, fencingGeneration, OperationKind.PATCH_CANDIDATE, candidate);
-        db.update("""
-                UPDATE workload_mutation_session
-                SET mutation_state = 'APPLYING', restoration_state = 'PENDING',
-                    applied_replicas = ?, applied_cpu_request_m = ?, applied_cpu_limit_m = ?,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """, candidate.replicas(), candidate.cpuRequestMillicores(), candidate.cpuLimitMillicores(), sessionId);
+        // Commit the intent and the need to restore BEFORE calling Kubernetes.
+        UUID opId = tx.execute(status -> {
+            requireOpen(owned(sessionId, fencingGeneration));
+            if (Boolean.TRUE.equals(db.queryForObject(
+                    "SELECT locked AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP) FROM platform_maintenance_lock WHERE lock_name = 'PRIMARY' FOR SHARE",
+                    Boolean.class))) {
+                throw new ExperimentDrafts.Problem(409, "Platform maintenance lock is active; workload changes are paused.");
+            }
+            UUID id = insertIntent(sessionId, fencingGeneration, OperationKind.PATCH_CANDIDATE, candidate);
+            db.update("""
+                    UPDATE workload_mutation_session
+                    SET mutation_state = 'APPLYING', restoration_state = 'PENDING', conflict_reason = NULL,
+                        applied_replicas = ?, applied_cpu_request_m = ?, applied_cpu_limit_m = ?,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """, candidate.replicas(), candidate.cpuRequestMillicores(), candidate.cpuLimitMillicores(), sessionId);
+            db.update("UPDATE workload_lease SET status = 'ACTIVE', heartbeat_at = CURRENT_TIMESTAMP WHERE target_id = ? AND fencing_generation = ?",
+                    session.targetId(), fencingGeneration);
+            return id;
+        });
 
         try {
             port.patchControlledFields(session.scope(), session.workloadUid(), candidate);
-            updateIntent(opId, OperationStatus.APPLIED, "Narrow patch accepted for controlled CPU/replica fields.");
         } catch (RuntimeException failed) {
-            updateIntent(opId, OperationStatus.FAILED, "Patch request failed: " + safeMsg(failed));
-            markConflict(sessionId, MutationState.ROLLOUT_FAILED, RestorationState.PENDING,
-                    "Candidate patch failed; restoration remains pending.");
-            lockLeaseForRecovery(session.targetId());
-            audit(actor, "WORKLOAD_PATCH_FAILED", sessionId, "FAILURE");
-            return getSession(sessionId);
+            return record(sessionId, () -> {
+                updateIntent(opId, OperationStatus.FAILED, "Patch request failed: " + safeMsg(failed));
+                markConflict(sessionId, MutationState.ROLLOUT_FAILED, RestorationState.PENDING,
+                        "The cluster did not confirm the change: " + safeMsg(failed));
+                lockLeaseForRecovery(session.targetId());
+                audit(actor, "WORKLOAD_PATCH_FAILED", sessionId, "FAILURE");
+            });
         }
+        return record(sessionId, () -> updateIntent(opId, OperationStatus.APPLIED, "Narrow patch accepted for controlled CPU/replica fields."));
+    }
 
-        // Verify rollout readiness after patch (separate from SLO evaluation!)
+    /**
+     * Confirms the rollout of the last candidate. Stays APPLYING while it is still rolling out within the patience,
+     * then becomes APPLIED or ROLLOUT_FAILED, which is never an SLO failure.
+     */
+    public SessionView confirmCandidate(UUID sessionId, long fencingGeneration, WorkloadPort port, String actor, Duration patience) {
+        var session = owned(sessionId, fencingGeneration);
+        if (session.mutationState() != MutationState.APPLYING) return session;
+        var operation = session.operations().getLast();
+        boolean expired = expired(operation, patience);
         WorkloadState after;
         try {
             after = port.inspect(session.scope());
         } catch (RuntimeException unavailable) {
-            markConflict(sessionId, MutationState.ROLLOUT_FAILED, RestorationState.PENDING,
-                    "Cluster became unreachable during rollout check; recovery protection retained.");
-            lockLeaseForRecovery(session.targetId());
-            return getSession(sessionId);
+            if (!expired) return session;
+            return record(sessionId, () -> {
+                markConflict(sessionId, MutationState.ROLLOUT_FAILED, RestorationState.PENDING,
+                        "Cluster became unreachable during rollout check; recovery protection retained.");
+                lockLeaseForRecovery(session.targetId());
+            });
         }
-
-        if (!Objects.equals(session.workloadUid(), after.uid()) || !after.rolloutReady(candidate)) {
-            updateIntent(opId, OperationStatus.FAILED, "Rollout did not reach ready state for candidate.");
+        if (!Objects.equals(session.workloadUid(), after.uid())) return recreated(session, after, "mutation aborted");
+        if (!operation.desired().equals(after.controlled())) return drifted(session, after);
+        if (after.rolloutReady(operation.desired())) {
+            return record(sessionId, () -> {
+                updateIntent(operation.id(), OperationStatus.VERIFIED, "Candidate fields and rollout readiness verified.");
+                db.update("UPDATE workload_mutation_session SET mutation_state = 'APPLIED', updated_at = CURRENT_TIMESTAMP WHERE id = ?", sessionId);
+                audit(actor, "WORKLOAD_CANDIDATE_APPLIED", sessionId, "SUCCESS");
+            });
+        }
+        if (!expired) return session;
+        return record(sessionId, () -> {
+            updateIntent(operation.id(), OperationStatus.FAILED, "Rollout did not reach ready state for candidate.");
             markConflict(sessionId, MutationState.ROLLOUT_FAILED, RestorationState.PENDING,
-                    "Candidate rollout failed readiness verification (not an SLO failure).");
+                    "The pods did not become ready in time (not an SLO failure).");
             lockLeaseForRecovery(session.targetId());
             audit(actor, "WORKLOAD_ROLLOUT_FAILED", sessionId, "FAILURE");
-            return getSession(sessionId);
-        }
+        });
+    }
 
-        updateIntent(opId, OperationStatus.VERIFIED, "Candidate fields and rollout readiness verified.");
-        db.update("UPDATE workload_mutation_session SET mutation_state = 'APPLIED', updated_at = CURRENT_TIMESTAMP WHERE id = ?", sessionId);
-        audit(actor, "WORKLOAD_CANDIDATE_APPLIED", sessionId, "SUCCESS");
-        return getSession(sessionId);
+    public enum Steadiness { READY, NOT_READY, CHANGED }
+
+    /** Whether the service still runs exactly the applied candidate, with its original memory. Changes nothing. */
+    public Steadiness steadiness(SessionView session, WorkloadPort port) {
+        var live = port.inspect(session.scope());
+        if (!Objects.equals(session.workloadUid(), live.uid()) || !Objects.equals(session.appliedFields(), live.controlled())
+                || !Objects.equals(session.originalMemoryRequest(), live.memoryRequest())
+                || !Objects.equals(session.originalMemoryLimit(), live.memoryLimit())
+                || !WorkloadModels.detectExternalConflicts(live).isEmpty()) return Steadiness.CHANGED;
+        return live.rolloutReady(session.appliedFields()) ? Steadiness.READY : Steadiness.NOT_READY;
+    }
+
+    public void keepLease(UUID targetId, long fencingGeneration, int seconds) {
+        db.update("""
+                UPDATE workload_lease SET heartbeat_at = CURRENT_TIMESTAMP, expires_at = CURRENT_TIMESTAMP + ? * INTERVAL '1 second'
+                WHERE target_id = ? AND fencing_generation = ? AND status <> 'RELEASED'
+                """, seconds, targetId, fencingGeneration);
     }
 
     /**
-     * Step 3: Restore-only service invoked on every exit (success, stop, failure, restart).
+     * Step 3: Restore-only service invoked on every exit (success, stop, failure, restart). Safe to call again at any time.
      * Never overwrites external controlled-field drift, never releases lease on offline/failed/unready state,
      * and requires readback verification of BOTH controlled fields AND rollout readiness.
+     * Returns RUNNING while the original pods are still rolling out within the patience.
      */
-    @Transactional
-    public SessionView restore(UUID sessionId, long fencingGeneration, WorkloadPort port, String actor) {
-        var session = lockSession(sessionId);
-        verifyFencing(session, fencingGeneration);
-
-        if (session.restorationState() == RestorationState.RESTORED) {
-            return session; // Idempotent restore
-        }
+    public SessionView restore(UUID sessionId, long fencingGeneration, WorkloadPort port, String actor, Duration patience) {
+        var session = owned(sessionId, fencingGeneration);
+        if (session.restorationState() == RestorationState.RESTORED) return session;
         if (session.restorationState() == RestorationState.NOT_REQUIRED && session.appliedFields() == null) {
-            releaseLease(session.targetId(), session.fencingGeneration());
-            db.update("UPDATE workload_mutation_session SET restoration_state = 'RESTORED', restored_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?", sessionId);
-            audit(actor, "WORKLOAD_RESTORED", sessionId, "SUCCESS");
-            return getSession(sessionId);
+            return completeRestore(session, null, null, actor); // Nothing was ever sent.
         }
 
         var originals = session.originalFields();
-        UUID opId = insertIntent(sessionId, fencingGeneration, OperationKind.RESTORE_ORIGINAL, originals);
-        db.update("UPDATE workload_mutation_session SET restoration_state = 'RUNNING', updated_at = CURRENT_TIMESTAMP WHERE id = ?", sessionId);
-
         WorkloadState current;
         try {
             current = port.inspect(session.scope());
         } catch (RuntimeException unavailable) {
-            updateIntent(opId, OperationStatus.FAILED, "Cluster API unreachable during restoration pre-check.");
-            markRestoration(sessionId, RestorationState.PENDING, "Cluster unreachable; exclusive recovery lock retained.");
-            lockLeaseForRecovery(session.targetId());
-            return getSession(sessionId);
+            return restoreUnavailable(session, "Cluster unreachable; exclusive recovery lock retained.");
         }
 
-        // Check UID identity before restoring
+        // A recreated Deployment is never changed. It is only accepted when it already runs the original settings.
         if (!Objects.equals(session.workloadUid(), current.uid())) {
-            updateIntent(opId, OperationStatus.FAILED, "Workload UID mismatch during restoration.");
-            markConflict(sessionId, MutationState.DRIFT_DETECTED, RestorationState.FAILED,
-                    "Workload UID changed from " + session.workloadUid() + " to " + current.uid() + "; restoration blocked.");
-            lockLeaseForRecovery(session.targetId());
-            audit(actor, "WORKLOAD_RESTORE_UID_MISMATCH", sessionId, "FAILURE");
-            return getSession(sessionId);
+            if (!current.rolloutReady(originals)) {
+                audit(actor, "WORKLOAD_RESTORE_UID_MISMATCH", sessionId, "FAILURE");
+                return recreated(session, current, "restoration blocked");
+            }
+            return completeRestore(session, openRestore(session), "The Deployment was recreated and already runs the original settings.", actor);
         }
-
-        // Field-scoped controlled drift check: current controlled fields must match either our applied candidate or the originals.
-        boolean matchesOriginal = originals.equals(current.controlled());
-        boolean matchesApplied = session.appliedFields() != null && session.appliedFields().equals(current.controlled());
-        if (!matchesOriginal && !matchesApplied) {
-            updateIntent(opId, OperationStatus.DRIFT_DETECTED, "External edit changed controlled CPU/replica fields.");
-            markConflict(sessionId, MutationState.DRIFT_DETECTED, RestorationState.DRIFT_DETECTED,
-                    "Controlled-field drift detected (" + current.controlled() + "); refusing to overwrite external edit. Ownership lock retained.");
-            lockLeaseForRecovery(session.targetId());
+        if (!ownFields(session, current.controlled())) {
             audit(actor, "WORKLOAD_RESTORE_DRIFT", sessionId, "FAILURE");
-            return getSession(sessionId);
+            return drifted(session, current);
         }
 
-        // Patch back ONLY controlled fields if not already equal to originals
-        if (!matchesOriginal) {
+        UUID opId = openRestore(session);
+        if (!originals.equals(current.controlled())) {
             try {
                 port.patchControlledFields(session.scope(), session.workloadUid(), originals);
-                updateIntent(opId, OperationStatus.APPLIED, "Original controlled fields patch accepted.");
+                tx.executeWithoutResult(status -> updateIntent(opId, OperationStatus.APPLIED, "Original controlled fields patch accepted."));
             } catch (RuntimeException failed) {
-                updateIntent(opId, OperationStatus.FAILED, "Restoration patch failed: " + safeMsg(failed));
-                markRestoration(sessionId, RestorationState.FAILED, "Restoration patch failed; recovery lock retained.");
-                lockLeaseForRecovery(session.targetId());
-                audit(actor, "WORKLOAD_RESTORE_FAILED", sessionId, "FAILURE");
-                return getSession(sessionId);
+                return record(sessionId, () -> {
+                    updateIntent(opId, OperationStatus.FAILED, "Restoration patch failed: " + safeMsg(failed));
+                    markRestoration(sessionId, RestorationState.FAILED, "The cluster did not accept the original settings: " + safeMsg(failed));
+                    lockLeaseForRecovery(session.targetId());
+                    audit(actor, "WORKLOAD_RESTORE_FAILED", sessionId, "FAILURE");
+                });
+            }
+            // Read back: an accepted patch alone is never proof.
+            try {
+                current = port.inspect(session.scope());
+            } catch (RuntimeException unavailable) {
+                return restoreUnavailable(session, "Post-restore verification unreachable; recovery lock retained.");
             }
         }
-
-        // Verify BOTH field equality AND rollout readiness on fresh readback (patch 200 alone is never proof!)
-        WorkloadState verified;
-        try {
-            verified = port.inspect(session.scope());
-        } catch (RuntimeException unavailable) {
-            updateIntent(opId, OperationStatus.FAILED, "Cluster unreachable during post-restore verification.");
-            markRestoration(sessionId, RestorationState.PENDING, "Post-restore verification unreachable; recovery lock retained.");
-            lockLeaseForRecovery(session.targetId());
-            return getSession(sessionId);
+        if (Objects.equals(session.workloadUid(), current.uid()) && current.rolloutReady(originals)) {
+            return completeRestore(session, opId, "Original controlled fields and rollout readiness verified.", actor);
         }
-
-        if (!Objects.equals(session.workloadUid(), verified.uid()) || !verified.rolloutReady(originals)) {
+        var operation = getSession(sessionId).operations().stream().filter(o -> o.id().equals(opId)).findFirst().orElseThrow();
+        if (!expired(operation, patience)) return getSession(sessionId);
+        return record(sessionId, () -> {
             updateIntent(opId, OperationStatus.FAILED, "Post-restore readback failed field or readiness verification.");
-            markRestoration(sessionId, RestorationState.FAILED, "Restored fields or rollout readiness not yet verified; recovery lock retained.");
+            markRestoration(sessionId, RestorationState.FAILED, "The original settings are set, but the pods are not ready yet; recovery lock retained.");
             lockLeaseForRecovery(session.targetId());
             audit(actor, "WORKLOAD_RESTORE_UNVERIFIED", sessionId, "FAILURE");
-            return getSession(sessionId);
-        }
+        });
+    }
 
-        updateIntent(opId, OperationStatus.VERIFIED, "Original controlled fields and rollout readiness verified.");
-        db.update("""
-                UPDATE workload_mutation_session
-                SET restoration_state = 'RESTORED', conflict_reason = NULL,
-                    restored_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """, sessionId);
-        releaseLease(session.targetId(), session.fencingGeneration());
-        audit(actor, "WORKLOAD_RESTORED", sessionId, "SUCCESS");
-        return getSession(sessionId);
+    /** Records that restoring could not even be tried now. The protection stays. */
+    public SessionView restoreUnavailable(SessionView session, String reason) {
+        return record(session.id(), () -> {
+            markRestoration(session.id(), RestorationState.PENDING, reason);
+            lockLeaseForRecovery(session.targetId());
+        });
+    }
+
+    private SessionView completeRestore(SessionView session, UUID opId, String detail, String actor) {
+        return record(session.id(), () -> {
+            if (opId != null) updateIntent(opId, OperationStatus.VERIFIED, detail);
+            db.update("""
+                    UPDATE workload_mutation_session
+                    SET restoration_state = 'RESTORED', conflict_reason = NULL,
+                        restored_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """, session.id());
+            releaseLease(session.targetId(), session.fencingGeneration());
+            audit(actor, "WORKLOAD_RESTORED", session.id(), "SUCCESS");
+        });
+    }
+
+    /** Continues the restore that is already under way, or commits a new restore intent. */
+    private UUID openRestore(SessionView session) {
+        return tx.execute(status -> {
+            var last = session.operations().getLast();
+            boolean open = last.kind() == OperationKind.RESTORE_ORIGINAL
+                    && (last.status() == OperationStatus.PENDING || last.status() == OperationStatus.APPLIED);
+            db.update("UPDATE workload_mutation_session SET restoration_state = 'RUNNING', updated_at = CURRENT_TIMESTAMP WHERE id = ?", session.id());
+            return open ? last.id() : insertIntent(session.id(), session.fencingGeneration(), OperationKind.RESTORE_ORIGINAL, session.originalFields());
+        });
+    }
+
+    /** True for the original fields, and for every candidate that may be live: the last confirmed one and any later unconfirmed one. */
+    private static boolean ownFields(SessionView session, ControlledFields live) {
+        if (session.originalFields().equals(live)) return true;
+        for (var operation : session.operations().reversed()) {
+            if (operation.kind() != OperationKind.PATCH_CANDIDATE) continue;
+            if (operation.desired().equals(live)) return true;
+            if (operation.status() == OperationStatus.APPLIED || operation.status() == OperationStatus.VERIFIED) return false;
+        }
+        return false;
+    }
+
+    private SessionView recreated(SessionView session, WorkloadState live, String consequence) {
+        return record(session.id(), () -> {
+            markConflict(session.id(), MutationState.DRIFT_DETECTED, RestorationState.FAILED,
+                    "Workload UID changed from " + session.workloadUid() + " to " + live.uid() + "; " + consequence + ".");
+            lockLeaseForRecovery(session.targetId());
+        });
+    }
+
+    private SessionView drifted(SessionView session, WorkloadState live) {
+        return record(session.id(), () -> {
+            markConflict(session.id(), MutationState.DRIFT_DETECTED, RestorationState.DRIFT_DETECTED,
+                    "Controlled-field drift detected (" + describe(live.controlled()) + "); refusing to overwrite external edit. Ownership lock retained.");
+            lockLeaseForRecovery(session.targetId());
+        });
+    }
+
+    private static String describe(ControlledFields fields) {
+        return fields == null ? "CPU request or limit removed"
+                : fields.replicas() + "x " + fields.cpuRequestMillicores() + "/" + fields.cpuLimitMillicores() + " mCPU";
+    }
+
+    private static void requireOpen(SessionView session) {
+        if (session.restorationState() == RestorationState.RESTORED) {
+            throw new ExperimentDrafts.Problem(409, "Workload session is already restored and closed.");
+        }
+        if (session.mutationState() == MutationState.DRIFT_DETECTED) {
+            throw new ExperimentDrafts.Problem(409, "Controlled-field drift was detected; no further mutations allowed.");
+        }
+    }
+
+    private static boolean expired(OperationView operation, Duration patience) {
+        return !operation.createdAt().plus(patience).isAfter(OffsetDateTime.now());
+    }
+
+    private SessionView owned(UUID sessionId, long fencingGeneration) {
+        return tx.execute(status -> {
+            var session = lockSession(sessionId);
+            verifyFencing(session, fencingGeneration);
+            return session;
+        });
+    }
+
+    private SessionView record(UUID sessionId, Runnable changes) {
+        return tx.execute(status -> { changes.run(); return getSession(sessionId); });
     }
 
     @Transactional(readOnly = true)
@@ -450,8 +560,8 @@ public class WorkloadControlService {
         UUID id = UUID.randomUUID();
         db.update("""
                 INSERT INTO workload_operation_intent
-                    (id, session_id, fencing_generation, kind, desired_replicas, desired_cpu_request_m, desired_cpu_limit_m, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING')
+                    (id, session_id, fencing_generation, kind, desired_replicas, desired_cpu_request_m, desired_cpu_limit_m, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', clock_timestamp())
                 """, id, sessionId, fencing, kind.name(), desired.replicas(), desired.cpuRequestMillicores(), desired.cpuLimitMillicores());
         return id;
     }

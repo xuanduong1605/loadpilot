@@ -1113,6 +1113,7 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
   const [minReplicas, setMinReplicas] = useState('1');
   const [maxReplicas, setMaxReplicas] = useState('3');
   const [maxCandidates, setMaxCandidates] = useState('5');
+  const [timeLimit, setTimeLimit] = useState('120');
   const [authorized, setAuthorized] = useState(false);
   const [starting, setStarting] = useState(false);
 
@@ -1135,6 +1136,7 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
         authorizedDeploymentUid: readiness.workloadUid,
         authorizedContainer: readiness.container,
         mutationAuthorized: true,
+        timeBudgetSeconds: Math.round(Number(timeLimit) * 60),
         policy: {
           minCpuMillicores: Number(minCpu),
           maxCpuMillicores: Number(maxCpu),
@@ -1212,10 +1214,15 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
                       <input id="opt-max-replicas" className={controls.input} type="number" min={1} max={50} value={maxReplicas} onChange={e => setMaxReplicas(e.target.value)} />
                     </div>
                     <div className={controls.field}>
-                      <label htmlFor="opt-max-candidates">Max candidates</label>
-                      <input id="opt-max-candidates" className={controls.input} type="number" min={1} max={30} value={maxCandidates} onChange={e => setMaxCandidates(e.target.value)} />
+                      <label htmlFor="opt-max-candidates">Max setups</label>
+                      <input id="opt-max-candidates" className={controls.input} type="number" min={2} max={30} value={maxCandidates} onChange={e => setMaxCandidates(e.target.value)} />
+                    </div>
+                    <div className={controls.field}>
+                      <label htmlFor="opt-time-limit">Time limit (minutes)</label>
+                      <input id="opt-time-limit" className={controls.input} type="number" min={1} max={1440} value={timeLimit} onChange={e => setTimeLimit(e.target.value)} />
                     </div>
                   </div>
+                  <p>Each setup is tested two or three times at the same load, with an equal CPU request and limit. No other test can use this service until its original settings are restored.</p>
                   <label className={summary.acknowledge}>
                     <input type="checkbox" disabled={starting} checked={authorized} onChange={e => setAuthorized(e.target.checked)} />
                     <span>

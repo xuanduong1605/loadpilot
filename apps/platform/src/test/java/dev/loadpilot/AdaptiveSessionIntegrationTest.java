@@ -232,9 +232,12 @@ class AdaptiveSessionIntegrationTest {
             assertThat(row.path("mixed_levels").asInt()).isEqualTo(id.equals(answered) ? 1 : 0);
             assertThat(row.path("insufficient_trials").asInt()).isEqualTo(id.equals(inconclusive) ? 2 : 0);
         }
-        assertThat(body.at("/trials/0/clock_seconds").asDouble()).isEqualTo(90.0);
-        assertThat(body.at("/trials/0/outcome").asText()).isEqualTo("PASS");
-        assertThat(body.at("/trials/1/clock_seconds").isNull()).isTrue();
+        // Sessions made in one transaction share a creation time, so find the rows by session instead of by position.
+        var own = java.util.stream.StreamSupport.stream(body.path("trials").spliterator(), false)
+                .filter(r -> r.path("session_id").asText().equals(answered.toString())).toList();
+        assertThat(own.get(0).path("clock_seconds").asDouble()).isEqualTo(90.0);
+        assertThat(own.get(0).path("outcome").asText()).isEqualTo("PASS");
+        assertThat(own.get(1).path("clock_seconds").isNull()).isTrue();
         assertThat(body.toString()).doesNotContain("http://", "import http", "\"admin\"");
 
         String trials = mvc.perform(get("/api/reports/evaluation?table=TRIALS&targetId=" + target)).andExpect(status().isOk())

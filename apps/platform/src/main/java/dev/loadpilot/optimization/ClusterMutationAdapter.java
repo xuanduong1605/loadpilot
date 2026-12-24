@@ -4,6 +4,7 @@ import dev.loadpilot.integrations.ChangeAccess;
 import dev.loadpilot.integrations.ChangeAccessVerifier;
 import dev.loadpilot.workloads.KubernetesWorkloadAdapter;
 import dev.loadpilot.workloads.WorkloadModels.WorkloadPort;
+import java.time.Instant;
 import java.util.UUID;
 import org.springframework.stereotype.Component;
 
@@ -22,6 +23,8 @@ public class ClusterMutationAdapter implements OptimizationService.TargetMutatio
         var checked = access.check(targetId);
         return checked.state() == ChangeAccessVerifier.State.READY ? null : checked.message();
     }
+
+    @Override public Instant permissionExpiresAt(UUID targetId) { return access.view(targetId).tokenExpiresAt(); }
 
     @Override public WorkloadPort openPort(UUID targetId, String namespace, String deployment, String container, String authorizedDeploymentUid) {
         return new KubernetesWorkloadAdapter(access.openClient(targetId, namespace, deployment, container));

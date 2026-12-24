@@ -108,6 +108,16 @@ public final class CoordinateSearchOptimizer {
         return propose(next, best, rankedFeasible, obs.size(), reason);
     }
 
+    public static Decision outOfTime(Policy policy, List<CandidateObservation> observations) {
+        return early(policy, observations, Conclusion.BUDGET_EXHAUSTED, "The time limit was reached.");
+    }
+
+    /** Ends a search that cannot continue. What was measured so far still counts, but it is not a finished search. */
+    public static Decision early(Policy policy, List<CandidateObservation> observations, Conclusion conclusion, String reason) {
+        var ranked = rankFeasible(policy, observations);
+        return stop(conclusion, ranked.isEmpty() ? null : ranked.getFirst(), ranked, observations.size(), reason);
+    }
+
     public static List<RankedCandidate> rankFeasible(Policy policy, List<CandidateObservation> observations) {
         List<CandidateObservation> feasible = observations.stream()
                 .filter(o -> o.isFeasible(policy))

@@ -46,7 +46,8 @@ let scene = { ...base };
 const OPTIMIZATION = '5000000a-0000-4000-8000-00000000000a';
 let stopPosts = 0;
 let optimizationStops = 0;
-let optimization = { status: 'ACTIVE', summaryRestore: 'NOT_REQUIRED', restore: 'PENDING' };
+let optimizationRetries = 0;
+let optimization = { status: 'ACTIVE', phase: 'MEASURING', restore: 'PENDING' };
 let adaptiveStops = 0;
 const identity = { runId: RUN, attemptId: 'attempt', shardId: 'shard', jobUid: 'job' };
 const partial = (until, p95, errorRatio) => ({ windowFrom: iso(until - 10_000), windowUntil: iso(until), requestsPerSecond: 49.9, p95LatencyMs: p95, errorRatio, requestCount: 499 });
@@ -88,14 +89,18 @@ const server = http.createServer((req, res) => {
     config: { minimumRate: 1, maximumRate: 20, precisionStep: 1, repetitions: 1, maximumTrials: 6, totalBudgetSeconds: 300, trialDurationSeconds: 40, maxInsufficientRetriesPerLoad: 1 },
     trials: [], replayVerified: true });
   if (p.startsWith('/api/experiments/optimizations/' + OPTIMIZATION)) {
-    if (p.endsWith('/stop')) { optimizationStops++; optimization = { ...optimization, status: 'CANCELLED' }; }
-    const { status, summaryRestore, restore } = optimization;
+    if (p.endsWith('/stop')) { optimizationStops++; optimization = { ...optimization, status: 'CANCELLED', phase: 'RESTORING' }; }
+    if (p.endsWith('/restore')) { optimizationRetries++; optimization = { ...optimization, phase: 'RESTORING', restore: 'RUNNING' }; }
+    const { status, phase, restore } = optimization;
     return sendJson({
       summary: { id: OPTIMIZATION, snapshotId: SNAPSHOT, targetId: 'target', workloadSessionId: 'workload', status, algorithmVersion: 'fixture', conclusion: status === 'ACTIVE' ? 'CONTINUE' : 'CANCELLED',
-        bestCandidateIndex: null, bestAllocatedCpuMillicores: null, recommendedReplicas: null, recommendedCpuMillicores: null, stopReason: status === 'ACTIVE' ? null : 'Cancelled by operator.',
-        restorationState: summaryRestore, createdBy: 'fixture', createdAt: iso(now), updatedAt: iso(now) },
+        bestCandidateIndex: null, bestAllocatedCpuMillicores: null, recommendedReplicas: null, recommendedCpuMillicores: null, stopReason: status === 'ACTIVE' ? null : 'Stopped by a person.',
+        restorationState: restore, createdBy: 'fixture', createdAt: iso(now), updatedAt: iso(now), phase, finishedAt: phase === 'FINISHED' ? iso(now) : null },
+      progress: { matchingResults: 2, timeBudgetSeconds: 7200, trialSeconds: 60, setup: status === 'ACTIVE' ? { replicas: 1, cpuMillicores: 750 } : null, setupReason: null, waitingReason: null, waitingSince: null },
+      trials: [{ candidateIndex: 1, trialIndex: 1, runId: RUN, outcome: 'PASS' }, { candidateIndex: 1, trialIndex: 2, runId: RUN, outcome: 'FAIL' }, { candidateIndex: 1, trialIndex: 3, runId: RUN, outcome: 'PASS' },
+        { candidateIndex: 2, trialIndex: 1, runId: RUN, outcome: 'PASS' }, { candidateIndex: 2, trialIndex: 2, runId: null, outcome: null }],
       policy: { minCpuMillicores: 250, maxCpuMillicores: 1000, cpuStepMillicores: 250, minReplicas: 1, maxReplicas: 3, replicaStep: 1, requiredLoadRate: 50, maximumCandidates: 6 },
-      candidates: [], rankedFeasible: [],
+      candidates: [{ candidateIndex: 1, spec: { replicas: 2, cpuMillicores: 500 }, testedLoadRate: 50, rolloutSucceeded: true, verdict: 'PASS', measuredP95LatencyMs: 182.4, measuredErrorRatio: 0.001, evidenceId: RUN, selectionReason: 'Original', note: null }], rankedFeasible: [],
       workloadSession: { id: 'workload', workloadUid: 'uid', scope: { namespace: 'shop-staging', deployment: 'catalog', container: 'app' }, originalFields: { replicas: 2, cpuRequestMillicores: 500 },
         appliedFields: { replicas: 1, cpuRequestMillicores: 750 }, originalMemoryRequest: null, originalMemoryLimit: null, mutationState: 'APPLIED', restorationState: restore, conflictReason: null } });
   }
@@ -322,9 +327,13 @@ try {
   // Optimization: asks first, then keeps watching until the platform reports the restore.
   await open({}, `optimization=${OPTIMIZATION}`);
   await waitFor(() => evalExpr(`Boolean(${button('Stop & restore')})`), 'optimization loaded');
+  await has(/Testing setup 2: 1× 750 mCPU, test 2\./);
+  await has(/1 of up to 6 setups finished/);
+  assert.match(await text(), /Pass, Fail, Pass/);
+  await shot('optimization-progress');
   await evalExpr(`(() => { const stop = ${button('Stop & restore')}; stop.focus(); stop.click(); })()`);
   await waitFor(async () => await active() === 'Keep running', 'focus on Keep running');
-  assert.match(await text(), /original settings \(2× 500 mCPU\) are restored/);
+  assert.match(await text(), /running test is stopped and the original settings \(2× 500 mCPU\) are restored/);
   await shot('optimization-confirm');
   await key('Escape');
   await waitFor(async () => await active() === 'Stop & restore', 'focus back on Stop & restore');
@@ -336,7 +345,14 @@ try {
   assert.equal(optimizationStops, 1);
   assert.match(await text(), /Restore: Pending/i);
   await shot('optimization-restoring');
-  optimization = { ...optimization, summaryRestore: 'RESTORED', restore: 'RESTORED' };
+  // Someone else changed the service: the page says so, and a person can ask to check again.
+  optimization = { ...optimization, phase: 'FINISHED', restore: 'DRIFT_DETECTED' };
+  await has(/The original settings were not restored/, 'drift notice', 8000);
+  await shot('optimization-drift');
+  await evalExpr(`${button('Check again')}.click()`);
+  await has(/Original settings not confirmed yet/);
+  assert.equal(optimizationRetries, 1);
+  optimization = { ...optimization, phase: 'FINISHED', restore: 'RESTORED' };
   await has(/Restore: Restored/i, 'restore outcome', 8000);
   assert.doesNotMatch(await text(), /not confirmed yet/);
 

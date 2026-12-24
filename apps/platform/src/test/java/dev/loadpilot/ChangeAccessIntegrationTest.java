@@ -135,7 +135,7 @@ class ChangeAccessIntegrationTest {
         save("change-token", 0).andExpect(status().isOk());
         try (var port = adapter.openPort(target.id(), NAMESPACE, "app-1", "app", "dep-uid-1")) {
             var session = workloads.acquireAndSnapshot(target.id(), "test", 600, port, "admin");
-            var applied = workloads.applyCandidate(session.id(), session.fencingGeneration(), ControlledFields.coupled(3, 250), port, "admin");
+            var applied = WorkloadSteps.apply(workloads, session.id(), session.fencingGeneration(), ControlledFields.coupled(3, 250), port, "admin");
             assertThat(applied.mutationState()).isEqualTo(MutationState.APPLIED);
             assertThat(List.of(cluster.replicas, cluster.cpuRequest, cluster.cpuLimit, cluster.memory)).isEqualTo(List.of(3, "250m", "250m", "256Mi"));
 
@@ -145,7 +145,7 @@ class ChangeAccessIntegrationTest {
             cluster.accountUid = "another-account";
             save("change-token", 2).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CHANGE_ACCESS_IN_USE"));
 
-            var restored = workloads.restore(session.id(), session.fencingGeneration(), port, "admin");
+            var restored = WorkloadSteps.restore(workloads, session.id(), session.fencingGeneration(), port, "admin");
             assertThat(restored.restorationState()).isEqualTo(RestorationState.RESTORED);
         }
         assertThat(List.of(cluster.replicas, cluster.cpuRequest, cluster.cpuLimit, cluster.memory)).isEqualTo(List.of(2, "500m", "500m", "256Mi"));

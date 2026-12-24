@@ -79,6 +79,9 @@ public class ReportService {
         OffsetDateTime runCreatedAt = db.queryForObject(
                 "SELECT created_at FROM experiment_run WHERE id = ?", OffsetDateTime.class, runId);
         var wkIds = db.queryForList("""
+                SELECT o.workload_session_id FROM optimization_trial t JOIN optimization_session o ON o.id = t.session_id WHERE t.run_id = ?
+                """, UUID.class, runId);
+        if (wkIds.isEmpty()) wkIds = db.queryForList("""
                 SELECT id FROM workload_mutation_session
                 WHERE target_id = ?
                   AND (restoration_state NOT IN ('NOT_REQUIRED', 'RESTORED') OR created_at >= ?)

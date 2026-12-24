@@ -26,8 +26,11 @@ public final class OptimizationModels {
         NO_FEASIBLE_CANDIDATE,
         STAGNATION_REACHED,
         BUDGET_EXHAUSTED,
-        CANCELLED
+        CANCELLED,
+        INTERRUPTED
     }
+
+    public enum Phase { PREPARING, CHANGING, MEASURING, RESTORING, FINISHED }
 
     public record Policy(
             int minCpuMillicores,
@@ -84,6 +87,11 @@ public final class OptimizationModels {
         public int totalAllocatedCpuMillicores(CandidateSpec spec) {
             int perReplica = spec.cpuMillicores() + (sidecarAccounting == SidecarAccounting.INCLUDE_FIXED_SIDECARS ? fixedSidecarCpuMillicores : 0);
             return Math.multiplyExact(spec.replicas(), perReplica);
+        }
+
+        /** How many different setups the bounds allow. */
+        public int setups() {
+            return ((maxCpuMillicores - minCpuMillicores) / cpuStepMillicores + 1) * ((maxReplicas - minReplicas) / replicaStep + 1);
         }
 
         public boolean inBounds(CandidateSpec spec) {

@@ -94,6 +94,13 @@ public class RunIntents {
         if (!Boolean.TRUE.equals(request.repeat()) && priorSnapshotRun != null)
             throw new ExperimentDrafts.Problem(409, "This snapshot already has a run. Retry its original start key or review a new draft revision.");
         verifyScope(input);
+        // While an optimization changes a service, only its own tests may measure it.
+        if (Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM workload_mutation_session w WHERE w.namespace=? AND w.deployment=? AND w.restoration_state<>'RESTORED'
+                    AND NOT EXISTS (SELECT 1 FROM optimization_session o JOIN optimization_trial t ON t.session_id=o.id
+                        WHERE o.workload_session_id=w.id AND o.status='ACTIVE' AND t.request_key=?))
+                """, Boolean.class, input.target().namespace(), input.target().deployment(), request.requestKey())))
+            throw new ExperimentDrafts.Problem(409, "Loadpilot is changing this service. Wait until its original settings are restored.");
         if(hasActiveOrUnresolvedRun(input.target().id()))
             throw new ExperimentDrafts.Problem(409, "This target already has an active or unresolved run.");
         if (request.displayName() != null && request.displayName().codePoints().anyMatch(Character::isISOControl))

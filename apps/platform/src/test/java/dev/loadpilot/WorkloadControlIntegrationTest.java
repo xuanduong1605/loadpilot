@@ -46,18 +46,24 @@ class WorkloadControlIntegrationTest {
         Map<String, String> unrelated = new LinkedHashMap<>(Map.of("team", "payments", "release", "v1"));
         boolean failInspect = false;
         boolean simulateRolloutFailure = false;
+        int oldPods = 0;
+        int patches = 0;
+        Runnable beforePatch = () -> {};
+        Runnable afterPatch = () -> {};
 
         @Override
         public WorkloadState inspect(WorkloadScope scope) {
             if (failInspect) throw new IllegalStateException("Cluster API unreachable");
             return new WorkloadState(uid, rv, generation, observedGeneration, fields,
-                    memoryRequest, memoryLimit, fields.replicas(), readyReplicas, readyReplicas,
+                    memoryRequest, memoryLimit, fields.replicas(), readyReplicas, readyReplicas, fields.replicas() + oldPods,
                     hpaManaged, gitOps, Map.copyOf(unrelated));
         }
 
         @Override
         public PatchReceipt patchControlledFields(WorkloadScope scope, String expectedUid, ControlledFields desired) {
             if (!Objects.equals(uid, expectedUid)) throw new IllegalStateException("UID mismatch");
+            beforePatch.run();
+            this.patches++;
             this.fields = desired;
             this.generation++;
             this.rv = String.valueOf(Integer.parseInt(rv) + 1);
@@ -68,6 +74,7 @@ class WorkloadControlIntegrationTest {
                 this.observedGeneration = this.generation;
                 this.readyReplicas = 0; // Rollout stuck
             }
+            afterPatch.run();
             return new PatchReceipt(uid, rv, generation);
         }
     }
@@ -88,18 +95,18 @@ class WorkloadControlIntegrationTest {
                 .hasMessageContaining("owned by another");
 
         // Stale fencing generation rejected
-        assertThatThrownBy(() -> workloads.applyCandidate(session.id(), 999L, ControlledFields.coupled(3, 750), port, "admin"))
+        assertThatThrownBy(() -> WorkloadSteps.apply(workloads, session.id(), 999L, ControlledFields.coupled(3, 750), port, "admin"))
                 .isInstanceOf(ExperimentDrafts.Problem.class)
                 .hasMessageContaining("fencing");
 
         // Simulate unrelated external edit (annotation) while candidate is applied
-        var applied = workloads.applyCandidate(session.id(), 1L, ControlledFields.coupled(3, 750), port, "admin");
+        var applied = WorkloadSteps.apply(workloads, session.id(), 1L, ControlledFields.coupled(3, 750), port, "admin");
         assertThat(applied.mutationState()).isEqualTo(MutationState.APPLIED);
         assertThat(applied.restorationState()).isEqualTo(RestorationState.PENDING);
         port.unrelated.put("external-note", "keep-me");
 
         // Restore original controlled fields -> preserves memory and unrelated annotation, verifies readiness, releases lease
-        var restored = workloads.restore(session.id(), 1L, port, "admin");
+        var restored = WorkloadSteps.restore(workloads, session.id(), 1L, port, "admin");
         assertThat(restored.restorationState()).isEqualTo(RestorationState.RESTORED);
         assertThat(port.fields).isEqualTo(new ControlledFields(2, 500, 500));
         assertThat(port.memoryRequest).isEqualTo("256Mi");
@@ -133,11 +140,11 @@ class WorkloadControlIntegrationTest {
         var target = createTarget();
         var port = new FakeWorkloadPort();
         var session = workloads.acquireAndSnapshot(target.id(), "controller-a", 60, port, "admin");
-        workloads.applyCandidate(session.id(), 1L, ControlledFields.coupled(3, 750), port, "admin");
+        WorkloadSteps.apply(workloads, session.id(), 1L, ControlledFields.coupled(3, 750), port, "admin");
 
         // 1. Offline API during restore -> stays PENDING and RECOVERY_LOCKED
         port.failInspect = true;
-        var offline = workloads.restore(session.id(), 1L, port, "admin");
+        var offline = WorkloadSteps.restore(workloads, session.id(), 1L, port, "admin");
         assertThat(offline.restorationState()).isEqualTo(RestorationState.PENDING);
         assertThat(workloads.getLease(target.id()).status()).isEqualTo(LeaseStatus.RECOVERY_LOCKED);
 
@@ -150,7 +157,7 @@ class WorkloadControlIntegrationTest {
 
         // 2. External controlled-field drift -> DRIFT_DETECTED, refuses to overwrite external edit!
         port.fields = new ControlledFields(5, 1000, 1000);
-        var drifted = workloads.restore(session.id(), 1L, port, "admin");
+        var drifted = WorkloadSteps.restore(workloads, session.id(), 1L, port, "admin");
         assertThat(drifted.restorationState()).isEqualTo(RestorationState.DRIFT_DETECTED);
         assertThat(port.fields).isEqualTo(new ControlledFields(5, 1000, 1000)); // External edit NOT overwritten!
         assertThat(workloads.getLease(target.id()).status()).isEqualTo(LeaseStatus.RECOVERY_LOCKED);
@@ -163,17 +170,55 @@ class WorkloadControlIntegrationTest {
         port.simulateRolloutFailure = true;
 
         var session = workloads.acquireAndSnapshot(target.id(), "controller-a", 300, port, "admin");
-        var failedRollout = workloads.applyCandidate(session.id(), 1L, ControlledFields.coupled(4, 1000), port, "admin");
+        var failedRollout = WorkloadSteps.apply(workloads, session.id(), 1L, ControlledFields.coupled(4, 1000), port, "admin");
         assertThat(failedRollout.mutationState()).isEqualTo(MutationState.ROLLOUT_FAILED);
         assertThat(failedRollout.restorationState()).isEqualTo(RestorationState.PENDING);
 
         // UID mismatch prevents blind restore
         port.simulateRolloutFailure = false;
         port.uid = "dep-uid-recreated";
-        var uidMismatch = workloads.restore(session.id(), 1L, port, "admin");
+        var uidMismatch = WorkloadSteps.restore(workloads, session.id(), 1L, port, "admin");
         assertThat(uidMismatch.restorationState()).isEqualTo(RestorationState.FAILED);
         assertThat(uidMismatch.conflictReason()).contains("UID changed");
         assertThat(workloads.getLease(target.id()).status()).isEqualTo(LeaseStatus.RECOVERY_LOCKED);
+    }
+
+    @Test
+    void anOldPodStillServingOrAnUnreadyServiceIsNotReady() {
+        var target = createTarget();
+        var port = new FakeWorkloadPort();
+        port.readyReplicas = 1;
+        assertThatThrownBy(() -> workloads.acquireAndSnapshot(target.id(), "controller-a", 300, port, "admin")).hasMessageContaining("not fully ready");
+        port.readyReplicas = 2;
+        var session = workloads.acquireAndSnapshot(target.id(), "controller-a", 300, port, "admin");
+        port.oldPods = 1;
+        workloads.beginCandidate(session.id(), 1L, ControlledFields.coupled(3, 750), port, "admin");
+        assertThat(workloads.confirmCandidate(session.id(), 1L, port, "admin", java.time.Duration.ofMinutes(5)).mutationState()).isEqualTo(MutationState.APPLYING);
+        port.oldPods = 0;
+        assertThat(workloads.confirmCandidate(session.id(), 1L, port, "admin", java.time.Duration.ofMinutes(5)).mutationState()).isEqualTo(MutationState.APPLIED);
+    }
+
+    @Test
+    void oneDeploymentRegisteredTwiceHasOneOwner() {
+        var first = createTarget();
+        var second = targets.create(new TargetInput("Twin " + UUID.randomUUID(), "http://twin.local:8080", "STAGING",
+                first.namespace(), first.deployment(), "app", "cred-ref", "prom-ref", null), "admin");
+        var port = new FakeWorkloadPort();
+        workloads.acquireAndSnapshot(first.id(), "controller-a", 300, port, "admin");
+        assertThatThrownBy(() -> workloads.acquireAndSnapshot(second.id(), "controller-a", 300, port, "admin")).hasMessageContaining("another registered service");
+    }
+
+    @Test
+    void aRecreatedDeploymentThatAlreadyRunsTheOriginalSettingsNeedsNoChange() {
+        var target = createTarget();
+        var port = new FakeWorkloadPort();
+        var session = workloads.acquireAndSnapshot(target.id(), "controller-a", 300, port, "admin");
+        WorkloadSteps.apply(workloads, session.id(), 1L, ControlledFields.coupled(3, 750), port, "admin");
+        port.uid = "dep-uid-recreated";
+        port.fields = new ControlledFields(2, 500, 500);
+        port.readyReplicas = 2;
+        assertThat(WorkloadSteps.restore(workloads, session.id(), 1L, port, "admin").restorationState()).isEqualTo(RestorationState.RESTORED);
+        assertThat(port.patches).isEqualTo(1);
     }
 
     private Target createTarget() {

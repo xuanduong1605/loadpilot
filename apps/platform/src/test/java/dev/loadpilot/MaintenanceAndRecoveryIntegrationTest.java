@@ -76,7 +76,7 @@ class MaintenanceAndRecoveryIntegrationTest {
         // 5. Simulate unresolved workload mutation and run startup reconciliation -> elevates ACTIVE lease to RECOVERY_LOCKED
         var port = new WorkloadControlIntegrationTest.FakeWorkloadPort();
         var wk = workloads.acquireAndSnapshot(snap.inputs().target().id(), "crashed-ctrl", 300, port, "admin");
-        workloads.applyCandidate(wk.id(), wk.fencingGeneration(), ControlledFields.coupled(3, 750), port, "admin");
+        WorkloadSteps.apply(workloads, wk.id(), wk.fencingGeneration(), ControlledFields.coupled(3, 750), port, "admin");
         assertThat(workloads.getLease(snap.inputs().target().id()).status()).isEqualTo(LeaseStatus.ACTIVE);
 
         var reconciled = maintenance.reconcileOnStartup();
