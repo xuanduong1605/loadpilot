@@ -121,6 +121,16 @@ public final class ReportExporter {
             row(sb, "generator", "peak_allocated_vus", num(generator.peakAllocatedVUs()), "count", "", "");
             row(sb, "generator", "vu_limit_reached", str(generator.vuLimitReached()), "", "", "");
         }
+        if (doc.endpoints() != null) {
+            for (var e : doc.endpoints()) {
+                row(sb, "endpoint", e.name(), num(e.requests()), "requests", "", "");
+                row(sb, "endpoint", e.name(), num(e.failed()), "failed requests", "", "");
+                row(sb, "endpoint", e.name(), num(e.p50LatencyMs()), "p50 ms", "", "");
+                row(sb, "endpoint", e.name(), num(e.p95LatencyMs()), "p95 ms", "", "");
+                row(sb, "endpoint", e.name(), num(e.p99LatencyMs()), "p99 ms", "", "");
+                row(sb, "endpoint", e.name(), num(e.maximumLatencyMs()), "max ms", "", "");
+            }
+        }
         if (doc.conditions() != null) {
             for (SloVerdict.ConditionResult c : doc.conditions()) {
                 row(sb, "slo_condition", c.metric(), num(c.actualValue()), c.unit(), c.status().name(),
@@ -174,6 +184,17 @@ public final class ReportExporter {
         htmlRow(sb, "Load Generator Health", generator == null ? "Not measured" : generator.state().name() + " — " + str(generator.reason())
                 + (Boolean.TRUE.equals(generator.vuLimitReached()) ? " Virtual user limit reached." : ""));
         sb.append("</tbody></table></section>");
+
+        if (doc.endpoints() != null) {
+            sb.append("<section><h2>Results by Request</h2><table><thead><tr><th>Request</th><th>Requests</th><th>Failed</th><th>p50 ms</th><th>p95 ms</th><th>p99 ms</th><th>Max ms</th></tr></thead><tbody>");
+            for (var e : doc.endpoints()) {
+                sb.append("<tr>");
+                for (Object cell : new Object[]{e.name(), e.requests(), e.failed(), display(e.p50LatencyMs()), display(e.p95LatencyMs()), display(e.p99LatencyMs()), display(e.maximumLatencyMs())})
+                    sb.append("<td>").append(escapeHtml(String.valueOf(cell))).append("</td>");
+                sb.append("</tr>");
+            }
+            sb.append("</tbody></table></section>");
+        }
 
         if (doc.conditions() != null && !doc.conditions().isEmpty()) {
             sb.append("<section><h2>SLO Conditions</h2><table><thead><tr><th>Condition</th><th>Observed</th><th>Threshold</th><th>Source</th><th>Status</th></tr></thead><tbody>");

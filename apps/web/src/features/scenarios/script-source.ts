@@ -29,7 +29,7 @@ export function renderScript(baseUrl: string, requests: ScriptRequest[], timeout
     const name = single ? 'response' : `response${index + 1}`;
     const label = single ? 'expected HTTP status' : `request ${index + 1} expected HTTP status`;
     const condition = request.expectedStatus === null ? 'r.status >= 200 && r.status < 400' : `r.status === ${request.expectedStatus}`;
-    lines.push(`  const ${name} = http.${request.method.toLowerCase()}(${JSON.stringify(requestUrl(baseUrl, request.path))}, { timeout: ${timeoutMs}, redirects: 0 });`);
+    lines.push(`  const ${name} = http.${request.method.toLowerCase()}(${JSON.stringify(requestUrl(baseUrl, request.path))}, { timeout: ${timeoutMs}, redirects: 0, tags: { name: ${JSON.stringify(`${request.method} ${new URL(requestUrl(baseUrl, request.path)).pathname}`)} } });`);
     lines.push(`  check(${name}, { '${label}': (r) => ${condition} });`);
   });
   return `${[...lines, '}'].join('\n')}\n`;

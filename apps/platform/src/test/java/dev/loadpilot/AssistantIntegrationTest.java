@@ -416,7 +416,7 @@ class AssistantIntegrationTest {
         mvc.perform(scriptDraft(goal, target, 750)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.method").value("GET"))
                 .andExpect(jsonPath("$.expectedStatus").value(204))
-                .andExpect(jsonPath("$.source", containsString("http.get(\"https://draft-fixture.invalid/health\", { timeout: 750, redirects: 0 })")))
+                .andExpect(jsonPath("$.source", containsString("http.get(\"https://draft-fixture.invalid/health\", { timeout: 750, redirects: 0, tags: { name: \"GET /health\" } })")))
                 .andExpect(jsonPath("$.source", containsString("r.status === 204")))
                 .andExpect(jsonPath("$.review.policyVersion").value("static-review-v1"))
                 .andExpect(jsonPath("$.review.policyAccepted").value(true))
@@ -471,8 +471,8 @@ class AssistantIntegrationTest {
                 .andExpect(jsonPath("$.executionReview.policyAccepted").value(true)).andReturn().getResponse();
         String source = json.readTree(response.getContentAsString()).path("source").asText();
         assertThat(source).contains(
-                "http.head(\"https://draft-fixture.invalid/catalog/status\", { timeout: 750, redirects: 0 })",
-                "r.status === 204", "http.get(\"https://draft-fixture.invalid/catalog/items\", { timeout: 750, redirects: 0 })", "r.status === 200");
+                "http.head(\"https://draft-fixture.invalid/catalog/status\", { timeout: 750, redirects: 0, tags: { name: \"HEAD /catalog/status\" } })",
+                "r.status === 204", "http.get(\"https://draft-fixture.invalid/catalog/items\", { timeout: 750, redirects: 0, tags: { name: \"GET /catalog/items\" } })", "r.status === 200");
         assertThat(source.indexOf("http.head")).isLessThan(source.indexOf("http.get"));
         assertThat(db.queryForObject("SELECT count(*) FROM scenario_version", Long.class)).isEqualTo(scripts);
         verify(provider).proposeScript(eq(goal), argThat(schema -> schema.at("/properties/steps/maxItems").asInt() == 2

@@ -48,6 +48,7 @@ export type VerdictView = {
     checksFailed?: number | null;
     captureNote?: string | null;
     generatorHealth?: GeneratorHealth | null;
+    endpoints?: { name: string; requests: number; failed: number; p50LatencyMs: number | null; p95LatencyMs: number | null; p99LatencyMs: number | null; maximumLatencyMs: number | null }[] | null;
   } | null;
   evaluation: {
     outcome: string;
@@ -437,6 +438,36 @@ export function SloVerdictCard({
                 </tbody>
               </table>
             </div>
+
+            {ev?.endpoints && ev.endpoints.length > 0 && (
+              <div className={runStyles.tableWrap}>
+                <table className={runStyles.verdictTable} aria-label="Results by request">
+                  <thead>
+                    <tr>
+                      <th>Request</th>
+                      <th>Requests</th>
+                      <th>Failed</th>
+                      <th>p50</th>
+                      <th>p95</th>
+                      <th>p99</th>
+                      <th>Max</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ev.endpoints.map(endpoint => (
+                      <tr key={endpoint.name}>
+                        <td><span className={runStyles.condLabel}>{endpoint.name}</span></td>
+                        <td className={runStyles.metricCell}>{fmtNum(endpoint.requests, 0)}</td>
+                        <td className={runStyles.metricCell}>{fmtNum(endpoint.failed, 0)}</td>
+                        {[endpoint.p50LatencyMs, endpoint.p95LatencyMs, endpoint.p99LatencyMs, endpoint.maximumLatencyMs].map((value, index) => (
+                          <td key={index} className={runStyles.metricCell}>{value == null ? '—' : `${fmtNum(value)} ms`}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
 
             <details className={runStyles.cardDisclosure}>
               <summary className={runStyles.cardDisclosureSummary}>

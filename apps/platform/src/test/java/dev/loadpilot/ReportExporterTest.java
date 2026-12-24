@@ -2,6 +2,7 @@ package dev.loadpilot;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import dev.loadpilot.measurements.EndpointResult;
 import dev.loadpilot.measurements.SloVerdict;
 import dev.loadpilot.reporting.*;
 import dev.loadpilot.reporting.ReportModels.ReportDocument;
@@ -85,6 +86,14 @@ class ReportExporterTest {
         assertThat(ReportExporter.sanitizeCsvCell("-3+3")).isEqualTo("'-3+3");
         assertThat(ReportExporter.sanitizeCsvCell("@SUM(A1)")).isEqualTo("'@SUM(A1)");
         assertThat(ReportExporter.sanitizeCsvCell("normal, \"quoted\"")).isEqualTo("\"normal, \"\"quoted\"\"\"");
+
+        assertThat(html).doesNotContain("Results by Request");
+        var tree = (com.fasterxml.jackson.databind.node.ObjectNode) JSON.valueToTree(doc);
+        tree.set("endpoints", JSON.valueToTree(List.of(new EndpointResult("GET /<b>{id}", 590, 2, 10d, 20d, 30.5, 40d),
+                new EndpointResult(EndpointResult.OTHER, 10, 0, null, null, null, null))));
+        var named = JSON.convertValue(tree, ReportDocument.class);
+        assertThat(ReportExporter.toHtml(named)).contains("Results by Request", "GET /&lt;b&gt;{id}", "30.5", "Other requests").doesNotContain("GET /<b>");
+        assertThat(ReportExporter.toCsv(named)).contains("endpoint,GET /<b>{id},590,requests", "endpoint,GET /<b>{id},30.5,p99 ms", "endpoint,Other requests,10,requests");
 
         String raw = "Basic dXNlcjpwYXNzMTIzNDU= sk-liveSecretKey1234567890 ghp_1234567890abcdefghij1234 xoxb-123456-abcdef Authorization: CustomTokenValue99";
         String redacted = ReportExporter.redactSecrets(raw);

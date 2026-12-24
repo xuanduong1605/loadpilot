@@ -66,8 +66,9 @@ class StartFlowIntegrationTest {
  @AfterEach void cleanup(){
   try{for(UUID id:owned){helper.closeObservationFixture(id);db.update("UPDATE experiment_start_workflow SET state='HALTED',reason='STOP_REQUESTED',lease_token=NULL,lease_until=NULL WHERE run_id=? AND state IN ('QUEUED','DISPATCHING')",id);}}finally{if(server!=null)server.close();}
  }
- RunIntents.Start input() throws Exception {
-  var request=helper.runRequest("export default function(){}",60);UUID target=snapshots.get(request.snapshotId()).inputs().target().id();
+ RunIntents.Start input() throws Exception { return input("export default function(){}"); }
+ RunIntents.Start input(String source) throws Exception {
+  var request=helper.runRequest(source,60);UUID target=snapshots.get(request.snapshotId()).inputs().target().id();
   var store=mock(ConnectionStore.class);when(store.view(target)).thenReturn(new ConnectionStore.View(1,server.origin(),server.ca,true,"","",false,null));when(store.kubernetesMaterial(target)).thenReturn(new ConnectionStore.KubernetesMaterial(1,server.origin(),server.ca,"fixture-token"));
   String config=json.writeValueAsString(List.of(Map.of("targetId",target.toString(),"connectionRevision",1,"origin",server.origin(),"addresses",List.of("127.0.0.1"),"namespace","loadpilot-runners","operations",List.of("READ","STOP","PREPARE","ACTIVATE","METRICS","RECOVER","RUNTIME","PROBE_READ"))));
   var real=new ExecutionClusterClients(config,json,store);
@@ -229,16 +230,19 @@ class StartFlowIntegrationTest {
   verifyNoInteractions(clients);
  }
  @Test void theVerdictUsesTheWindowMeasuredByK6WithoutReadingThePodLog() throws Exception {
-  UUID id=start(input());processor.process(id);
+  UUID id=start(input("import http from 'k6/http';export default function(){http.get('https://fixture.invalid/items',{timeout:500,redirects:0,tags:{name:'GET /items'}});http.get('https://fixture.invalid/other',{timeout:500,redirects:0});}"));processor.process(id);
   var message=helper.finalMessage(runs.get(id),server.job).put("schemaVersion",K6TerminalSummary.SCHEMA).put("durationMs",1000);
   var measured=message.putObject("measured");measured.put("scenarioStart",Instant.now().toEpochMilli()).put("started",80).put("requests",80).put("failed",4).put("iterations",80).put("checksPassed",76).put("checksFailed",4).put("maximumVUs",3);
   measured.set("httpDurationMs",message.get("httpDurationMs").deepCopy());
+  measured.putArray("endpoints").addObject().put("requests",50).put("failed",3).put("p50",5).put("p95",8).put("p99",9).put("max",10);
   finishWorker(0,message.toString());
   monitorQueue.wake(id);assertThat(monitor.process(id)).isTrue();
   // The fixture worker ends after a moment, so the window is short: measured, but not enough for a verdict.
   mvc.perform(get("/api/experiments/runs/"+id+"/verdict")).andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("INSUFFICIENT_DATA"))
      .andExpect(jsonPath("$.evidence.source").value("k6 summary (post-warm-up)")).andExpect(jsonPath("$.evidence.totalRequests").value(80)).andExpect(jsonPath("$.evidence.failedRequests").value(4))
-     .andExpect(jsonPath("$.evidence.checksPassed").value(76));
+     .andExpect(jsonPath("$.evidence.checksPassed").value(76))
+     .andExpect(jsonPath("$.evidence.endpoints[0].name").value("GET /items")).andExpect(jsonPath("$.evidence.endpoints[0].p95LatencyMs").value(8.0))
+     .andExpect(jsonPath("$.evidence.endpoints[1].name").value("Other requests")).andExpect(jsonPath("$.evidence.endpoints[1].requests").value(30)).andExpect(jsonPath("$.evidence.endpoints[1].failed").value(1)).andExpect(jsonPath("$.evidence.endpoints[1].p95LatencyMs").isEmpty());
   verify(clients,never()).openCompletedWorkerLogs(any(),any(),any());
  }
  @Test void workerFailureWithoutSummaryKeepsTerminationEvidenceAndFinishesCleanup() throws Exception {

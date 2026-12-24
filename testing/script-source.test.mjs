@@ -22,7 +22,7 @@ test('generated scripts pass the execution policy', { skip: !hasValidator() }, (
     { method: 'GET', path: '/products', expectedStatus: 200 },
     { method: 'HEAD', path: '/ready', expectedStatus: null },
   ], 2000);
-  assert.match(source, /http\.get\("http:\/\/192\.0\.2\.2:8081\/products", \{ timeout: 2000, redirects: 0 \}\)/);
+  assert.match(source, /http\.get\("http:\/\/192\.0\.2\.2:8081\/products", \{ timeout: 2000, redirects: 0, tags: \{ name: "GET \/products" \} \}\)/);
   assert.deepEqual(validateExecution({ source, targetUrl, requestTimeoutMs: 2000 }).findings, []);
   assert.deepEqual(scriptOrigins(source), ['http://192.0.2.2:8081']);
 });

@@ -2,6 +2,7 @@ package dev.loadpilot.measurements;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -43,7 +44,8 @@ public record MeasurementEvidence(
         @JsonInclude(JsonInclude.Include.NON_NULL) Long checksPassed,
         @JsonInclude(JsonInclude.Include.NON_NULL) Long checksFailed,
         @JsonInclude(JsonInclude.Include.NON_NULL) String captureNote,
-        @JsonInclude(JsonInclude.Include.NON_NULL) GeneratorHealth generatorHealth
+        @JsonInclude(JsonInclude.Include.NON_NULL) GeneratorHealth generatorHealth,
+        @JsonInclude(JsonInclude.Include.NON_NULL) List<EndpointResult> endpoints
 ) {
     public MeasurementEvidence(
             UUID runId, UUID attemptId, UUID shardId, UUID snapshotId,
@@ -60,7 +62,7 @@ public record MeasurementEvidence(
                 requestedLoadUnit, achievedLoadRate, totalRequests, failedRequests, iterations, droppedIterations,
                 generatorSaturated, generatorCpuUtilizationRatio, generatorMemoryUtilizationRatio,
                 p90LatencyMs, p95LatencyMs, p99LatencyMs, cpuUsageMillicores, memoryWorkingSetMiB,
-                resourceSource, resourceAvailable, resourceFresh, checksPassed, checksFailed, captureNote, null);
+                resourceSource, resourceAvailable, resourceFresh, checksPassed, checksFailed, captureNote, null, null);
     }
     public MeasurementEvidence(
             UUID runId, UUID attemptId, UUID shardId, UUID snapshotId,
@@ -85,7 +87,7 @@ public record MeasurementEvidence(
                 requestedLoadRate, requestedLoadUnit, achievedLoadRate, totalRequests, failedRequests, iterations,
                 droppedIterations, generatorSaturated, generatorCpuUtilizationRatio, generatorMemoryUtilizationRatio,
                 p90LatencyMs, p95LatencyMs, p99LatencyMs, cpuUsageMillicores, memoryWorkingSetMiB, diagnostic,
-                resourceAvailable, resourceFresh, checksPassed, checksFailed, captureNote, generatorHealth);
+                resourceAvailable, resourceFresh, checksPassed, checksFailed, captureNote, generatorHealth, endpoints);
     }
 
     /** Records measured generator usage. Only a measured overload marks the generator as saturated. */
@@ -96,7 +98,18 @@ public record MeasurementEvidence(
                 droppedIterations, generatorSaturated || health.state() == GeneratorHealth.State.OVERLOADED,
                 health.cpuRatio(), health.memoryRatio(),
                 p90LatencyMs, p95LatencyMs, p99LatencyMs, cpuUsageMillicores, memoryWorkingSetMiB, resourceSource,
-                resourceAvailable, resourceFresh, checksPassed, checksFailed, captureNote, health);
+                resourceAvailable, resourceFresh, checksPassed, checksFailed, captureNote, health, endpoints);
+    }
+
+    /** The rows add up to the run's requests. */
+    public MeasurementEvidence withEndpoints(List<EndpointResult> results) {
+        return new MeasurementEvidence(runId, attemptId, shardId, snapshotId, source, scope, windowStartAt,
+                windowEndAt, collectedAt, warmupExcluded, windowDurationSeconds, coverageRatio, freshnessSeconds,
+                requestedLoadRate, requestedLoadUnit, achievedLoadRate, totalRequests, failedRequests, iterations,
+                droppedIterations, generatorSaturated, generatorCpuUtilizationRatio, generatorMemoryUtilizationRatio,
+                p90LatencyMs, p95LatencyMs, p99LatencyMs, cpuUsageMillicores, memoryWorkingSetMiB, resourceSource,
+                resourceAvailable, resourceFresh, checksPassed, checksFailed, captureNote, generatorHealth,
+                results == null || results.isEmpty() ? null : List.copyOf(results));
     }
 
     public MeasurementEvidence withResourceWindow(Double maxCpuMillicores, Double maxMemoryWorkingSetMiB,
@@ -106,7 +119,7 @@ public record MeasurementEvidence(
                 requestedLoadRate, requestedLoadUnit, achievedLoadRate, totalRequests, failedRequests, iterations,
                 droppedIterations, generatorSaturated, generatorCpuUtilizationRatio, generatorMemoryUtilizationRatio,
                 p90LatencyMs, p95LatencyMs, p99LatencyMs, maxCpuMillicores, maxMemoryWorkingSetMiB, provenance,
-                available, fresh, checksPassed, checksFailed, captureNote, generatorHealth);
+                available, fresh, checksPassed, checksFailed, captureNote, generatorHealth, endpoints);
     }
 
     /** Total throughput N / T for T > 0, counting successful and failed requests including transport errors. */

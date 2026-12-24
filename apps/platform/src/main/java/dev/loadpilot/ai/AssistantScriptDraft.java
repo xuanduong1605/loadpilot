@@ -246,8 +246,9 @@ class AssistantScriptDraft {
             String name = checks.size() == 1 ? "response" : "response" + (index + 1);
             String label = checks.size() == 1 ? "expected HTTP status" : "request " + (index + 1) + " expected HTTP status";
             String condition = check.expectedStatus() == null ? "r.status >= 200 && r.status < 400" : "r.status === " + check.expectedStatus();
-            script.append("  const %s = http.%s(%s, { timeout: %d, redirects: 0 });\n".formatted(name,
-                    check.method().toLowerCase(Locale.ROOT), json.writeValueAsString(urls.get(index)), timeout));
+            script.append("  const %s = http.%s(%s, { timeout: %d, redirects: 0, tags: { name: %s } });\n".formatted(name,
+                    check.method().toLowerCase(Locale.ROOT), json.writeValueAsString(urls.get(index)), timeout,
+                    json.writeValueAsString(check.method() + " " + (URI.create(urls.get(index)).getRawPath().isEmpty() ? "/" : URI.create(urls.get(index)).getRawPath()))));
             script.append("  check(%s, { '%s': (r) => %s });\n".formatted(name, label, condition));
         }
         return script.append("}\n").toString();

@@ -5,6 +5,7 @@ import dev.loadpilot.integrations.k6.*;
 import dev.loadpilot.measurements.*;
 import io.kubernetes.client.openapi.models.V1Job;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -120,7 +121,8 @@ public class WorkerResultService {
         var summary = saved.evidence().summary();
         if (summary != null && summary.measured() != null) {
             persistWindow(run, inputs, reqRate, K6MeasuredPhase.window(summary, startedAt, finishedAt,
-                    inputs.settings().warmupSeconds(), inputs.measurementSeconds(), inputs.measurementRate()));
+                    inputs.settings().warmupSeconds(), inputs.measurementSeconds(), inputs.measurementRate()),
+                    K6MeasuredPhase.endpoints(summary, inputs.scenario().script().source()));
             return;
         }
         var arguments = job.getSpec().getTemplate().getSpec().getContainers().getFirst().getArgs();
@@ -168,13 +170,14 @@ public class WorkerResultService {
 
         persistWindow(run, inputs, reqRate, new K6MeasurementWindow(json).parse(
                 completedLogs, startedAt, finishedAt,
-                inputs.settings().warmupSeconds(), inputs.measurementSeconds()));
+                inputs.settings().warmupSeconds(), inputs.measurementSeconds()), null);
     }
 
-    private void persistWindow(RunIntents.Run run, ExperimentSnapshots.Inputs inputs, Double reqRate, K6MeasurementWindow.ParsedWindow parsed) {
+    private void persistWindow(RunIntents.Run run, ExperimentSnapshots.Inputs inputs, Double reqRate, K6MeasurementWindow.ParsedWindow parsed,
+                               List<EndpointResult> endpoints) {
         var evidence = parsed.toEvidence(
                 run.id(), run.attemptId(), run.shardId(), run.snapshotId(),
-                inputs.measurementSeconds(), reqRate, inputs.loadUnit(), Instant.now());
+                inputs.measurementSeconds(), reqRate, inputs.loadUnit(), Instant.now()).withEndpoints(parsed.complete() ? endpoints : null);
         if (inputs.sloPolicy().resourceConditions() != null && !inputs.sloPolicy().resourceConditions().isEmpty()) {
             ResourceWindowCollector.WindowSummary windowSummary = resourceCollector != null
                     ? resourceCollector.aggregateWindow(run.id(), run.attemptId(), inputs.target(),

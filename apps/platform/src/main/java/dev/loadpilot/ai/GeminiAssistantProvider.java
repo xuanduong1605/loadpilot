@@ -41,8 +41,10 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
               object (for example `const res = { status: 200, body: '{"ok":true}' };`).
             - Loadpilot run views, SLO verdicts, and reports record aggregate HTTP percentiles (overall p90/p95/p99),
               request counts, error ratio, and throughput across the measurement window—not per-check, per-endpoint,
-              or tag-grouped percentiles. Never claim that adding k6 request `tags` or custom metrics lets Loadpilot
-              isolate per-check percentiles in run or report views.
+              or tag-grouped percentiles. The one exception: requests with a literal `name` tag
+              (`tags: { name: 'GET /items' }`) are also listed separately with their own counts and percentiles on the run
+              page and in reports. The saved evidence you receive does not include those rows. Never claim that other
+              tags or custom metrics isolate per-check percentiles, and never combine percentiles of several requests.
             - For optimization or latency diagnosis, keep the same SLO policy and approved script by default. If
               per-check diagnosis is requested and saved evidence is aggregate-only, propose separately approved
               single-check diagnostic scripts or inspecting a verified external telemetry or trace source (such as
@@ -119,8 +121,8 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
             evidence-bound. When the supplied metrics only show a threshold
             breach without deeper system telemetry, keep findings minimal or return an empty findings array rather
             than speculating. Saved HTTP observations are aggregate percentiles across all requests in the window
-            (not per-check or tag-grouped percentiles); never advise k6 request tags to isolate per-check percentiles
-            in Loadpilot run or report views—propose separately approved endpoint-diagnostic scripts (clearly noting
+            (not per-check or tag-grouped percentiles). Requests with a literal `name` tag are listed separately on the
+            run page, but those rows are not in this evidence; never advise other tags for that—propose separately approved endpoint-diagnostic scripts (clearly noting
             any iterations/s vs. requests/s difference) or verified external traces/metrics instead.
             Keep each hypothesis and suggestedCheck concise (under 280 characters).
             """;

@@ -113,6 +113,11 @@ const server = http.createServer((req, res) => {
   if (p === own + '/live-history') return sendJson({ runId: RUN, firstRunningAt: live ? iso(now - scene.startedAgo * 1000) : null, samples: live ? history() : [] });
   // The saved sample is deliberately older and healthier than the live reading.
   if (p === own + '/result') return sendJson({ runId: RUN, status: scene.status, verdict: 'UNEVALUATED', resultState: 'WAITING', result: null, partialHttp: live ? partial(now - 6000, 141.7, 0.0003) : null });
+  if (p === own + '/verdict' && scene.named) return sendJson({ runId: RUN, executionStatus: scene.status, outcome: 'PASS', algorithmVersion: 'slo-eval-v2', sha256: null, evaluatedAt: iso(now), grafanaUrl: null,
+    evidence: { source: 'k6 summary (post-warm-up)', scope: 'POST_WARMUP', warmupExcluded: true, requestedLoadRate: 50, requestedLoadUnit: 'iterations/s', achievedLoadRate: 50, totalRequests: 18000, failedRequests: 7, coverageRatio: 1, freshnessSeconds: 0, generatorSaturated: false,
+      endpoints: [{ name: 'GET /products/{id}', requests: 12000, failed: 2, p50LatencyMs: 21.4, p95LatencyMs: 88.25, p99LatencyMs: 140.1, maximumLatencyMs: 312 }, { name: 'Other requests', requests: 6000, failed: 5, p50LatencyMs: null, p95LatencyMs: null, p99LatencyMs: null, maximumLatencyMs: null }] },
+    evaluation: { outcome: 'PASS', totalThroughputRps: 50, successfulThroughputRps: 49.9, errorRatio: 0.0004, selectedLatencyPercentile: 'P95', selectedLatencyMs: 90, summary: 'All conditions passed.', conditions: [],
+      validity: { valid: true, reasons: [], sampleCount: 18000, coverageRatio: 1, freshnessSeconds: 0, generatorSaturated: false, achievedToRequestedRatio: 1 } } });
   if (p === own + '/verdict') return sendJson({ runId: RUN, executionStatus: scene.status, outcome: 'UNEVALUATED', evidence: null, evaluation: null });
   if (p === own + '/metrics') {
     if (scene.metricsDown) return sendJson({ code: 'UNAVAILABLE', message: 'Service temporarily unavailable.' }, 503);
@@ -300,6 +305,14 @@ try {
   await shot('finished');
   scene.metricsDown = false;
   await waitFor(async () => !/interrupted/.test(await text()), 'finished run recovered', 9000);
+
+  // Named requests are listed on their own; the rest has counts but no made-up percentiles.
+  await open({ status: 'COMPLETED', named: true });
+  await has(/GET \/products\/\{id\}/);
+  const rows = await evalExpr("[...document.querySelectorAll('table[aria-label=\"Results by request\"] tbody tr')].map(row => [...row.cells].map(cell => cell.textContent.trim()).join('|'))");
+  assert.deepEqual(rows, ['GET /products/{id}|12,000|2|21.4 ms|88.25 ms|140.1 ms|312 ms', 'Other requests|6,000|5|—|—|—|—']);
+  await evalExpr(`document.querySelector('table[aria-label="Results by request"]').scrollIntoView({ block: 'center' })`);
+  await shot('results-by-request');
 
   // 6. Stopping: focus goes to the safe choice, Escape returns it, and only a confirmed stop is sent.
   await open({});

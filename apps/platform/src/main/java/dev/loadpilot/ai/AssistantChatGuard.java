@@ -34,7 +34,7 @@ final class AssistantChatGuard {
             + "|(?:does\\s+not|doesn't|do\\s+not|don't|cannot|can't|will\\s+not|won't|no|not)\\s+(?:[a-z]+\\s+){0,3}(?:per[-\\s](?:check|endpoint|operation|request|tag)|tag[-\\s]grouped|by\\s+tag)"
             + "|loadpilot\\s+metric\\s+granularity\\s+note)");
     private static final String AGGREGATE_METRIC_NOTE =
-            "\n\n> **Loadpilot metric granularity note:** Loadpilot run views, SLO verdicts, and reports record aggregate HTTP percentiles (overall p90/p95/p99) across the measurement window—not per-check or tag-grouped percentiles. Keep the same SLO and approved script by default; to diagnose an individual check, run separately approved single-check endpoint-diagnostic scripts (noting any `iterations/s` vs. `requests/s` difference) or inspect a verified external telemetry or trace source.";
+            "\n\n> **Loadpilot metric granularity note:** Loadpilot run views, SLO verdicts, and reports record aggregate HTTP percentiles (overall p90/p95/p99) across the measurement window—not per-check or tag-grouped percentiles. Requests with a literal `name` tag are also listed separately on the run page and in reports; other tags give no breakdown. Keep the same SLO and approved script by default; to diagnose an individual check, run separately approved single-check endpoint-diagnostic scripts (noting any `iterations/s` vs. `requests/s` difference) or inspect a verified external telemetry or trace source.";
     private static final List<String> NON_SCRIPT_LANGUAGES = List.of("promql", "yaml", "yml", "json", "bash", "sh", "shell", "sql", "csv", "html", "xml", "text", "txt");
 
     private AssistantChatGuard() {}

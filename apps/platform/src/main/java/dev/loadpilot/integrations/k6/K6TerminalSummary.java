@@ -19,7 +19,9 @@ public final class K6TerminalSummary {
     public static final int MAX_BYTES=4096;
     public record DurationMs(Double min,Double max,Double avg,Double med,Double p90,Double p95,Double p99) {}
     /** Only requests of iterations that started inside the measurement window. */
-    public record Measured(Long scenarioStart,Long started,Long requests,Long failed,Long iterations,Long checksPassed,Long checksFailed,Long maximumVUs,DurationMs httpDurationMs) {}
+    public record Measured(Long scenarioStart,Long started,Long requests,Long failed,Long iterations,Long checksPassed,Long checksFailed,Long maximumVUs,DurationMs httpDurationMs,List<Endpoint> endpoints) {}
+    /** Same order as the request names in the approved script. */
+    public record Endpoint(long requests,long failed,Double p50,Double p95,Double p99,Double max) {}
     public record Summary(String schemaVersion,UUID runId,UUID attemptId,UUID shardId,String snapshotSha256,String scriptSha256,
                           Double durationMs,Long httpRequests,Double k6HttpFailureRate,Long iterations,Long droppedIterations,DurationMs httpDurationMs,
                           @JsonInclude(JsonInclude.Include.NON_NULL) Measured measured) {
@@ -62,11 +64,21 @@ public final class K6TerminalSummary {
             Measured measured=null;
             if(SCHEMA.equals(schema)) {
                 var part=root.get("measured");
-                fields(part,Set.of("scenarioStart","started","requests","failed","iterations","checksPassed","checksFailed","maximumVUs","httpDurationMs"));
+                fields(part,Set.of("scenarioStart","started","requests","failed","iterations","checksPassed","checksFailed","maximumVUs","httpDurationMs","endpoints"));
+                var endpoints=new ArrayList<Endpoint>();
+                require(part.get("endpoints").isArray() && part.get("endpoints").size()<=K6MeasuredPhase.MAXIMUM_ENDPOINTS);
+                for(var row:part.get("endpoints")) {
+                    fields(row,Set.of("requests","failed","p50","p95","p99","max"));
+                    var one=new Endpoint(count(row.get("requests")),count(row.get("failed")),number(row.get("p50"),ceiling),number(row.get("p95"),ceiling),number(row.get("p99"),ceiling),number(row.get("max"),ceiling));
+                    boolean measuredTimes=one.p50()!=null && one.p95()!=null && one.p99()!=null && one.max()!=null;
+                    require(one.failed()<=one.requests() && (one.requests()>0?measuredTimes && one.p50()<=one.p95() && one.p95()<=one.p99() && one.p99()<=one.max()
+                            :one.p50()==null && one.p95()==null && one.p99()==null && one.max()==null));
+                    endpoints.add(one);
+                }
                 Long own=count(part.get("requests"));
                 measured=new Measured(count(part.get("scenarioStart")),count(part.get("started")),own,count(part.get("failed")),count(part.get("iterations")),
                         count(part.get("checksPassed")),count(part.get("checksFailed")),count(part.get("maximumVUs")),
-                        own==null || own==0?null:durations(part.get("httpDurationMs"),ceiling));
+                        own==null || own==0?null:durations(part.get("httpDurationMs"),ceiling),List.copyOf(endpoints));
             }
             return new Summary(schema,ticket.runId(),ticket.attemptId(),ticket.shardId(),snapshot,script,duration,requests,failures,iterations,dropped,stats,measured);
         } catch(Exception invalid) {throw new IllegalArgumentException("Worker summary is missing, incomplete in transport, or cannot be verified.");}
@@ -96,7 +108,7 @@ public final class K6TerminalSummary {
     }
     private static void require(boolean value) {if(!value)throw new IllegalArgumentException();}
 
-    public static String summaryFunction(ObjectMapper json,RunDispatch.Ticket ticket,String snapshotHash,String scriptHash) {
+    public static String summaryFunction(ObjectMapper json,RunDispatch.Ticket ticket,String snapshotHash,String scriptHash,List<String> endpoints) {
         try {
             String identity=json.writeValueAsString(Map.of("schemaVersion",SCHEMA,"runId",ticket.runId().toString(),"attemptId",ticket.attemptId().toString(),"shardId",ticket.shardId().toString(),"snapshotSha256",snapshotHash,"scriptSha256",scriptHash));
             return """
@@ -119,7 +131,7 @@ public final class K6TerminalSummary {
                       %s
                       return { '%s': JSON.stringify(result) };
                     }
-                    """.formatted(identity,K6MeasuredPhase.summary(),PATH);
+                    """.formatted(identity,K6MeasuredPhase.summary(json.writeValueAsString(endpoints)),PATH);
         } catch(JsonProcessingException impossible) {throw new IllegalStateException("Cannot encode worker summary identity.");}
     }
 }

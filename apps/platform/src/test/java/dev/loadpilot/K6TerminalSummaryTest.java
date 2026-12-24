@@ -38,7 +38,13 @@ class K6TerminalSummaryTest {
         assertThatThrownBy(()->parser.parse(root.toString(),f.ticket(),job)).isInstanceOf(IllegalArgumentException.class);
         var part=root.putObject("measured");part.put("scenarioStart",1792000000000L).put("started",60).put("requests",60).put("failed",1).put("iterations",60).put("checksPassed",60).put("checksFailed",0).put("maximumVUs",2);
         part.set("httpDurationMs",root.get("httpDurationMs").deepCopy());
+        assertThatThrownBy(()->parser.parse(root.toString(),f.ticket(),job)).isInstanceOf(IllegalArgumentException.class);
+        var row=part.putArray("endpoints").addObject();row.put("requests",50).put("failed",1).put("p50",10.5).put("p95",20).put("p99",30).put("max",40);
         var result=parser.parse(root.toString(),f.ticket(),job);
+        assertThat(result.measured().endpoints()).containsExactly(new K6TerminalSummary.Endpoint(50,1,10.5,20d,30d,40d));
+        row.put("p95",50);assertThatThrownBy(()->parser.parse(root.toString(),f.ticket(),job)).isInstanceOf(IllegalArgumentException.class);
+        row.put("p95",20).put("failed",51);assertThatThrownBy(()->parser.parse(root.toString(),f.ticket(),job)).isInstanceOf(IllegalArgumentException.class);
+        row.put("failed",1);
         assertThat(result.measured().failed()).isEqualTo(1);assertThat(result.measured().httpDurationMs().p95()).isEqualTo(300);
         assertThat(parser.parse(json.writeValueAsString(result),f.ticket(),job)).isEqualTo(result);
         assertThat(json.writeValueAsString(parser.parse(message(f).toString(),f.ticket(),job))).doesNotContain("measured");

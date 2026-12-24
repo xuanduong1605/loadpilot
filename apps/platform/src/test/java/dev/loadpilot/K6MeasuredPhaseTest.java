@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.*;
 import com.sun.net.httpserver.HttpServer;
 import dev.loadpilot.experiments.*;
 import dev.loadpilot.integrations.k6.*;
+import dev.loadpilot.measurements.EndpointResult;
 import dev.loadpilot.scenarios.*;
 import java.net.*;
 import java.nio.file.*;
@@ -49,9 +50,9 @@ class K6MeasuredPhaseTest {
         assertThat(window(measured(10L, 10L, 11L, 10L), 20L, 0L, 150_000d, 50).complete()).isFalse();
         assertThat(window(measured(9L, 10L, 0L, 10L), 20L, 0L, 150_000d, 50).complete()).isFalse();
         assertThat(window(measured(30L, 30L, 0L, 30L), 20L, 0L, 150_000d, 50).complete()).isFalse();
-        var late = new K6TerminalSummary.Measured(POD.plusSeconds(900).toEpochMilli(), 1L, 1L, 0L, 1L, 0L, 0L, 1L, times());
+        var late = new K6TerminalSummary.Measured(POD.plusSeconds(900).toEpochMilli(), 1L, 1L, 0L, 1L, 0L, 0L, 1L, times(), List.of());
         assertThat(window(late, 1L, 0L, 150_000d, 50).complete()).isFalse();
-        var none = window(new K6TerminalSummary.Measured(POD.plusSeconds(1).toEpochMilli(), null, 0L, 0L, 0L, 0L, 0L, 5L, null), 0L, 0L, 150_000d, 50);
+        var none = window(new K6TerminalSummary.Measured(POD.plusSeconds(1).toEpochMilli(), null, 0L, 0L, 0L, 0L, 0L, 5L, null, List.of()), 0L, 0L, 150_000d, 50);
         assertThat(none.totalRequests()).isZero();
         assertThat(none.p95LatencyMs()).isNull();
     }
@@ -82,11 +83,14 @@ class K6MeasuredPhaseTest {
                     import http from 'k6/http';
                     import { check } from 'k6';
                     export default function () {
-                      const r = http.get('%s/ok', { timeout: 1000, redirects: 0 });
+                      const id = 1 + __ITER %% 3;
+                      const r = http.get(`%s/ok/${id}`, { timeout: 1000, redirects: 0, tags: { step: 'one', name: 'GET /ok/{id}?a=b&c' } });
                       check(r, { ok: (x) => x.status === 200 });
-                      if (__ITER %% 4 === 0) http.get('%s/fail', { timeout: 1000, redirects: 0 });
+                      if (__ITER %% 4 === 0) http.get('%s/fail', { timeout: 1000, redirects: 0, tags: { "name": "GET /fail" } });
+                      if (__ITER %% 5 === 0) http.head('%s/plain', { timeout: 1000, redirects: 0 });
+                      if (__ITER < 0) http.get('%s/never', { timeout: 1000, redirects: 0, tags: { name: 'GET /never' } });
                     }
-                    """.formatted(base, base);
+                    """.formatted(base, base, base, base);
             var started = Instant.now();
             var fixture = fixture(40, 5, 2, 3, source, started);
             var plan = plans.planner.construct(fixture.snapshot(), fixture.ticket(), plans.policy, plans.destination, started);
@@ -118,12 +122,72 @@ class K6MeasuredPhaseTest {
             assertThat(window.failedRequests()).isEqualTo(points.stream().filter(p -> p.path("metric").asText().equals("http_req_duration") && p.at("/data/tags/status").asText().equals("500")).count()).isPositive();
             assertThat(window.checksPassed()).isEqualTo(window.iterations());
             assertThat(window.droppedIterations()).isZero();
-            for (var pair : Map.of(.90, window.p90LatencyMs(), .95, window.p95LatencyMs(), .99, window.p99LatencyMs()).entrySet()) {
-                double at = pair.getKey() * (times.size() - 1);
-                int low = (int) Math.floor(at), high = (int) Math.ceil(at);
-                assertThat(pair.getValue()).isCloseTo(times.get(low) + (times.get(high) - times.get(low)) * (at - low), within(1e-6));
+            for (var pair : Map.of(.90, window.p90LatencyMs(), .95, window.p95LatencyMs(), .99, window.p99LatencyMs()).entrySet())
+                assertThat(pair.getValue()).isCloseTo(percentile(times, pair.getKey()), within(1e-6));
+
+            var rows = K6MeasuredPhase.endpoints(summary, source);
+            assertThat(rows).extracting(EndpointResult::name).containsExactly("GET /ok/{id}?a=b&c", "GET /fail", "GET /never", "Other requests");
+            assertThat(rows.stream().mapToLong(EndpointResult::requests).sum()).isEqualTo(window.totalRequests());
+            assertThat(rows.stream().mapToLong(EndpointResult::failed).sum()).isEqualTo(window.failedRequests());
+            for (var row : rows.subList(0, 2)) {
+                var own = points.stream().filter(p -> p.path("metric").asText().equals("http_req_duration") && p.at("/data/tags/name").asText().equals(row.name()))
+                        .map(p -> p.at("/data/value").asDouble()).sorted().toList();
+                assertThat(row.requests()).isEqualTo(own.size()).isPositive();
+                assertThat(row.p50LatencyMs()).isCloseTo(percentile(own, .5), within(.0006));
+                assertThat(row.p95LatencyMs()).isCloseTo(percentile(own, .95), within(.0006));
+                assertThat(row.p99LatencyMs()).isCloseTo(percentile(own, .99), within(.0006));
+                assertThat(row.maximumLatencyMs()).isCloseTo(own.getLast(), within(.0006));
             }
+            assertThat(rows.get(1).failed()).isEqualTo(rows.get(1).requests());
+            assertThat(rows.get(2)).isEqualTo(new EndpointResult("GET /never", 0, 0, null, null, null, null));
+            assertThat(rows.get(3).requests()).isPositive();
+            assertThat(rows.get(3).p95LatencyMs()).isNull();
         } finally { server.stop(0); workers.shutdownNow(); }
+    }
+
+    @Test
+    void readsRequestNamesFromTheScriptAndSkipsNamesK6CannotKeepApart() {
+        assertThat(K6MeasuredPhase.endpointNames("""
+                http.get('http://a/', { tags: { name: 'GET /a/{id}' }, timeout: 1 });
+                http.get('http://a/', { tags: {kind:"x", 'name':"HEAD /b?x=1&y=2" } });
+                http.get('http://a/', { tags: { name: 'GET /a/{id}' } });
+                http.get('http://a/', { tags: { name: 'one, two' } });
+                http.get('http://a/', { tags: { name: ' space' } });
+                http.get('http://a/', { tags: { name: 'Other requests' } });
+                http.get('http://a/', { tags: { step: 'no name' } });
+                check(r, { name: 'not a tag' });
+                """)).containsExactly("GET /a/{id}", "HEAD /b?x=1&y=2");
+        var many = new StringBuilder();
+        for (int i = 0; i < 40; i++) many.append("tags: { name: 'n").append(i).append("' }\n");
+        assertThat(K6MeasuredPhase.endpointNames(many.toString())).hasSize(K6MeasuredPhase.MAXIMUM_ENDPOINTS);
+    }
+
+    @Test
+    void theLargestSummaryFitsAndContradictoryRowsAreNotShown() throws Exception {
+        var wide = new K6TerminalSummary.DurationMs(12345.123456789012, 59999.123456789012, 12345.123456789012, 12345.123456789012, 12345.123456789012, 12345.123456789012, 12345.123456789012);
+        var row = new K6TerminalSummary.Endpoint(99_999_999L, 99_999_999L, 12345.123, 23456.123, 34567.123, 59999.123);
+        var measured = new K6TerminalSummary.Measured(POD.toEpochMilli(), 99_999_999L, 99_999_999L, 99_999_999L, 99_999_999L, 99_999_999L, 99_999_999L, 9999L, wide, Collections.nCopies(K6MeasuredPhase.MAXIMUM_ENDPOINTS, row));
+        var largest = new K6TerminalSummary.Summary(K6TerminalSummary.SCHEMA, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "a".repeat(64), "b".repeat(64),
+                3600000.1234567, 99_999_999L, 0.123456789012345678, 99_999_999L, 99_999_999L, wide, measured);
+        assertThat(json.writeValueAsBytes(largest).length).isLessThan(K6TerminalSummary.MAX_BYTES);
+        String source = "tags: { name: 'one' } tags: { name: 'two' }";
+        assertThat(K6MeasuredPhase.endpoints(summary(100, 5, 60, 50), source)).isNull();
+        assertThat(K6MeasuredPhase.endpoints(summary(100, 5, 60, 30), "tags: { name: 'one' }")).isNull();
+        assertThat(K6MeasuredPhase.endpoints(summary(100, 5, 60, 30), source)).extracting(EndpointResult::requests).containsExactly(60L, 30L, 10L);
+        assertThat(K6MeasuredPhase.endpoints(summary(90, 5, 60, 30), source)).isNull();
+        assertThat(K6MeasuredPhase.endpoints(summary(90, 0, 60, 30), source)).hasSize(2);
+    }
+
+    private static K6TerminalSummary.Summary summary(long requests, long failed, long first, long second) {
+        var rows = List.of(new K6TerminalSummary.Endpoint(first, 0, 1d, 2d, 3d, 4d), new K6TerminalSummary.Endpoint(second, 0, 1d, 2d, 3d, 4d));
+        return new K6TerminalSummary.Summary(K6TerminalSummary.SCHEMA, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "a", "b", 150_000d, requests, 0d, requests, 0L, times(),
+                new K6TerminalSummary.Measured(POD.toEpochMilli(), requests, requests, failed, requests, 0L, 0L, 5L, times(), rows));
+    }
+
+    private static double percentile(List<Double> sorted, double share) {
+        double at = share * (sorted.size() - 1);
+        int low = (int) Math.floor(at), high = (int) Math.ceil(at);
+        return sorted.get(low) + (sorted.get(high) - sorted.get(low)) * (at - low);
     }
 
     private List<String> arguments(int rate) throws Exception {
@@ -150,7 +214,7 @@ class K6MeasuredPhaseTest {
     private static K6TerminalSummary.DurationMs times() { return new K6TerminalSummary.DurationMs(1d, 90d, 12d, 10d, 20d, 30d, 40d); }
 
     private static K6TerminalSummary.Measured measured(Long started, Long requests, Long failed, Long iterations) {
-        return new K6TerminalSummary.Measured(POD.plusSeconds(1).toEpochMilli(), started, requests, failed, iterations, 0L, 0L, 5L, times());
+        return new K6TerminalSummary.Measured(POD.plusSeconds(1).toEpochMilli(), started, requests, failed, iterations, 0L, 0L, 5L, times(), List.of());
     }
 
     private static K6MeasurementWindow.ParsedWindow window(K6TerminalSummary.Measured measured, long allRequests, long dropped, double duration, int rate) {
