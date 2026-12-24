@@ -108,3 +108,29 @@ test('bounds input, findings and diagnostic privacy',()=>{
   const result=check(script("http.get('https://secret-marker.invalid/',{timeout:60000,redirects:3});".repeat(40)));
   assert.ok(result.findings.length<=16);assert.ok(!JSON.stringify(result).includes('secret-marker'));
 });
+
+const withAccount=body=>`import http from 'k6/http';import {check,group,fail} from 'k6';import {Trend} from 'k6/metrics';import {account} from './account.js';const wait=new Trend('wait');export default function(){${body}}`;
+const params="{timeout:1000,redirects:0,responseType:'text'}";
+const login=`const login=http.post('https://fixture.invalid/login',JSON.stringify({user:{name:account.username},password:account.password}),${params});`;
+test('a test account can log in and its token can only authorize requests',()=>{
+  for(const body of [login,`http.put('https://fixture.invalid/login',{username:account.username,password:account.password},${params});`,
+    `${login}const token=login.json('token');http.get('https://fixture.invalid/orders',{timeout:1,redirects:0,headers:{Accept:'a',Authorization:\`Bearer \${token}\`}});check(login,{'logged in':r=>r.status===200});group('orders',()=>{});wait.add(1);fail('stopped');`])
+    assert.deepEqual(check(withAccount(body)).findings,[]);
+});
+test('the account cannot reach a URL, header, label, metric, variable or another request part',()=>{
+  const get=(url,extra='')=>`http.get(${url},{timeout:1,redirects:0${extra}});`;
+  for(const body of ['const a=account;','const a=account.password;',"account['password'];",'account.token;','JSON.stringify(account.password);','JSON.stringify({p:account.password});',
+    `http.post('https://fixture.invalid/',account.password,${params});`,`http.post('https://fixture.invalid/',JSON.stringify(account),${params});`,`http.post('https://fixture.invalid/',{account},${params});`,
+    `http.post('https://fixture.invalid/',{p:account.password+'x'},${params});`,`http.post('https://fixture.invalid/',JSON.stringify({p:account.password},null),${params});`,
+    get('`https://fixture.invalid/${account.username}`',",tags:{name:'x'}"),get('`https://fixture.invalid/${encodeURIComponent(account.password)}`',",tags:{name:'x'}"),
+    get("'https://fixture.invalid/'",',headers:{Authorization:`Bearer ${account.password}`}'),get("'https://fixture.invalid/'",',tags:{name:account.username}'),
+    'check(1,{[account.password]:()=>true});','fail(account.password);','group(account.username,()=>{});','wait.add(1,{p:account.password});'])
+    assert.equal(check(withAccount(body)).policyAccepted,false,body);
+});
+test('values from a login response cannot become labels or other headers',()=>{
+  for(const body of ["check(login,JSON.parse(login.body));","check(login,{ok:()=>true},{t:login.body});",'group(login.body,()=>{});','fail(login.body);','wait.add(1,{t:login.body});',
+    "http.get('https://fixture.invalid/',{timeout:1,redirects:0,headers:{Host:`Bearer ${login.body}`}});","http.get('https://fixture.invalid/',{timeout:1,redirects:0,headers:{'X-Token':`Bearer ${login.body}`}});","http.get('https://fixture.invalid/',{timeout:1,redirects:0,headers:{Authorization:login.body}});"])
+    assert.equal(check(withAccount(login+body)).policyAccepted,false,body);
+  assert.equal(check(script("const t='x';http.get('https://fixture.invalid/',{timeout:1,redirects:0,headers:{Authorization:`Bearer ${t}`}});")).policyAccepted,false);
+  for(const line of ["import {account} from './other.js'","import account from './account.js'","import {password} from './account.js'","import {account} from '../account.js'"])assert.equal(check(`${line};export default function(){}`).policyAccepted,false,line);
+});

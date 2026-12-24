@@ -245,6 +245,17 @@ class StartFlowIntegrationTest {
      .andExpect(jsonPath("$.evidence.endpoints[1].name").value("Other requests")).andExpect(jsonPath("$.evidence.endpoints[1].requests").value(30)).andExpect(jsonPath("$.evidence.endpoints[1].failed").value(1)).andExpect(jsonPath("$.evidence.endpoints[1].p95LatencyMs").isEmpty());
   verify(clients,never()).openCompletedWorkerLogs(any(),any(),any());
  }
+ @Test void aMissingTestAccountIsNamedInTheResult() throws Exception {
+  UUID id=start(input("import http from 'k6/http';import {account} from './account.js';export default function(){http.post('https://fixture.invalid/login',{password:account.password},{timeout:500,redirects:0});}"));processor.process(id);
+  var message=helper.finalMessage(runs.get(id),server.job).put("schemaVersion",K6TerminalSummary.SCHEMA).put("durationMs",10);
+  for(String field:List.of("httpRequests","k6HttpFailureRate","iterations","droppedIterations","httpDurationMs"))message.putNull(field);
+  var measured=message.putObject("measured");for(String field:List.of("scenarioStart","started","requests","failed","iterations","checksPassed","checksFailed","maximumVUs","httpDurationMs"))measured.putNull(field);measured.putArray("endpoints");
+  finishWorker(108,message.toString());
+  monitorQueue.wake(id);assertThat(monitor.process(id)).isTrue();
+  assertThat(runs.get(id).status()).isEqualTo(RunLifecycle.Status.FAILED);assertCleanup(id);
+  mvc.perform(get("/api/experiments/runs/"+id+"/result")).andExpect(status().isOk())
+     .andExpect(jsonPath("$.failureReason",org.hamcrest.Matchers.containsString("the Secret loadpilot-account-"+runs.get(id).targetId())));
+ }
  @Test void workerFailureWithoutSummaryKeepsTerminationEvidenceAndFinishesCleanup() throws Exception {
   UUID id=start(input());processor.process(id);
   finishWorker(137,null);

@@ -14,13 +14,24 @@ public class RunResults {
     public record Evidence(UUID runId,UUID attemptId,UUID shardId,UUID planId,String planSha256,String jobUid,String podUid,
                            Instant startedAt,Instant finishedAt,int exitCode,String source,String scope,String availability,K6TerminalSummary.Summary summary) {}
     public record Saved(Evidence evidence,String sha256,OffsetDateTime recordedAt) {}
-    public record View(UUID runId,String status,String verdict,String resultState,Saved result,RunPartialResults.Window partialHttp) {}
+    public record View(UUID runId,String status,String verdict,String resultState,Saved result,RunPartialResults.Window partialHttp,
+                       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String failureReason) {
+        public View(UUID runId,String status,String verdict,String resultState,Saved result,RunPartialResults.Window partialHttp) {this(runId,status,verdict,resultState,result,partialHttp,null);}
+    }
     private final JdbcTemplate db;private final RunIntents runs;private final ExecutionPlans plans;private final ObjectMapper json;
     private final RunPartialResults partial;
     public RunResults(JdbcTemplate db,RunIntents runs,ExecutionPlans plans,ObjectMapper json,RunPartialResults partial) {this.db=db;this.runs=runs;this.plans=plans;this.json=json.copy().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);this.partial=partial;}
     @Transactional(readOnly=true) public View read(UUID runId) {
         var run=runs.get(runId);var saved=saved(runId);
-        return new View(runId,run.status().name(),run.verdict(),saved==null?run.status().terminal()?"NOT_COLLECTED":"WAITING":saved.evidence().availability(),saved,partial.latest(run));
+        return new View(runId,run.status().name(),run.verdict(),saved==null?run.status().terminal()?"NOT_COLLECTED":"WAITING":saved.evidence().availability(),saved,partial.latest(run),missingAccount(run,saved));
+    }
+    /** k6 stops itself with exit code 108. Without a recorded load start, no request was sent. */
+    private String missingAccount(RunIntents.Run run,Saved saved) {
+        if(run.status()!=RunLifecycle.Status.FAILED || saved==null || saved.evidence().exitCode()!=108) return null;
+        var summary=saved.evidence().summary();
+        if(summary==null || summary.measured()==null || summary.measured().scenarioStart()!=null) return null;
+        try {return K6TestAccount.mountedBy(json.readTree(plans.get(run.id()).canonicalJson()))?K6TestAccount.missing(run.targetId()):null;}
+        catch(com.fasterxml.jackson.core.JsonProcessingException unreadable) {return null;}
     }
     @Transactional(readOnly=true) public RunPartialResults.History liveHistory(UUID runId) {return partial.history(runs.get(runId));}
     @Transactional public Saved record(UUID runId,long revision,String jobUid,K6TerminalSummary.Collected collected) {

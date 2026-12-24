@@ -1,7 +1,7 @@
 // Parse only. Never import, evaluate or execute submitted source.
 const acorn = require('acorn');
 const POLICY = 'static-review-v1';
-const ALLOWED = new Set(['k6', 'k6/http', 'k6/metrics', 'k6/execution']);
+const ALLOWED = new Set(['k6', 'k6/http', 'k6/metrics', 'k6/execution', './account.js']);
 const FORBIDDEN = new Set(['eval', 'Function', 'AsyncFunction', 'require', 'open', 'fetch', 'WebSocket', 'process', 'globalThis', 'global', 'window', 'document', 'WebAssembly', 'Deno', 'Bun']);
 function validate(source) {
   const result = { syntaxValid: false, policyAccepted: false, policyVersion: POLICY, parserVersion: acorn.version, nodeMajor: Number(process.versions.node.split('.')[0]), findings: [] };
@@ -20,7 +20,7 @@ function validate(source) {
   const stack = [tree];
   while (stack.length) {
     const node = stack.pop();
-    if (node.type === 'ImportDeclaration' && !ALLOWED.has(node.source.value)) add(node, 'IMPORT_NOT_ALLOWED', 'Only k6, k6/http, k6/metrics and k6/execution imports are supported.');
+    if (node.type === 'ImportDeclaration' && !ALLOWED.has(node.source.value)) add(node, 'IMPORT_NOT_ALLOWED', 'Only k6, k6/http, k6/metrics, k6/execution and ./account.js imports are supported.');
     if (node.type === 'ImportExpression') add(node, 'DYNAMIC_IMPORT', 'Dynamic imports are not supported.');
     if ((node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration') && node.source) add(node, 'REEXPORT_NOT_ALLOWED', 'Module re-exports are not supported.');
     if (node.type === 'ExportDefaultDeclaration') {

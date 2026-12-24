@@ -112,7 +112,7 @@ const server = http.createServer((req, res) => {
   if (p === own + '/start-workflow') return sendJson({ runId: RUN, reason: 'PENDING' });
   if (p === own + '/live-history') return sendJson({ runId: RUN, firstRunningAt: live ? iso(now - scene.startedAgo * 1000) : null, samples: live ? history() : [] });
   // The saved sample is deliberately older and healthier than the live reading.
-  if (p === own + '/result') return sendJson({ runId: RUN, status: scene.status, verdict: 'UNEVALUATED', resultState: 'WAITING', result: null, partialHttp: live ? partial(now - 6000, 141.7, 0.0003) : null });
+  if (p === own + '/result') return sendJson({ runId: RUN, status: scene.status, verdict: 'UNEVALUATED', resultState: 'WAITING', result: null, failureReason: scene.failureReason, partialHttp: live ? partial(now - 6000, 141.7, 0.0003) : null });
   if (p === own + '/verdict' && scene.named) return sendJson({ runId: RUN, executionStatus: scene.status, outcome: 'PASS', algorithmVersion: 'slo-eval-v2', sha256: null, evaluatedAt: iso(now), grafanaUrl: null,
     evidence: { source: 'k6 summary (post-warm-up)', scope: 'POST_WARMUP', warmupExcluded: true, requestedLoadRate: 50, requestedLoadUnit: 'iterations/s', achievedLoadRate: 50, totalRequests: 18000, failedRequests: 7, coverageRatio: 1, freshnessSeconds: 0, generatorSaturated: false,
       endpoints: [{ name: 'GET /products/{id}', requests: 12000, failed: 2, p50LatencyMs: 21.4, p95LatencyMs: 88.25, p99LatencyMs: 140.1, maximumLatencyMs: 312 }, { name: 'Other requests', requests: 6000, failed: 5, p50LatencyMs: null, p95LatencyMs: null, p99LatencyMs: null, maximumLatencyMs: null }] },
@@ -305,6 +305,9 @@ try {
   await shot('finished');
   scene.metricsDown = false;
   await waitFor(async () => !/interrupted/.test(await text()), 'finished run recovered', 9000);
+
+  await open({ status: 'FAILED', failureReason: 'No request was sent. Check that the Secret loadpilot-account-1 exists.' });
+  await has(/The run could not start\s+No request was sent\. Check that the Secret loadpilot-account-1 exists\./);
 
   // Named requests are listed on their own; the rest has counts but no made-up percentiles.
   await open({ status: 'COMPLETED', named: true });

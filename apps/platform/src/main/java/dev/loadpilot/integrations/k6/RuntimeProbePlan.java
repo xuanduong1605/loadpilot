@@ -64,6 +64,7 @@ public final class RuntimeProbePlan {
                     .data(Map.of("scenario.js",program,"entry.js",entry,"options.json",json.writeValueAsString(options)));
             var worker=pod.getContainers().getFirst();worker.command(List.of("k6")).args(List.of("--log-format=raw","--log-output="+(phase==Phase.CLOCK?"stdout":"none"),"run","--quiet","--no-usage-report","--config","/input/options.json","/input/entry.js"))
                     .terminationMessagePath(MESSAGE_PATH).terminationMessagePolicy("File");
+            K6TestAccount.remove(pod);
             if(pod.getVolumes()==null || pod.getVolumes().size()!=2)throw denied();
             for(var volume:pod.getVolumes())if("input".equals(volume.getName())){if(volume.getConfigMap()==null)throw denied();volume.getConfigMap().name(name);}
             // Affinity retains scheduler + RuntimeClass constraints; nodeName would bypass scheduling.

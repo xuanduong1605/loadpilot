@@ -93,6 +93,7 @@ const server = http.createServer(async (req, res) => {
     const last = posts.at(-1);
     return sendJson(req.method === 'POST' ? { ...APPROVED, version: 2, approved: false, source: last.body.source } : { ...APPROVED, approved });
   }
+  if (u.pathname === `/api/integrations/targets/${TARGET.id}/connection`) return sendJson({ worker: { namespace: 'loadpilot-runners' } });
   if (u.pathname === '/api/targets') return sendJson({ items: [TARGET], total: 1, offset: 0, limit: 50 });
   if (u.pathname.startsWith('/api/')) return sendJson({ items: [], total: 0 });
 
@@ -316,6 +317,13 @@ try {
   await click('GET a different product each time');
   await waitFor(() => evalExpr("document.querySelector('.cm-content').textContent.includes('http://192.0.2.2:8081/products/${id}')"), 'varying URL starts with the service');
   await shot('editor-varying.png');
+  await send('Page.navigate', { url: 'about:blank' });
+  await send('Page.navigate', { url: `${base}/scenarios/editor/` });
+  await waitFor(async () => (await text()).includes('Log in, then GET orders'), 'login template');
+  assert.equal((await text()).includes('create secret'), false);
+  await click('Log in, then GET orders');
+  await waitFor(async () => (await text()).includes(`kubectl -n loadpilot-runners create secret generic loadpilot-account-${TARGET.id} --from-env-file=account.env`), 'command for the test account');
+  await shot('editor-login.png');
 
   // The panel was left open on desktop; a phone must still land on the editor.
   acceptDialog = true;

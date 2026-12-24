@@ -32,6 +32,7 @@ type Result = {
   resultState: string;
   result: { evidence: { startedAt: string; finishedAt: string; summary: Summary | null } } | null;
   partialHttp: Window | null;
+  failureReason?: string;
 };
 type AssistantCapabilities = {
   providerAvailable: boolean;
@@ -392,6 +393,7 @@ export function SavedRunResult({ runId, refreshKey, completed, snapshotId, warmu
 
   return (
     <div className={runStyles.resultsStack}>
+      {result.failureReason && <Notice title="The run could not start" tone="error">{result.failureReason}</Notice>}
       <SloVerdictCard
         runId={runId}
         refreshKey={refreshKey}

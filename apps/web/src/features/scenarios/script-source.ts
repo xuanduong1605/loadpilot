@@ -51,6 +51,35 @@ export default function () {
 `;
 }
 
+/** Starting point for a script that logs in. The worker reads the account from a Kubernetes Secret, so the script never contains it. */
+export function renderLoginScript(baseUrl: string, timeoutMs: number): string {
+  const request = `timeout: ${timeoutMs}, redirects: 0`;
+  return `import http from 'k6/http';
+import { check } from 'k6';
+import { account } from './account.js';
+
+export default function () {
+  // Change the paths and field names to match the service.
+  const login = http.post('${requestUrl(baseUrl, '/login')}', JSON.stringify({ username: account.username, password: account.password }),
+    { ${request}, responseType: 'text', headers: { 'Content-Type': 'application/json' }, tags: { name: 'POST /login' } });
+  if (!check(login, { 'logged in': (r) => r.status === 200 })) return;
+  const token = login.json('token');
+
+  const response = http.get('${requestUrl(baseUrl, '/orders')}', { ${request}, headers: { Authorization: \`Bearer \${token}\` }, tags: { name: 'GET /orders' } });
+  check(response, { 'expected HTTP status': (r) => r.status === 200 });
+}
+`;
+}
+
+/** Must match K6TestAccount.usedBy and K6TestAccount.secretName on the server. */
+export function usesTestAccount(source: string): boolean {
+  return source.includes('./account.js');
+}
+
+export function testAccountCommand(targetId: string, namespace: string): string {
+  return `kubectl -n ${namespace} create secret generic loadpilot-account-${targetId} --from-env-file=account.env`;
+}
+
 /** Origins of literal HTTP URLs in the source. */
 export function scriptOrigins(source: string): string[] {
   const origins = new Set<string>();

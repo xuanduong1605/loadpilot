@@ -63,6 +63,101 @@ class K6MeasuredPhaseTest {
         assertThat(arguments(6)).doesNotContain("--out", "json=-").contains("--log-output=none", "/input/entry.js");
     }
 
+    /** Login and checkout with the worker files; the password may reach only the service. */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "TEST_K6_EXECUTABLE", matches = ".+")
+    void realK6LogsInWithTheMountedAccountAndLeavesNoTraceOfIt(@TempDir Path dir) throws Exception {
+        String password = "p4ss \"word\\ " + UUID.randomUUID(), token = "token-" + UUID.randomUUID();
+        var orders = new java.util.concurrent.atomic.AtomicInteger();
+        var refused = new java.util.concurrent.atomic.AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/login", exchange -> {
+            try (exchange) {
+                var body = json.readTree(exchange.getRequestBody().readAllBytes());
+                boolean known = "tester".equals(body.path("username").asText()) && password.equals(body.path("password").asText());
+                byte[] answer = (known ? "{\"token\":\"" + token + "\"}" : "{}").getBytes();
+                exchange.sendResponseHeaders(known ? 200 : 401, answer.length);
+                exchange.getResponseBody().write(answer);
+            }
+        });
+        server.createContext("/checkout", exchange -> {
+            try (exchange) {
+                boolean allowed = ("Bearer " + token).equals(exchange.getRequestHeaders().getFirst("Authorization"));
+                (allowed ? orders : refused).incrementAndGet();
+                exchange.sendResponseHeaders(allowed ? 201 : 401, -1);
+            }
+        });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            String source = """
+                    import http from 'k6/http';
+                    import { check } from 'k6';
+                    import { account } from './account.js';
+                    export default function () {
+                      const login = http.post('%s/login', JSON.stringify({ username: account.username, password: account.password }),
+                        { timeout: 1000, redirects: 0, responseType: 'text', tags: { name: 'POST /login' } });
+                      if (!check(login, { 'logged in': (r) => r.status === 200 })) return;
+                      const token = login.json('token');
+                      http.post('%s/checkout', null, { timeout: 1000, redirects: 0, headers: { Authorization: `Bearer ${token}` }, tags: { name: 'POST /checkout' } });
+                    }
+                    """.formatted(base, base);
+            Files.createDirectories(dir.resolve("account"));
+            Files.writeString(dir.resolve("account/username"), "tester\n");
+            Files.writeString(dir.resolve("account/password"), password);
+            var started = Instant.now();
+            var fixture = fixture(5, 3, 1, 2, source, started);
+            var plan = plans.planner.construct(fixture.snapshot(), fixture.ticket(), plans.policy, plans.destination, started);
+            String output = runWorker(plan, dir, source, 0);
+            var summary = new K6TerminalSummary(json).parse(Files.readString(dir.resolve("result.json")), fixture.ticket(), plan.job());
+            assertThat(K6MeasuredPhase.endpoints(summary, source)).extracting(EndpointResult::name, EndpointResult::failed).containsExactly(tuple("POST /login", 0L), tuple("POST /checkout", 0L));
+            assertThat(orders.get()).isBetween(13, 16);
+            assertThat(refused.get()).isZero();
+            for (String text : List.of(output, Files.readString(dir.resolve("raw.json")), Files.readString(dir.resolve("result.json")), json.writeValueAsString(plan.files().getData()), io.kubernetes.client.openapi.JSON.serialize(plan.job())))
+                assertThat(text).doesNotContain(password.substring(password.length() - 36), token, "tester");
+
+            Files.delete(dir.resolve("account/password"));
+            Files.delete(dir.resolve("result.json"));
+            orders.set(0);
+            runWorker(plan, dir, source, 108);
+            var missing = new K6TerminalSummary(json).parse(Files.readString(dir.resolve("result.json")), fixture.ticket(), plan.job());
+            assertThat(missing.measured().scenarioStart()).isNull();
+            assertThat(missing.httpRequests()).isIn(null, 0L);
+        } finally { server.stop(0); }
+    }
+
+    @Test
+    void mountsTheAccountOfTheReviewedServiceOnlyWhenTheScriptUsesIt() throws Exception {
+        var with = fixture(5, 20, 5, 15, "import { account } from './account.js'; export default function() {}", plans.now);
+        var plan = plans.planner.construct(with.snapshot(), with.ticket(), plans.policy, plans.destination, plans.now);
+        var pod = plan.job().getSpec().getTemplate().getSpec();
+        assertThat(pod.getVolumes()).hasSize(3);
+        assertThat(pod.getVolumes().get(2).getSecret().getSecretName()).isEqualTo("loadpilot-account-" + with.snapshot().inputs().target().id());
+        assertThat(pod.getContainers().getFirst().getVolumeMounts().get(2).getReadOnly()).isTrue();
+        assertThat(plan.files().getData()).containsKey("account.js");
+        var without = fixture(5, 20, 5, 15, "export default function() {}", plans.now);
+        plan = plans.planner.construct(without.snapshot(), without.ticket(), plans.policy, plans.destination, plans.now);
+        assertThat(plan.job().getSpec().getTemplate().getSpec().getVolumes()).hasSize(2);
+        assertThat(plan.files().getData()).containsOnlyKeys("scenario.js", "entry.js", "options.json");
+    }
+
+    private static String runWorker(K6JobPlan.Plan plan, Path dir, String source, int expectedExit) throws Exception {
+        Path result = dir.resolve("result.json"), raw = dir.resolve("raw.json");
+        Files.writeString(dir.resolve("scenario.js"), source);
+        Files.writeString(dir.resolve("options.json"), plan.optionsJson());
+        Files.writeString(dir.resolve("entry.js"), plan.files().getData().get("entry.js").replace(K6TerminalSummary.PATH, result.toString().replace('\\', '/')));
+        if (plan.files().getData().containsKey("account.js"))
+            Files.writeString(dir.resolve("account.js"), plan.files().getData().get("account.js").replace("'/account/'", "'" + dir.resolve("account").toUri().getPath() + "/'"));
+        var child = new ProcessBuilder(System.getenv("TEST_K6_EXECUTABLE"), "--log-output=none", "run", "--quiet", "--no-usage-report",
+                "--out", "json=" + raw, "--config", dir.resolve("options.json").toString(), dir.resolve("entry.js").toString()).redirectErrorStream(true).start();
+        try {
+            if (!child.waitFor(30, TimeUnit.SECONDS)) throw new AssertionError("k6 did not finish.");
+            String output = new String(child.getInputStream().readAllBytes());
+            assertThat(child.exitValue()).as(output).isEqualTo(expectedExit);
+            return output;
+        } finally { if (child.isAlive()) child.destroyForcibly(); }
+    }
+
     /** Runs the exact worker files. The load is a few hundred requests to a server inside this test. */
     @Test
     @EnabledIfEnvironmentVariable(named = "TEST_K6_EXECUTABLE", matches = ".+")
@@ -95,16 +190,7 @@ class K6MeasuredPhaseTest {
             var fixture = fixture(40, 5, 2, 3, source, started);
             var plan = plans.planner.construct(fixture.snapshot(), fixture.ticket(), plans.policy, plans.destination, started);
             Path result = dir.resolve("result.json"), raw = dir.resolve("raw.json");
-            Files.writeString(dir.resolve("scenario.js"), source);
-            Files.writeString(dir.resolve("options.json"), plan.optionsJson());
-            Files.writeString(dir.resolve("entry.js"), plan.files().getData().get("entry.js").replace(K6TerminalSummary.PATH, result.toString().replace('\\', '/')));
-            var command = new ProcessBuilder(System.getenv("TEST_K6_EXECUTABLE"), "--log-output=none", "run", "--quiet", "--no-usage-report",
-                    "--out", "json=" + raw, "--config", dir.resolve("options.json").toString(), dir.resolve("entry.js").toString()).redirectErrorStream(true);
-            var child = command.start();
-            try {
-                if (!child.waitFor(30, TimeUnit.SECONDS)) throw new AssertionError("k6 did not finish.");
-                assertThat(child.exitValue()).as(new String(child.getInputStream().readNBytes(4000))).isZero();
-            } finally { if (child.isAlive()) child.destroyForcibly(); }
+            runWorker(plan, dir, source, 0);
 
             String message = Files.readString(result);
             var summary = new K6TerminalSummary(json).parse(message, fixture.ticket(), plan.job());

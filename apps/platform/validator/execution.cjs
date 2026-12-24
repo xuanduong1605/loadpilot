@@ -30,7 +30,7 @@ function validateExecution(input) {
   try { tree = acorn.parse(input.source, { ecmaVersion: 2020, sourceType: 'module', locations: true }); }
   catch { add(null, 'SYNTAX_ERROR', 'Source cannot be parsed under the supported execution profile.'); return result; }
   result.syntaxValid = true;
-  const imports = new Map(), declarationNodes = [], bindings = new Set(), constants = new Map(), topLevel = new Set(tree.body);
+  const imports = new Map(), helpers = new Map(), declarationNodes = [], bindings = new Set(), constants = new Map(), topLevel = new Set(tree.body);
   const root = { names: new Set(), parent: null, function: true };
   const bind = (node, scope) => { declarationNodes.push(node);if (node?.type === 'Identifier') scope.names.add(node.name); };
   const declared = (name, scope) => { for (; scope; scope = scope.parent) if (scope.names.has(name)) return true;return false; };
@@ -57,8 +57,9 @@ function validateExecution(input) {
         if (node.source.value === 'k6/http' && spec.type === 'ImportDefaultSpecifier') kind = 'http';
         if (node.source.value === 'k6' && spec.type === 'ImportSpecifier' && K6.has(spec.imported.name)) kind = 'k6';
         if (node.source.value === 'k6/metrics' && spec.type === 'ImportSpecifier' && METRICS.has(spec.imported.name)) kind = 'metric';
-        if (!kind || imports.has(spec.local.name) || GLOBALS.has(spec.local.name) || DANGEROUS.has(spec.local.name)) add(spec, 'EXECUTION_IMPORT', 'Only direct HTTP, selected k6 helpers and metric constructors are supported.');
-        else imports.set(spec.local.name, kind);
+        if (node.source.value === './account.js' && spec.type === 'ImportSpecifier' && spec.imported.name === 'account') kind = 'account';
+        if (!kind || imports.has(spec.local.name) || GLOBALS.has(spec.local.name) || DANGEROUS.has(spec.local.name)) add(spec, 'EXECUTION_IMPORT', 'Only direct HTTP, selected k6 helpers, metric constructors and the test account are supported.');
+        else { imports.set(spec.local.name, kind);if (kind === 'k6') helpers.set(spec.local.name, spec.imported.name); }
       }
       if (!node.specifiers.length) add(node, 'EXECUTION_IMPORT', 'Side-effect imports are unsupported.');
     }
@@ -105,7 +106,7 @@ function validateExecution(input) {
   }
   function stringMap(node, headers) {
     const values = object(node);
-    return values && values.size <= 32 && [...values].every(([key, value]) => key.length > 0 && key.length <= 128 && typeof literal(value) === 'string' && literal(value).length <= 1024 && !/[\r\n\x00]/.test(key + literal(value)) && (!headers || !['host', ':authority'].includes(key.toLowerCase())));
+    return values && values.size <= 32 && [...values].every(([key, value]) => (headers && key.toLowerCase() === 'authorization' && bearer(value)) || key.length > 0 && key.length <= 128 && typeof literal(value) === 'string' && literal(value).length <= 1024 && !/[\r\n\x00]/.test(key + literal(value)) && (!headers || !['host', ':authority'].includes(key.toLowerCase())));
   }
   // A constant whose name is used once in the whole script, so it cannot mean anything else.
   const names = new Map();
@@ -187,6 +188,28 @@ function validateExecution(input) {
       if (typeof name !== 'string' || !name.trim()) add(call, 'HTTP_NAME', "Name a request with a varying URL, for example tags: { name: 'GET /products/{id}' }, so its results stay together.");
     }
   }
+  // The test account may only travel in the body of a request, and a login token only in the Authorization header.
+  // Names and messages become result labels, so scripts with an account must write those as plain text.
+  const usesAccount = [...imports.values()].includes('account');
+  const parents = usesAccount ? new Map(nodes.map(([node, parent]) => [node, parent])) : null;
+  function inRequestBody(member) {
+    let node = member, parent = parents.get(node);
+    while (parent?.type === 'Property' && parent.value === node) { node = parents.get(parent);parent = parents.get(node); }
+    if (node.type !== 'ObjectExpression') return false;
+    const callee = parent?.callee;
+    if (parent?.type === 'CallExpression' && parent.arguments.length === 1 && callee.type === 'MemberExpression' && callee.object.name === 'JSON' && callee.property.name === 'stringify') { node = parent;parent = parents.get(node); }
+    return parent?.type === 'CallExpression' && parent.arguments[1] === node && parent.callee.type === 'MemberExpression'
+      && imports.get(parent.callee.object.name) === 'http' && ['post', 'put', 'patch'].includes(parent.callee.property.name);
+  }
+  function plainLabels(call) {
+    const args = call.arguments, name = call.callee.type === 'Identifier' ? helpers.get(call.callee.name) : null;
+    if ((name === 'check' && (args.length !== 2 || args[1].type !== 'ObjectExpression')) || (name === 'group' && typeof literal(args[0]) !== 'string')
+      || (name === 'fail' && !args.every(arg => arg.type === 'Literal')) || (call.callee.type === 'MemberExpression' && call.callee.property.name === 'add' && args.length > 1))
+      add(call, 'ACCOUNT_LABEL', 'A script that uses the test account must write its check, group and failure texts as plain text, without extra tags.');
+  }
+  function bearer(node) {
+    return usesAccount && node.type === 'TemplateLiteral' && node.expressions.length === 1 && node.quasis[0].value.cooked === 'Bearer ' && node.quasis[1].value.cooked === '';
+  }
   function httpCall(call, method) {
     const bodyMethod = ['post', 'put', 'patch', 'del', 'options'].includes(method);
     const generic = method === 'request';
@@ -207,7 +230,7 @@ function validateExecution(input) {
     if (!Number.isSafeInteger(ms) || ms < 1) add(call, 'HTTP_TIMEOUT', `Every request needs a positive whole-millisecond literal timeout at or below ${input.requestTimeoutMs} ms.`);
     else if (ms > input.requestTimeoutMs) add(call, 'HTTP_TIMEOUT', `Request timeout (${ms} ms) exceeds the experiment per-request timeout bound (${input.requestTimeoutMs} ms).`);
     if (literal(params.get('redirects')) !== 0) add(call, 'HTTP_REDIRECTS', 'Every request must explicitly set redirects to zero.');
-    if (params.has('headers') && !stringMap(params.get('headers'), true)) add(call, 'HTTP_HEADERS', 'Headers must be bounded literal strings without routing overrides.');
+    if (params.has('headers') && !stringMap(params.get('headers'), true)) add(call, 'HTTP_HEADERS', 'Headers must be bounded literal strings without routing overrides. With the test account, Authorization may also be `Bearer ${token}`.');
     if (params.has('tags') && (!stringMap(params.get('tags'), false) || [...object(params.get('tags')).keys()].some(key => /^(?:scenario$|loadpilot_)/.test(key)))) add(call, 'HTTP_TAGS', 'Tags must be bounded literal strings. The scenario tag and tags starting with loadpilot_ are reserved.');
     if (params.has('responseType') && !['none', 'text', 'binary'].includes(literal(params.get('responseType')))) add(call, 'HTTP_RESPONSE_TYPE', 'Use a supported literal response type.');
   }
@@ -222,6 +245,7 @@ function validateExecution(input) {
     }
     if (node.type === 'NewExpression' && !(node.callee.type === 'Identifier' && imports.get(node.callee.name) === 'metric')) add(node, 'EXECUTION_CONSTRUCTOR', 'Only directly imported k6 metric constructors are supported.');
     else if (node.type === 'NewExpression' && (typeof literal(node.arguments[0]) !== 'string' || /^(?:loadpilot_.*|https?_req.*|iterations|iteration_duration|dropped_iterations|checks|vus|vus_max|data_sent|data_received)$/.test(literal(node.arguments[0])))) add(node, 'EXECUTION_METRIC_NAME', 'Give the metric its own name. Built-in k6 names and names starting with loadpilot_ are reserved.');
+    if (usesAccount && node.type === 'CallExpression') plainLabels(node);
     if (node.type !== 'Identifier') continue;
     if (CAPABILITIES.has(node.name)) add(node, 'EXECUTION_CAPABILITY', 'Dynamic code, environment, logging and runtime capabilities are unsupported.');
     const property = (parent?.type === 'MemberExpression' && parent.property === node && !parent.computed) || (parent?.type === 'Property' && parent.key === node && !parent.computed && !parent.shorthand);
@@ -231,6 +255,9 @@ function validateExecution(input) {
     if (kind === 'http') {
       if (parent?.type !== 'MemberExpression' || parent.object !== node || parent.computed || grandparent?.type !== 'CallExpression' || grandparent.callee !== parent) add(node, 'HTTP_INDIRECT', 'HTTP capabilities cannot be aliased, passed, shadowed or accessed indirectly.');
       else httpCall(grandparent, parent.property.name);
+    } else if (kind === 'account') {
+      if (parent?.type !== 'MemberExpression' || parent.object !== node || parent.computed || !['username', 'password'].includes(parent.property.name) || !inRequestBody(parent))
+        add(node, 'ACCOUNT_USE', 'Use account.username and account.password only inside the body of a POST, PUT or PATCH request.');
     } else if (kind) {
       if (!['CallExpression', 'NewExpression'].includes(parent?.type) || parent.callee !== node || (kind === 'metric') !== (parent.type === 'NewExpression')) add(node, 'EXECUTION_IMPORT_USE', 'Use imported helpers and constructors directly.');
     } else if (['Math', 'JSON'].includes(node.name)) {

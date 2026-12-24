@@ -36,6 +36,14 @@ class RuntimeProbePlanTest {
             assertThat(body.path("sourcePlanSha256").asText()).isEqualTo(original.sha256());assertThat(body.path("profileSha256").asText()).isEqualTo(SignedRuntimeEvidence.profile(original,json));
         }
     }
+    @Test void aTestAccountIsPartOfTheProfileButNeverMountedInAProbe() throws Exception {
+        var original=original();var body=(ObjectNode)json.readTree(original.canonicalJson());var pod=body.path("job").path("spec").path("template").path("spec");
+        ((com.fasterxml.jackson.databind.node.ArrayNode)pod.path("volumes")).addObject().put("name","account").putObject("secret").put("secretName","loadpilot-account-x").put("optional",true);
+        ((com.fasterxml.jackson.databind.node.ArrayNode)pod.path("containers").get(0).path("volumeMounts")).addObject().put("name","account").put("mountPath","/account").put("readOnly",true);
+        String text=body.toString();var withAccount=new K6PlanEnvelope.Prepared(text,K6PlanEnvelope.hash(text));
+        assertThat(SignedRuntimeEvidence.profile(withAccount,json)).isNotEqualTo(SignedRuntimeEvidence.profile(original,json));
+        for(var phase:RuntimeProbePlan.Phase.values())assertThat(plan(withAccount,phase).canonicalJson()).doesNotContain("loadpilot-account","/account");
+    }
     @Test void phasePoliciesUseOnlyTheExplicitTargetOrCanaryAndCannotWidenOtherProbePhases() throws Exception {
         var original=original();Set<JsonNode> selectors=new HashSet<>();
         for(var phase:RuntimeProbePlan.Phase.values()){

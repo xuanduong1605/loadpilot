@@ -14,7 +14,8 @@ import controls from '../../components/form-controls.module.css';
 import { ScriptTitle } from './script-title';
 import { useSystemScope } from '../../components/system-scope';
 import { useUnsavedChanges } from '../../lib/unsaved-changes';
-import { originOf, renderScript, renderVaryingScript, scriptOrigins } from './script-source';
+import { originOf, renderLoginScript, renderScript, renderVaryingScript, scriptOrigins, usesTestAccount } from './script-source';
+import { TestAccountHelp } from './test-account-help';
 
 type Version = { scenarioId: string; name: string; version: number; source: string; sha256: string; createdBy: string; createdAt: string; approved: boolean };
 type Finding = { code: string; message: string; line: number; column: number };
@@ -25,7 +26,8 @@ const SIZE_WARNING_BYTES = 65536 * 0.8;
 const starterTemplates = [
   { id: 'health-check', label: 'GET health check', path: '/health' },
   { id: 'browse-api', label: 'GET product list', path: '/products' },
-  { id: 'varying-path', label: 'GET a different product each time', path: null },
+  { id: 'varying-path', label: 'GET a different product each time', render: renderVaryingScript },
+  { id: 'log-in-first', label: 'Log in, then GET orders', render: renderLoginScript },
 ];
 
 export function ScenarioEditor() {
@@ -350,7 +352,7 @@ export function ScenarioEditor() {
               disabled={busy}
               onClick={() => {
                 if (!name.trim()) setName(template.id);
-                editSource(template.path === null ? renderVaryingScript(defaultSystem.baseUrl, TEMPLATE_TIMEOUT_MS)
+                editSource(template.render ? template.render(defaultSystem.baseUrl, TEMPLATE_TIMEOUT_MS)
                   : renderScript(defaultSystem.baseUrl, [{ method: 'GET', path: template.path, expectedStatus: 200 }], TEMPLATE_TIMEOUT_MS));
               }}
             >
@@ -360,6 +362,8 @@ export function ScenarioEditor() {
           ))}
         </div>
       )}
+
+      {usesTestAccount(source) && checkSystem && <TestAccountHelp targetId={checkSystem.id} targetName={checkSystem.name} />}
 
       <div className={styles.ideBody}>
         <div className={styles.editorColumn}>

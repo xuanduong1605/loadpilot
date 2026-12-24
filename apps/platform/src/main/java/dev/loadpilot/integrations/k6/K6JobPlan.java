@@ -50,9 +50,12 @@ public final class K6JobPlan {
         else { scenario.put("startRate",profile.startRate());scenario.put("stages",profile.stages().stream().map(stage->Map.of("duration",stage.durationSeconds()+"s","target",stage.targetRate())).toList()); }
         var endpoints=K6MeasuredPhase.endpointNames(script.source());
         String options=encode(Map.of("scenarios",Map.of("trial",scenario),"discardResponseBodies",true,"maxRedirects",0,"insecureSkipTLSVerify",false,"systemTags",List.of("status","error_code","scenario"),"summaryTrendStats",List.of("min","max","avg","med","p(90)","p(95)","p(99)"),"thresholds",K6MeasuredPhase.thresholds(endpoints)));
-        String entry=K6MeasuredPhase.prelude()+K6RuntimeGuard.entry(ticket,bounds,K6MeasuredPhase.beforeIteration(input.settings().warmupSeconds(),input.measurementSeconds()))+K6TerminalSummary.summaryFunction(json,ticket,snapshot.sha256(),script.sha256(),endpoints);
+        boolean account=K6TestAccount.usedBy(script.source());
+        String entry=K6MeasuredPhase.prelude()+(account?K6TestAccount.prelude():"")+K6RuntimeGuard.entry(ticket,bounds,(account?K6TestAccount.beforeIteration():"")+K6MeasuredPhase.beforeIteration(input.settings().warmupSeconds(),input.measurementSeconds()))+K6TerminalSummary.summaryFunction(json,ticket,snapshot.sha256(),script.sha256(),endpoints);
+        var data=new TreeMap<>(Map.of("scenario.js",script.source(),"entry.js",entry,"options.json",options));
+        if(account)data.put(K6TestAccount.FILE,K6TestAccount.module());
         var files=new V1ConfigMap().apiVersion("v1").kind("ConfigMap").immutable(true).metadata(meta(ticket.workerName(),policy.namespace(),labels,annotations))
-                .data(Map.of("scenario.js",script.source(),"entry.js",entry,"options.json",options));
+                .data(data);
         var quantities=Map.of("cpu",new Quantity(bounds.generatorCpuMillicores()+"m"),"memory",new Quantity(bounds.generatorMemoryMiB()+"Mi"),"ephemeral-storage",new Quantity(policy.temporaryStorageMiB()+"Mi"));
         var security=new V1SecurityContext().runAsNonRoot(true).runAsUser(65532L).runAsGroup(65532L).readOnlyRootFilesystem(true).allowPrivilegeEscalation(false)
                 .capabilities(new V1Capabilities().drop(List.of("ALL"))).seccompProfile(new V1SeccompProfile().type("RuntimeDefault"));
@@ -66,11 +69,13 @@ public final class K6JobPlan {
                 .resources(new V1ResourceRequirements().requests(quantities).limits(quantities)).securityContext(security)
                 .env(List.of(new V1EnvVar().name("K6_NO_COLOR").value("true"),new V1EnvVar().name("K6_ADDRESS").value(""),new V1EnvVar().name("TMPDIR").value("/output")))
                 .volumeMounts(List.of(new V1VolumeMount().name("input").mountPath("/input").readOnly(true),new V1VolumeMount().name("output").mountPath("/output")));
+        if(account)worker.setVolumeMounts(java.util.stream.Stream.concat(worker.getVolumeMounts().stream(),java.util.stream.Stream.of(K6TestAccount.mount())).toList());
         // Reserve the reviewed termination grace inside the total attempt ceiling.
         var pod=new V1PodSpec().containers(List.of(worker)).restartPolicy("Never").activeDeadlineSeconds((long)ticket.maximumSeconds()-bounds.gracefulStopSeconds()).automountServiceAccountToken(false).serviceAccountName(policy.serviceAccount()).runtimeClassName(policy.runtimeClass())
                 .hostNetwork(false).hostPID(false).hostIPC(false).enableServiceLinks(false).dnsPolicy("None").dnsConfig(new V1PodDNSConfig().nameservers(List.of("127.0.0.1")))
                 .terminationGracePeriodSeconds(bounds.gracefulStopSeconds().longValue()).securityContext(new V1PodSecurityContext().fsGroup(65532L).runAsNonRoot(true).seccompProfile(new V1SeccompProfile().type("RuntimeDefault")))
                 .volumes(List.of(new V1Volume().name("input").configMap(new V1ConfigMapVolumeSource().name(ticket.workerName()).defaultMode(0444)),new V1Volume().name("output").emptyDir(new V1EmptyDirVolumeSource().sizeLimit(new Quantity(policy.temporaryStorageMiB()+"Mi")))));
+        if(account)pod.setVolumes(java.util.stream.Stream.concat(pod.getVolumes().stream(),java.util.stream.Stream.of(K6TestAccount.volume(input.target().id()))).toList());
         String host=target.host().replace("[","").replace("]","");
         if(host.contains(":") || host.matches("[0-9.]+")) require(literal(host).equals(address),"A literal target must match the pinned address.");
         else pod.hostAliases(List.of(new V1HostAlias().ip(address.getHostAddress()).hostnames(List.of(host))));
