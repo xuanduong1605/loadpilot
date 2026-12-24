@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 
-import { diffLines, isValidPath, mentionedPaths, renderScript, scriptOrigins } from '../apps/web/src/features/scenarios/script-source.ts';
+import { diffLines, isValidPath, mentionedPaths, renderScript, renderVaryingScript, scriptOrigins } from '../apps/web/src/features/scenarios/script-source.ts';
 
 test('finds paths in a description the way the server does', () => {
   assert.deepEqual(mentionedPaths('GET /products and check for HTTP 200.'), ['/products']);
@@ -35,3 +35,11 @@ test('diff keeps shared lines and marks the rest', () => {
 function hasValidator() {
   try { createRequire(import.meta.url).resolve('../apps/platform/validator/node_modules/acorn'); return true; } catch { return false; }
 }
+
+test('the varying path template passes the execution policy and names its service', () => {
+  const { validateExecution } = createRequire(import.meta.url)('../apps/platform/validator/execution.cjs');
+  const source = renderVaryingScript('http://192.0.2.2:8081/shop', 2000);
+  assert.deepEqual(validateExecution({ source, targetUrl: 'http://192.0.2.2:8081/shop', requestTimeoutMs: 2000 }).findings, []);
+  assert.equal(validateExecution({ source, targetUrl: 'http://192.0.2.3:8081/', requestTimeoutMs: 2000 }).policyAccepted, false);
+  assert.deepEqual(scriptOrigins(source), ['http://192.0.2.2:8081']);
+});

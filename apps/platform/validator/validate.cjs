@@ -58,7 +58,7 @@ if (require.main === module) {
     size += chunk.length;
     if (size > limit) {
       const oversize = execution
-        ? { syntaxValid: false, policyAccepted: false, policyVersion: 'literal-http-v1', parserVersion: acorn.version, nodeMajor: Number(process.versions.node.split('.')[0]), findings: [{ code: 'SOURCE_TOO_LARGE', message: 'Execution validation payload exceeds the 512 KiB UTF-8 limit.', line: 1, column: 1 }] }
+        ? { syntaxValid: false, policyAccepted: false, policyVersion: 'literal-http-v2', parserVersion: acorn.version, nodeMajor: Number(process.versions.node.split('.')[0]), findings: [{ code: 'SOURCE_TOO_LARGE', message: 'Execution validation payload exceeds the 512 KiB UTF-8 limit.', line: 1, column: 1 }] }
         : validate('x'.repeat(65537));
       process.stdout.write(JSON.stringify(oversize));
       process.exit(0);

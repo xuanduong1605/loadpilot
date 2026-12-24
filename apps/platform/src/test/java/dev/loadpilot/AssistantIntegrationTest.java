@@ -420,7 +420,7 @@ class AssistantIntegrationTest {
                 .andExpect(jsonPath("$.source", containsString("r.status === 204")))
                 .andExpect(jsonPath("$.review.policyVersion").value("static-review-v1"))
                 .andExpect(jsonPath("$.review.policyAccepted").value(true))
-                .andExpect(jsonPath("$.executionReview.policyVersion").value("literal-http-v1"))
+                .andExpect(jsonPath("$.executionReview.policyVersion").value("literal-http-v2"))
                 .andExpect(jsonPath("$.executionReview.policyAccepted").value(true));
         assertThat(db.queryForObject("SELECT count(*) FROM scenario_version", Integer.class)).isEqualTo(scripts);
         verify(provider).proposeScript(eq(goal), argThat(schema -> !schema.toString().contains("draft-fixture.invalid")));

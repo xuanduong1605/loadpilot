@@ -14,7 +14,7 @@ import controls from '../../components/form-controls.module.css';
 import { ScriptTitle } from './script-title';
 import { useSystemScope } from '../../components/system-scope';
 import { useUnsavedChanges } from '../../lib/unsaved-changes';
-import { originOf, renderScript, scriptOrigins } from './script-source';
+import { originOf, renderScript, renderVaryingScript, scriptOrigins } from './script-source';
 
 type Version = { scenarioId: string; name: string; version: number; source: string; sha256: string; createdBy: string; createdAt: string; approved: boolean };
 type Finding = { code: string; message: string; line: number; column: number };
@@ -25,6 +25,7 @@ const SIZE_WARNING_BYTES = 65536 * 0.8;
 const starterTemplates = [
   { id: 'health-check', label: 'GET health check', path: '/health' },
   { id: 'browse-api', label: 'GET product list', path: '/products' },
+  { id: 'varying-path', label: 'GET a different product each time', path: null },
 ];
 
 export function ScenarioEditor() {
@@ -349,7 +350,8 @@ export function ScenarioEditor() {
               disabled={busy}
               onClick={() => {
                 if (!name.trim()) setName(template.id);
-                editSource(renderScript(defaultSystem.baseUrl, [{ method: 'GET', path: template.path, expectedStatus: 200 }], TEMPLATE_TIMEOUT_MS));
+                editSource(template.path === null ? renderVaryingScript(defaultSystem.baseUrl, TEMPLATE_TIMEOUT_MS)
+                  : renderScript(defaultSystem.baseUrl, [{ method: 'GET', path: template.path, expectedStatus: 200 }], TEMPLATE_TIMEOUT_MS));
               }}
             >
               <Icon name="scenarios" width={13} height={13} />

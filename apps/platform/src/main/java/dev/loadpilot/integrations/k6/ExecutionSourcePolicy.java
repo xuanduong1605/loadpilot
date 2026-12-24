@@ -9,7 +9,7 @@ import org.springframework.transaction.annotation.*;
 /** Exact approved source is checked, never rewritten. Static checks do not certify runtime isolation. */
 @Service
 public class ExecutionSourcePolicy {
-    public static final String VERSION="literal-http-v1";
+    public static final String VERSION="literal-http-v2";
 
     public static final class Violation extends ExperimentDrafts.Problem {
         private final List<ScriptParser.Finding> findings;
@@ -37,7 +37,7 @@ public class ExecutionSourcePolicy {
                 var first = findings.getFirst();
                 message = "Script does not meet execution requirements (" + first.code() + " at line " + first.line() + "): " + first.message();
             } else {
-                message = "Script does not meet execution requirements: use direct HTTP calls on the reviewed origin, literal bounded timeouts and redirects: 0. Dynamic capabilities are unsupported.";
+                message = "Script does not meet execution requirements: use direct HTTP calls on the reviewed service address, literal bounded timeouts and redirects: 0. Dynamic capabilities are unsupported.";
             }
             throw new Violation(message, findings);
         }

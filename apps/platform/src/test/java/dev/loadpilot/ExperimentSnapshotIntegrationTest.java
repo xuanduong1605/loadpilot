@@ -136,7 +136,7 @@ class ExperimentSnapshotIntegrationTest {
                     assertThat(gate.verifyPrepared(run.id(),saved.sha256(),candidate.destination())).isEqualTo(saved);
                     var body=json.readTree(saved.canonicalJson());assertThat(body.path("files").path("data").path("scenario.js").asText()).isEqualTo(source);
                     assertThat(body.path("scriptSha256").asText()).isEqualTo(K6PlanEnvelope.hash(source));
-                    assertThat(body.path("requiredSourcePolicy").path("version").asText()).isEqualTo("literal-http-v1");
+                    assertThat(body.path("requiredSourcePolicy").path("version").asText()).isEqualTo("literal-http-v2");
                     assertThat(body.path("requiredSourcePolicy").path("requestTimeoutMs").asInt()).isEqualTo(1000);
                 } else {
                     assertThatThrownBy(()->gate.prepare(run.id())).isInstanceOf(ExperimentDrafts.Problem.class).hasMessageStartingWith("Script does not meet execution requirements");

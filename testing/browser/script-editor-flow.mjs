@@ -310,6 +310,12 @@ try {
   assert.equal(await evalExpr("document.querySelector('.cm-content').textContent.includes('__ENV')"), false);
   await ctrlS();
   await waitFor(() => posts.at(-1).path === '/api/scenarios', 'Ctrl+S saves a new script');
+  await send('Page.navigate', { url: 'about:blank' });
+  await send('Page.navigate', { url: `${base}/scenarios/editor/` });
+  await waitFor(async () => (await text()).includes('GET a different product each time'), 'varying path template');
+  await click('GET a different product each time');
+  await waitFor(() => evalExpr("document.querySelector('.cm-content').textContent.includes('http://192.0.2.2:8081/products/${id}')"), 'varying URL starts with the service');
+  await shot('editor-varying.png');
 
   // The panel was left open on desktop; a phone must still land on the editor.
   acceptDialog = true;

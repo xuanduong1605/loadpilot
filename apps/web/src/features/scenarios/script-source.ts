@@ -35,6 +35,22 @@ export function renderScript(baseUrl: string, requests: ScriptRequest[], timeout
   return `${[...lines, '}'].join('\n')}\n`;
 }
 
+/** Starting point for requests whose path changes. The values must stay in the script, so they can be reviewed. */
+export function renderVaryingScript(baseUrl: string, timeoutMs: number): string {
+  return `import http from 'k6/http';
+import { check } from 'k6';
+
+// Replace these with real IDs from the service.
+const productIds = ['1', '2', '3'];
+
+export default function () {
+  const id = productIds[Math.floor(Math.random() * productIds.length)];
+  const response = http.get(\`${requestUrl(baseUrl, '/products/')}\${id}\`, { timeout: ${timeoutMs}, redirects: 0, tags: { name: 'GET /products/{id}' } });
+  check(response, { 'expected HTTP status': (r) => r.status === 200 });
+}
+`;
+}
+
 /** Origins of literal HTTP URLs in the source. */
 export function scriptOrigins(source: string): string[] {
   const origins = new Set<string>();

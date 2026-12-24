@@ -35,7 +35,7 @@ public class ScriptParser {
     public Result parseExecution(String source,String targetUrl,int requestTimeoutMs) {
         if(source==null || source.getBytes(StandardCharsets.UTF_8).length>65536 || targetUrl==null || targetUrl.length()>2048 || requestTimeoutMs<1 || requestTimeoutMs>120000)
             throw new ScenarioStore.Problem(400,"Provide bounded execution source, target and timeout.");
-        try {return invoke(json.writeValueAsBytes(Map.of("source",source,"targetUrl",targetUrl,"requestTimeoutMs",requestTimeoutMs)),true,"literal-http-v1");}
+        try {return invoke(json.writeValueAsBytes(Map.of("source",source,"targetUrl",targetUrl,"requestTimeoutMs",requestTimeoutMs)),true,"literal-http-v2");}
         catch(JsonProcessingException invalid) {throw new IllegalStateException("Cannot encode execution inputs.");}
     }
     private Result invoke(byte[] input,boolean execution,String policy) {

@@ -34,9 +34,51 @@ test('every request site must state finite positive timeout and redirects zero',
   assert.equal(exactBound.policyAccepted, true);
 });
 test('literal origin scope blocks credentials, fragments, alternate ports, redirects and dynamic URL coercion',()=>{
-  for(const url of ["'http://fixture.invalid/'","'https://other.invalid/'","'https://fixture.invalid:444/'","'https://user:secret@fixture.invalid/'","'https://fixture.invalid/#private'","'//fixture.invalid/'","' https://fixture.invalid/'","'https://fixture.invalid\\\\@other.invalid/'","u","`https://fixture.invalid/${1}`","{toString(){return 'https://fixture.invalid/'}}"])
+  for(const url of ["'http://fixture.invalid/'","'https://other.invalid/'","'https://fixture.invalid:444/'","'https://user:secret@fixture.invalid/'","'https://fixture.invalid/#private'","'//fixture.invalid/'","' https://fixture.invalid/'","'https://fixture.invalid\\\\@other.invalid/'","u","{toString(){return 'https://fixture.invalid/'}}"])
     assert.equal(check(script(`const u='https://fixture.invalid/';http.get(${url},{timeout:1,redirects:0});`)).policyAccepted,false);
   assert.equal(check(script("http.get('https://fixture.invalid:443/api',{timeout:1,redirects:0});")).policyAccepted,true);
+});
+const vary=(url,top='',body='')=>check(`import http from 'k6/http';${top} export default function(){${body}http.get(${url},{timeout:1,redirects:0,tags:{name:'GET /products/{id}'}});}`);
+const LISTS="const ids=['a-1','b_2',30];const products=[{id:7,q:'red shirt'},{id:'x',q:'50% off/&'}];";
+test('a path or query can vary by number or by a value of a fixed list',()=>{
+  for(const url of ['`https://fixture.invalid/products/${1+__ITER%50}`','`https://fixture.invalid/products/${Math.floor(Math.random()*100)}/reviews?page=${__VU}`',
+    '`https://fixture.invalid/products/${ids[__ITER%ids.length]}`','`https://fixture.invalid/${products[Math.floor(Math.random()*products.length)].id}`',
+    '`https://fixture.invalid/search?q=${encodeURIComponent(products[__ITER%2].q)}`','`https://fixture.invalid/products/7`'])
+    assert.deepEqual(vary(url,LISTS).findings,[],url);
+  assert.deepEqual(vary('`https://fixture.invalid/${id}/${p.id}`',LISTS,'const n=__ITER%2;const id=ids[n];const p=products[n];').findings,[]);
+  assert.deepEqual(check(`import http from 'k6/http';${LISTS} export default function(){for(const p of products){http.get(\`https://fixture.invalid/\${p.id}\`,{timeout:1,redirects:0,tags:{name:'product'}});}}`).findings,[]);
+});
+test('no varying URL can change the host',()=>{
+  const top=LISTS+"const base='https://other.invalid';const hosts=['other.invalid','fixture.invalid'];const tails=['.other.invalid/','@other.invalid/'];";
+  for(const url of ['`${base}/products`','`https://${hosts[0]}/`','`https://fixture.invalid${tails[0]}`','`https://fixture.invalid${tails[1]}`','`https://fixture.invalid:${443}/`','`https://${1}fixture.invalid/`',
+    '`https://fixture.invalid?${1}`','`https://other.invalid/${1}`','`https://user:secret@fixture.invalid/${1}`','`http://fixture.invalid/${1}`','`//fixture.invalid/${1}`','`https:/${1}/fixture.invalid/`','`https://fixture.invalid/${1}#x`',
+    "'https://fixture.invalid/'+ids[0]","'https://'+hosts[0]+'/'",'ids[0]','`${1}https://fixture.invalid/`','String.raw`https://fixture.invalid/${1}`'])
+    assert.equal(vary(url,top).policyAccepted,false,url);
+});
+test('varying values must be readable in the script and the request must be named',()=>{
+  const bad=(url,top,body)=>assert.equal(vary(url,top,body).findings[0]?.code,'HTTP_URL_VALUE',url+(body??''));
+  bad('`https://fixture.invalid/${products[0].q}`',LISTS);bad('`https://fixture.invalid/${products[0].missing}`',LISTS);bad('`https://fixture.invalid/${products[0]}`',LISTS);
+  bad('`https://fixture.invalid/${v}`',"const parts=['a','..'];",'const v=parts[0];');bad('`https://fixture.invalid/${encodeURIComponent(parts[0])}`',"const parts=['..'];");
+  bad('`https://fixture.invalid/${v}`','','let v=1;v=JSON.parse("{}");');bad('`https://fixture.invalid/${JSON.stringify({a:1})}`','');
+  bad('`https://fixture.invalid/${ids[0]}`',LISTS,"ids.push('../admin');");bad('`https://fixture.invalid/${ids[0]}`',LISTS,'const same=ids;');
+  bad('`https://fixture.invalid/${n}`','const n=1;','{const n=JSON.parse("2");}');bad('`https://fixture.invalid/${1+ids[0]}`',LISTS);
+  assert.deepEqual(check(script('http.get(`https://fixture.invalid/${__ITER}`,{timeout:1,redirects:0});')).findings.map(f=>f.code),['HTTP_NAME']);
+});
+test('square brackets accept only a number',()=>{
+  for(const body of ["const o={};const k='constructor';o[k];","const o={};o['a'];","const o={length:'constructor'};(()=>{})[o.length]('return this');","const o={};o[__ITER+'constructor'];","const Math={};","encodeURIComponent.call(null,'x');","const e=encodeURIComponent;","const ids=[1];ids[0]=2;"])
+    assert.equal(check(script(body)).policyAccepted,false,body);
+  assert.deepEqual(check(script('const rows=JSON.parse("[1]");const first=rows[0];rows[rows.length-1];')).findings,[]);
+});
+test('scripts cannot write into the measurements Loadpilot reads',()=>{
+  for(const name of ['http_reqs','http_req_failed','iterations','checks','loadpilot_started'])assert.equal(check(`import {Counter} from 'k6/metrics';const c=new Counter('${name}');export default function(){}`).policyAccepted,false,name);
+  for(const tag of ['scenario','loadpilot_phase'])assert.equal(check(script(`http.get('https://fixture.invalid/',{timeout:1,redirects:0,tags:{${tag}:'x'}});`)).policyAccepted,false,tag);
+});
+test('a script built to make the check slow is still answered quickly',()=>{
+  const chain=Array.from({length:60},(_,i)=>`const n${i}=n${i+1}+n${i+1};`).join('');
+  const calls=Array.from({length:400},()=>"http.get(`https://fixture.invalid/${n0}/${ids[n0]}`,{timeout:1,redirects:0,tags:{name:'x'}});").join('');
+  const before=Date.now();
+  assert.equal(check(`import http from 'k6/http';const ids=['a'];export default function(){${chain}${calls}}`).policyAccepted,false);
+  assert.ok(Date.now()-before<2000);
 });
 test('HTTP module and parameter capabilities cannot escape through aliases or prototype tricks',()=>{
   for(const body of ["const h=http;h.get('https://other.invalid/');","const get=http.get;get('https://other.invalid/');","const {get}=http;","http['get']('https://other.invalid/');","http.get.call(null,'https://other.invalid/');","http.get=()=>{};","const p={timeout:1,redirects:0};http.get('https://fixture.invalid/',p);","Object.assign(http,{});","Reflect.get(http,'get')('https://other.invalid/');","const x=(()=>{}).constructor('return this')();","const k='con'+'structor';const f=(()=>{})[k]('return this');","let h={get: http.get};","const args=['https://other.invalid/'];http.get(...args);","({}).__lookupGetter__('constructor');"])

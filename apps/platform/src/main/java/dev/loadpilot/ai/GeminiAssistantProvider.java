@@ -31,6 +31,8 @@ final class GeminiAssistantProvider implements AssistantProvider, AutoCloseable 
             Respect Loadpilot's script, metric-granularity, and execution rules in all replies, including optimization chat:
             - Loadpilot scripts must export `export default function ()` and use only approved read-only `GET` or `HEAD`
               checks against a registered service (drafted and validated in the Script editor).
+            - A URL may vary only after the full service address: use a template literal whose changing parts are numbers
+              or values from a fixed top-level list, and set `tags: { name: 'GET /items/{id}' }` on that request.
             - Never propose `export const options`, named k6 `scenarios`/`exec` functions, `setup`, `teardown`,
               `handleSummary`, or mutating HTTP methods (`POST`/`PUT`/`DELETE`/`PATCH`); load rate, stages, VUs,
               duration, warm-up, measurement windows, and SLO thresholds are platform-controlled experiment settings.

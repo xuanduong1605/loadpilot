@@ -1,12 +1,12 @@
 // Parse-only execution profile. No submitted module is imported, compiled or evaluated.
 const acorn = require('acorn');
-const POLICY = 'literal-http-v1';
+const POLICY = 'literal-http-v2';
 const NODES = new Set(('Program ImportDeclaration ImportDefaultSpecifier ImportSpecifier ExportDefaultDeclaration FunctionDeclaration FunctionExpression ArrowFunctionExpression BlockStatement EmptyStatement ExpressionStatement ReturnStatement VariableDeclaration VariableDeclarator Identifier Literal MemberExpression CallExpression NewExpression ObjectExpression Property ArrayExpression BinaryExpression LogicalExpression UnaryExpression ConditionalExpression IfStatement ForStatement ForOfStatement WhileStatement DoWhileStatement BreakStatement ContinueStatement UpdateExpression AssignmentExpression SequenceExpression TemplateLiteral TemplateElement').split(' '));
 const DANGEROUS = new Set(('constructor prototype __proto__ caller callee arguments call apply bind __defineGetter__ __defineSetter__ __lookupGetter__ __lookupSetter__').split(' '));
 const K6 = new Set(['check', 'sleep', 'group', 'fail', 'randomSeed']);
 const METRICS = new Set(['Counter', 'Gauge', 'Rate', 'Trend']);
 const MATH = new Set(['abs', 'ceil', 'floor', 'round', 'trunc', 'min', 'max', 'pow', 'sqrt', 'random', 'sign', 'PI', 'E']);
-const GLOBALS = new Set(['Math', 'JSON', 'undefined', 'NaN', 'Infinity', '__VU', '__ITER']);
+const GLOBALS = new Set(['Math', 'JSON', 'undefined', 'NaN', 'Infinity', '__VU', '__ITER', 'encodeURIComponent']);
 const CAPABILITIES = new Set(('eval Function AsyncFunction require open fetch WebSocket process globalThis global window document WebAssembly Deno Bun Object Reflect Proxy console __ENV').split(' '));
 function children(node) {
   const result = [];
@@ -30,7 +30,7 @@ function validateExecution(input) {
   try { tree = acorn.parse(input.source, { ecmaVersion: 2020, sourceType: 'module', locations: true }); }
   catch { add(null, 'SYNTAX_ERROR', 'Source cannot be parsed under the supported execution profile.'); return result; }
   result.syntaxValid = true;
-  const imports = new Map(), declarationNodes = [], bindings = new Set();
+  const imports = new Map(), declarationNodes = [], bindings = new Set(), constants = new Map(), topLevel = new Set(tree.body);
   const root = { names: new Set(), parent: null, function: true };
   const bind = (node, scope) => { declarationNodes.push(node);if (node?.type === 'Identifier') scope.names.add(node.name); };
   const declared = (name, scope) => { for (; scope; scope = scope.parent) if (scope.names.has(name)) return true;return false; };
@@ -66,6 +66,8 @@ function validateExecution(input) {
       let destination = scope;
       if (parent?.kind === 'var') while (!destination.function) destination = destination.parent;
       bind(node.id, destination);
+      if (parent?.kind === 'const' && node.id.type === 'Identifier') constants.set(node.id.name, { init: node.init, topLevel: topLevel.has(parent),
+        each: grandparent?.type === 'ForOfStatement' && grandparent.left === parent ? grandparent.right : null });
     }
     for (const child of children(node)) stack.push([child, node, parent, scope]);
   }
@@ -105,6 +107,86 @@ function validateExecution(input) {
     const values = object(node);
     return values && values.size <= 32 && [...values].every(([key, value]) => key.length > 0 && key.length <= 128 && typeof literal(value) === 'string' && literal(value).length <= 1024 && !/[\r\n\x00]/.test(key + literal(value)) && (!headers || !['host', ':authority'].includes(key.toLowerCase())));
   }
+  // A constant whose name is used once in the whole script, so it cannot mean anything else.
+  const names = new Map();
+  for (const node of declarationNodes) names.set(node?.name, (names.get(node?.name) ?? 0) + 1);
+  const constant = node => node?.type === 'Identifier' && names.get(node.name) === 1 ? constants.get(node.name) : undefined;
+  /** Entries of a fixed list: a top-level constant array of plain values, or of flat objects with plain values. */
+  function list(node) {
+    const found = constant(node);
+    if (!found?.topLevel || found.init?.type !== 'ArrayExpression' || !found.init.elements.length) return null;
+    const plain = value => ['string', 'number'].includes(typeof literal(value));
+    const entries = found.init.elements.map(element => plain(element) ? literal(element) : object(element));
+    return entries.every(entry => entry !== null && (!(entry instanceof Map) || [...entry.values()].every(value => value.type === 'Literal'))) ? entries : null;
+  }
+  /** True only when the result is always a number, whatever the inputs are. */
+  const checkedNumbers = new Map();
+  function numeric(node, depth = 0) {
+    if (!node || depth > 32) return false;
+    if (!checkedNumbers.has(node)) checkedNumbers.set(node, isNumeric(node, depth));
+    return checkedNumbers.get(node);
+  }
+  function isNumeric(node, depth) {
+    if (node.type === 'Literal') return typeof node.value === 'number';
+    if (node.type === 'Identifier') return ['__VU', '__ITER'].includes(node.name) || numeric(constant(node)?.init, depth + 1);
+    if (node.type === 'UnaryExpression') return ['+', '-'].includes(node.operator);
+    if (node.type === 'BinaryExpression') return ['-', '*', '/', '%', '**'].includes(node.operator) || (node.operator === '+' && numeric(node.left, depth + 1) && numeric(node.right, depth + 1));
+    if (node.type === 'CallExpression') return node.callee.type === 'MemberExpression' && !node.callee.computed && node.callee.object.name === 'Math';
+    return node.type === 'MemberExpression' && !node.computed && node.property.name === 'length' && list(node.object) !== null;
+  }
+  /** Every value the expression can take when it reads a fixed list, otherwise null. */
+  function values(node, depth = 0) {
+    if (!node || depth > 32) return null;
+    if (node.type === 'Identifier') {
+      const found = constant(node);
+      return found?.each ? listed(found.each) : values(found?.init, depth + 1);
+    }
+    if (node.type !== 'MemberExpression') return null;
+    if (node.computed) return numeric(node.property) ? listed(node.object) : null;
+    return values(node.object, depth + 1)?.map(entry => entry instanceof Map ? literal(entry.get(node.property.name)) : undefined) ?? null;
+  }
+  // The list may only be read, so its values are exactly the ones in the reviewed script.
+  const checkedLists = new Map();
+  function listed(node) {
+    if (!checkedLists.has(node.name)) checkedLists.set(node.name, readOnlyList(node));
+    return checkedLists.get(node.name);
+  }
+  function readOnlyList(node) {
+    const entries = list(node);
+    if (!entries) return null;
+    const readOnly = nodes.every(([use, parent]) => use.type !== 'Identifier' || use.name !== node.name || bindings.has(use)
+      || (parent.type === 'MemberExpression' && parent.object === use && (parent.computed || parent.property.name === 'length'))
+      || (parent.type === 'MemberExpression' && parent.property === use && !parent.computed)
+      || (parent.type === 'Property' && parent.key === use && !parent.shorthand)
+      || (parent.type === 'ForOfStatement' && parent.right === use));
+    return readOnly ? entries : null;
+  }
+  function urlValue(node) {
+    if (numeric(node)) return true;
+    const encoded = node.type === 'CallExpression' && node.callee.type === 'Identifier' && node.callee.name === 'encodeURIComponent' && node.arguments.length === 1;
+    const found = values(encoded ? node.arguments[0] : node);
+    return Boolean(found) && found.every(value => typeof value === 'number'
+      || (typeof value === 'string' && value.length > 0 && value.length <= 200 && !['.', '..'].includes(value) && (encoded || /^[A-Za-z0-9._~-]+$/.test(value))));
+  }
+  function reviewedUrl(url) {
+    try {
+      if (typeof url !== 'string' || url.length > 2048 || /[\s\\\x00-\x1f\x7f]/.test(url)) return false;
+      const parsed = new URL(url);
+      return parsed.origin === target.origin && !parsed.username && !parsed.password && !parsed.hash && /^https?:\/\//.test(url);
+    } catch { return false; }
+  }
+  /** The origin and its closing slash are literal text, so nothing after them can change where the request goes. */
+  function varyingUrl(call, node, params) {
+    const texts = node.quasis.map(part => part.value.cooked);
+    if (!reviewedUrl(texts[0]) || !/^https?:\/\/[^/?#]+\//.test(texts[0]) || texts.join('').length > 2048 || texts.some(text => /[\s\\#\x00-\x1f\x7f]/.test(text)))
+      add(call, 'HTTP_DESTINATION', 'Start the URL with the full address of the reviewed service and a slash, written as plain text. Only the part after it can vary.');
+    else for (const value of node.expressions) if (!urlValue(value))
+      add(value, 'HTTP_URL_VALUE', 'A varying URL part must be a number or a value from a fixed list at the top of the script. Wrap text with spaces or symbols in encodeURIComponent().');
+    if (params) {
+      const name = literal(object(params.get('tags'))?.get('name'));
+      if (typeof name !== 'string' || !name.trim()) add(call, 'HTTP_NAME', "Name a request with a varying URL, for example tags: { name: 'GET /products/{id}' }, so its results stay together.");
+    }
+  }
   function httpCall(call, method) {
     const bodyMethod = ['post', 'put', 'patch', 'del', 'options'].includes(method);
     const generic = method === 'request';
@@ -112,13 +194,10 @@ function validateExecution(input) {
     if (!['get', 'head', 'post', 'put', 'patch', 'del', 'options', 'request'].includes(method) || call.arguments.length !== paramsAt + 1 || (generic && !['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(literal(call.arguments[0])))) {
       add(call, 'HTTP_CALL_SHAPE', 'Use a supported direct HTTP method with explicit URL, body where applicable, and params.'); return;
     }
-    const url = literal(call.arguments[generic ? 1 : 0]);
-    try {
-      if (typeof url !== 'string' || url.length > 2048 || /[\s\\\x00-\x1f\x7f]/.test(url)) throw 0;
-      const parsed = new URL(url);
-      if (parsed.origin !== target.origin || parsed.username || parsed.password || parsed.hash || !/^https?:\/\//.test(url)) throw 0;
-    } catch { add(call, 'HTTP_DESTINATION', 'Every HTTP URL must be a literal on the exact reviewed origin, without credentials or fragments.'); }
-    const params = object(call.arguments[paramsAt]);
+    const url = call.arguments[generic ? 1 : 0], params = object(call.arguments[paramsAt]);
+    if (url.type === 'TemplateLiteral' && url.expressions.length) varyingUrl(call, url, params);
+    else if (!reviewedUrl(url.type === 'TemplateLiteral' ? url.quasis[0].value.cooked : literal(url)))
+      add(call, 'HTTP_DESTINATION', 'Every URL must start with the full address of the reviewed service, written as plain text, without credentials or fragments.');
     if (!params || [...params.keys()].some(k => !['timeout', 'redirects', 'headers', 'tags', 'responseType'].includes(k))) {
       add(call, 'HTTP_PARAMS', 'Use a literal params object with supported fields and no overrides or spreads.'); return;
     }
@@ -129,19 +208,20 @@ function validateExecution(input) {
     else if (ms > input.requestTimeoutMs) add(call, 'HTTP_TIMEOUT', `Request timeout (${ms} ms) exceeds the experiment per-request timeout bound (${input.requestTimeoutMs} ms).`);
     if (literal(params.get('redirects')) !== 0) add(call, 'HTTP_REDIRECTS', 'Every request must explicitly set redirects to zero.');
     if (params.has('headers') && !stringMap(params.get('headers'), true)) add(call, 'HTTP_HEADERS', 'Headers must be bounded literal strings without routing overrides.');
-    if (params.has('tags') && !stringMap(params.get('tags'), false)) add(call, 'HTTP_TAGS', 'Tags must be bounded literal strings.');
+    if (params.has('tags') && (!stringMap(params.get('tags'), false) || [...object(params.get('tags')).keys()].some(key => /^(?:scenario$|loadpilot_)/.test(key)))) add(call, 'HTTP_TAGS', 'Tags must be bounded literal strings. The scenario tag and tags starting with loadpilot_ are reserved.');
     if (params.has('responseType') && !['none', 'text', 'binary'].includes(literal(params.get('responseType')))) add(call, 'HTTP_RESPONSE_TYPE', 'Use a supported literal response type.');
   }
   for (const [node, parent, grandparent, scope] of nodes) {
     if (node.type === 'Literal' && (node.regex || node.bigint)) add(node, 'EXECUTION_LITERAL', 'Regular-expression and bigint literals are unsupported.');
     if (node.type === 'Property' && (node.computed || node.method || node.kind !== 'init' || DANGEROUS.has(node.key?.name ?? literal(node.key)))) add(node, 'EXECUTION_PROPERTY', 'Computed, accessor, prototype and method properties are unsupported.');
-    if (node.type === 'MemberExpression' && (node.computed || DANGEROUS.has(node.property.name))) add(node, 'EXECUTION_MEMBER', 'Computed, prototype and indirect-call access is unsupported.');
+    if (node.type === 'MemberExpression' && (node.computed ? !numeric(node.property) : DANGEROUS.has(node.property.name))) add(node, 'EXECUTION_MEMBER', 'Computed, prototype and indirect-call access is unsupported.');
     if ((node.type === 'AssignmentExpression' && node.left.type !== 'Identifier') || (node.type === 'UpdateExpression' && node.argument.type !== 'Identifier') || (node.type === 'UnaryExpression' && node.operator === 'delete')) add(node, 'EXECUTION_MUTATION', 'Only local variable assignments are supported.');
     if (['AssignmentExpression', 'UpdateExpression'].includes(node.type)) {
       const name = (node.left ?? node.argument).name;
       if (imports.has(name) || GLOBALS.has(name)) add(node, 'EXECUTION_MUTATION', 'Imported and runtime bindings cannot be assigned.');
     }
     if (node.type === 'NewExpression' && !(node.callee.type === 'Identifier' && imports.get(node.callee.name) === 'metric')) add(node, 'EXECUTION_CONSTRUCTOR', 'Only directly imported k6 metric constructors are supported.');
+    else if (node.type === 'NewExpression' && (typeof literal(node.arguments[0]) !== 'string' || /^(?:loadpilot_.*|https?_req.*|iterations|iteration_duration|dropped_iterations|checks|vus|vus_max|data_sent|data_received)$/.test(literal(node.arguments[0])))) add(node, 'EXECUTION_METRIC_NAME', 'Give the metric its own name. Built-in k6 names and names starting with loadpilot_ are reserved.');
     if (node.type !== 'Identifier') continue;
     if (CAPABILITIES.has(node.name)) add(node, 'EXECUTION_CAPABILITY', 'Dynamic code, environment, logging and runtime capabilities are unsupported.');
     const property = (parent?.type === 'MemberExpression' && parent.property === node && !parent.computed) || (parent?.type === 'Property' && parent.key === node && !parent.computed && !parent.shorthand);
@@ -155,6 +235,8 @@ function validateExecution(input) {
       if (!['CallExpression', 'NewExpression'].includes(parent?.type) || parent.callee !== node || (kind === 'metric') !== (parent.type === 'NewExpression')) add(node, 'EXECUTION_IMPORT_USE', 'Use imported helpers and constructors directly.');
     } else if (['Math', 'JSON'].includes(node.name)) {
       if (parent?.type !== 'MemberExpression' || parent.object !== node || parent.computed || !(node.name === 'Math' ? MATH.has(parent.property.name) : ['parse', 'stringify'].includes(parent.property.name))) add(node, 'EXECUTION_GLOBAL', 'Only selected JSON and Math operations are supported.');
+    } else if (node.name === 'encodeURIComponent') {
+      if (parent?.type !== 'CallExpression' || parent.callee !== node) add(node, 'EXECUTION_GLOBAL', 'Call encodeURIComponent directly.');
     } else if (!declared(node.name, scope) && !GLOBALS.has(node.name)) add(node, 'EXECUTION_GLOBAL', 'Implicit globals, environment access and runtime capabilities are unsupported.');
   }
   if (!hasDefault) add(null, 'DEFAULT_FUNCTION_REQUIRED', 'Export a default iteration function.');

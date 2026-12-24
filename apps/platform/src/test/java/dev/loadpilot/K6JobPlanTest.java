@@ -143,7 +143,7 @@ class K6JobPlanTest {
         assertThat(body.path("plannerVersion").asText()).isEqualTo("job-planner-v6");
         assertThat(body.path("workerClock").path("version").asText()).isEqualTo("worker-clock-v1");
         assertThat(body.path("workerClock").path("submissionStartedAt").asText()).isEqualTo(now.toString());
-        assertThat(body.path("requiredSourcePolicy").path("version").asText()).isEqualTo("literal-http-v1");
+        assertThat(body.path("requiredSourcePolicy").path("version").asText()).isEqualTo("literal-http-v2");
         assertThat(body.path("requiredSourcePolicy").path("requestTimeoutMs").asInt()).isEqualTo(1000);
         assertThat(body.path("job").path("spec").path("suspend").asBoolean()).isTrue();
         assertThat(body.path("files").path("data").path("scenario.js").asText()).isEqualTo(source);
