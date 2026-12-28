@@ -1,11 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { api, mutate } from '../../lib/api';
 import { formatLoadUnit, formatUtcDateTime, humanize, UUID_PATTERN } from '../../lib/format';
 import { cleanUserMessage } from '../../lib/user-errors';
+import { Skeleton } from '../../components/skeleton';
 import { Button, Notice } from '../../components/form-controls';
 import { Icon } from '../../components/icon';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
@@ -101,26 +102,6 @@ const fmtNum = (value: number | null | undefined, unit = '') => value == null ||
 const fmtPct = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? '—' : `${(value * 100).toLocaleString('en', { maximumFractionDigits: 2 })}%`;
 const fresh = (at: string | null, age: number) => at !== null && Number.isFinite(Date.parse(at)) && Date.now() - Date.parse(at) <= age && Date.parse(at) <= Date.now() + 5000;
 
-function runTone(status?: string, reconcilingAutomatically?: boolean): 'neutral' | 'info' | 'success' | 'warning' | 'danger' {
-  if (!status) return 'neutral';
-  if (status === 'COMPLETED') return 'success';
-  if (['RUNNING', 'QUEUED', 'SUBMITTING', 'STARTING'].includes(status)) return 'info';
-  if (status === 'STOPPING') return 'warning';
-  if (status === 'RECOVERY_REQUIRED') return reconcilingAutomatically ? 'warning' : 'danger';
-  if (status === 'FAILED') return 'danger';
-  return 'neutral';
-}
-
-function verdictTone(verdict?: string): 'neutral' | 'info' | 'success' | 'warning' | 'danger' {
-  if (!verdict) return 'neutral';
-  const upper = verdict.toUpperCase();
-  if (upper === 'PASS' || upper === 'PASSED') return 'success';
-  if (upper === 'FAIL' || upper === 'FAILED') return 'danger';
-  if (upper === 'EVALUATING') return 'info';
-  if (upper.includes('INSUFFICIENT') || upper.includes('PENDING')) return 'warning';
-  return 'neutral';
-}
-
 function LimitFlag({ state }: { state: LimitState }) {
   if (!state) return null;
   return (
@@ -182,7 +163,7 @@ export function LiveMonitor() {
       try {
         const current = await api<Run>(`/api/experiments/runs/${runId}`, { signal: controller.signal });
         if (!active) return;
-        if (current.id !== runId) throw new Error('The platform returned a different run.');
+        if (current.id !== runId) throw new Error('Cannot load this run.');
         const path = `/api/experiments/runs/${runId}`;
         const options = { signal: controller.signal };
         const needsSnapshot = Boolean(current.snapshotId && loadedSnapshotId.current !== current.snapshotId);
@@ -246,7 +227,7 @@ export function LiveMonitor() {
         else if (delay) delay = Math.max(5, Math.min(60, observed.pollAfterSeconds || 5)) * 1000;
       } catch (reason) {
         if (active && !controller.signal.aborted) {
-          setError(reason instanceof Error ? reason.message : 'Cannot load run.');
+          setError(reason instanceof Error ? reason.message : 'Cannot load this run.');
           needsHistory.current = true;
           // Also after a run has ended, or the promised retry would never happen.
           delay = Math.max(delay, 5000);
@@ -264,10 +245,10 @@ export function LiveMonitor() {
     try {
       const value = await mutate<Run>(`/api/experiments/runs/${run.id}/stop`, 'POST', {});
       if (currentId.current !== run.id) return;
-      if (value.id !== run.id) throw new Error('Could not verify the stop response for this run.');
+      if (value.id !== run.id) throw new Error('Loadpilot cannot confirm the stop.');
       setRun(value); setConfirmStop(false); setRetry(v => v + 1);
     } catch (reason) {
-      if (currentId.current === run.id) setStopError(reason instanceof Error ? reason.message : 'Could not send the stop request.');
+      if (currentId.current === run.id) setStopError(reason instanceof Error ? reason.message : 'Cannot stop the run.');
     } finally {
       if (currentId.current === run.id) setStopping(false);
     }
@@ -276,7 +257,7 @@ export function LiveMonitor() {
   if (!UUID_PATTERN.test(runId)) {
     return <>
       {runId && <Notice title="Cannot open this run" tone="error">Choose a run from the list below.</Notice>}
-      <ExperimentRecords kind="RUNS" title="Recorded runs" searchable />
+      <ExperimentRecords kind="RUNS" title="Runs" searchable />
     </>;
   }
 
@@ -300,106 +281,23 @@ export function LiveMonitor() {
   const requestedRate = snapshot?.inputs.measurementRate ?? metrics?.requestedMeasurementRate ?? null;
   const requestedUnitLabel = formatLoadUnit(metrics?.requestedLoadUnit ?? snapshot?.inputs.loadUnit);
 
-  const wholeMatchingLatency = sloPercentile === 'P90'
-    ? savedSummary?.wholeP90Ms ?? null
-    : sloPercentile === 'P99'
-      ? savedSummary?.wholeP99Ms ?? null
-      : savedSummary?.wholeP95Ms ?? null;
-  const verdictMatchesPercentile = savedSummary?.verdictLatencyMs != null
-    && (savedSummary.verdictLatencyPercentile ?? '').toUpperCase() === sloPercentile;
-  const partialP95 = sloPercentile === 'P95' ? savedSummary?.partialP95Ms ?? null : null;
-
-  const headlineLatency = !isFinished
-    ? live?.p95LatencyMs ?? null
-    : verdictMatchesPercentile
-      ? savedSummary!.verdictLatencyMs!
-      : wholeMatchingLatency ?? partialP95;
-  const latencyScope = verdictMatchesPercentile
-    ? (savedSummary?.verdictWarmupExcluded ? 'Measurement window' : 'Evaluated whole run')
-    : wholeMatchingLatency != null
-      ? 'Whole run (incl. warm-up)'
-      : partialP95 != null
-        ? 'Partial sample'
-        : run?.status === 'CANCELLED' ? 'Unavailable — run cancelled'
-        : run?.verdict === 'EVALUATING' ? 'Evaluating' : 'Unavailable';
-
-  const throughput = !isFinished
-    ? { rate: live?.requestsPerSecond ?? null, count: live?.requestCount ?? null, scope: null }
-    : savedSummary?.verdictThroughputRps != null
-    ? {
-        rate: savedSummary.verdictThroughputRps,
-        count: savedSummary.verdictRequests ?? null,
-        scope: savedSummary.verdictWarmupExcluded ? 'Measurement window' : 'Evaluated whole run',
-      }
-      : savedSummary?.wholeRps != null
-        ? {
-            rate: savedSummary.wholeRps,
-            count: savedSummary.wholeRequests ?? null,
-            scope: 'Whole-run average',
-          }
-        : savedSummary?.partialRps != null
-          ? {
-              rate: savedSummary.partialRps,
-              count: savedSummary.partialRequests ?? null,
-              scope: 'Partial sample',
-            }
-          : { rate: null, count: null, scope: null };
-  const headlineRps = throughput.rate;
-  const rpsScope = throughput.scope;
-
-  const headlineError = !isFinished
-    ? live?.errorRatio ?? null
-    : savedSummary?.verdictErrorRatio ?? savedSummary?.wholeErrorRatio ?? savedSummary?.partialErrorRatio ?? null;
-  // Flags describe the current reading only. An old reading keeps its value and age but makes no claim about now.
-  const latencyFlag = httpCurrent ? latencyLimitState(headlineLatency, sloPercentile, sloThreshold) : null;
-  const errorFlag = httpCurrent ? limitState(headlineError, sloMaxError) : null;
-  const effectiveVerdict = savedSummary?.verdictOutcome && !['UNEVALUATED', 'EVALUATING'].includes(savedSummary.verdictOutcome)
-    ? savedSummary.verdictOutcome
-    : run?.verdict;
-  const cpuMillicores = isFinished ? savedSummary?.verdictCpuMillicores ?? null : reading?.cpuMillicores ?? null;
-  const cpuRequestSum = isFinished ? null : reading?.requestMillicores ?? null;
-  const memoryMiB = isFinished ? savedSummary?.verdictMemoryMiB ?? null : reading?.memoryBytes != null ? reading.memoryBytes / 1048576 : null;
-  const showResourceKpis = !isFinished || cpuMillicores != null || memoryMiB != null;
+  const latencyFlag = httpCurrent ? latencyLimitState(live?.p95LatencyMs ?? null, sloPercentile, sloThreshold) : null;
+  const errorFlag = httpCurrent ? limitState(live?.errorRatio ?? null, sloMaxError) : null;
 
   const cleanupVerified = Boolean(monitoring?.monitor.finished && monitoring.monitor.cleanupVerified);
   const noWorkerCreated = Boolean(monitoring?.monitor.finished && monitoring.monitor.outcome === 'NO_WORKER');
-  const cleanupPending = Boolean(!isFinished || (monitoring?.enabled && isFinished && !monitoring.monitor.finished));
-  const cleanupLabel = cleanupVerified
-    ? 'Cleanup verified'
-    : noWorkerCreated
-      ? 'No worker created'
-      : !isFinished
-        ? run?.status === 'STOPPING' ? 'In progress' : 'After the run'
-        : cleanupPending
-          ? 'Verifying cleanup…'
-          : 'Cleanup unverified';
-  const cleanupTone = cleanupVerified ? 'success' : !isFinished ? run?.status === 'STOPPING' ? 'info' : 'neutral' : cleanupPending ? 'warning' : 'neutral';
+  const cleanupPending = Boolean(monitoring?.enabled && !monitoring.monitor.finished);
 
-  const resourceKpiHint = isFinished
-    ? 'Live polling ended'
-    : metrics?.resources.state === 'SCOPE_CHANGED'
-      ? 'Service settings changed'
-      : metrics?.resources.state === 'FORBIDDEN'
-        ? 'Metrics access denied'
-        : metrics?.resources.state === 'STALE'
-          ? 'Metrics sample stale'
-          : metrics?.resources.state === 'INVALID'
-            ? 'Invalid sample'
-            : metrics?.resources.state === 'NOT_CONFIGURED' || metrics?.resources.state === 'UNCONFIGURED'
-              ? 'Not configured'
-              : metrics?.resources.state === 'WAITING' ? 'Waiting for the worker' : 'Metrics unavailable';
-
-  const resourceChartEmpty = isFinished
-    ? 'Live polling ended when the run finished.'
-    : metrics?.resources.state === 'SCOPE_CHANGED'
-      ? 'Service settings changed since this run was reviewed.'
-      : metrics?.resources.state === 'FORBIDDEN'
-        ? 'Cluster metrics access was denied. Check read-only Kubernetes permissions in Settings.'
-        : metrics?.resources.state === 'STALE'
-          ? 'Cluster metrics are stale. Check the cluster metrics server.'
-          : metrics?.resources.state === 'NOT_CONFIGURED' || metrics?.resources.state === 'UNCONFIGURED'
-            ? 'Cluster metrics are not configured for this service.'
-            : cleanUserMessage(metrics?.resources.message, 'Cluster metrics are currently unavailable.');
+  const resourceState = metrics?.resources.state;
+  const resourceEmpty = resourceState === 'SCOPE_CHANGED'
+    ? 'The service settings changed after this experiment was created.'
+    : resourceState === 'FORBIDDEN'
+      ? 'The cluster connection is not allowed to read metrics.'
+      : resourceState === 'STALE'
+        ? 'The latest metrics are too old to use.'
+        : resourceState === 'NOT_CONFIGURED' || resourceState === 'UNCONFIGURED'
+          ? 'Metrics are not set up for this service.'
+          : resourceState === 'WAITING' ? 'Waiting for the worker.' : cleanUserMessage(metrics?.resources.message, 'Metrics are not available.');
 
   const runDisplay = snapshot
     ? resolveRunResultName(
@@ -421,25 +319,14 @@ export function LiveMonitor() {
   const title = runDisplay
     ? isFinished || runDisplay.isCustom ? runDisplay.title : runDisplay.sourceName
     : isFinished ? 'Run result' : 'Run';
-  const subtitle = snapshot
-    ? `${snapshot.inputs.target.name} · ${humanize(snapshot.inputs.target.environment)} · ${snapshot.inputs.target.namespace} / ${snapshot.inputs.target.deployment}`
-    : (!error ? 'Loading run details…' : undefined);
 
-  const showLiveCharts = !isFinished || samples.length > 0 || cpuPoints.length > 0;
-  const showWorkerInStrip = !isFinished || run?.status === 'FAILED';
   const autoRetrying = Boolean(monitoring?.reconcilingAutomatically && !monitoring?.operatorActionRequired);
   const lastVerifiedWorkerState = monitoring?.monitor.lastVerifiedWorkerState
     ?? (run?.workerState && run.workerState !== 'UNREACHABLE' ? run.workerState : null);
   const lastVerifiedWorkerAt = monitoring?.monitor.lastVerifiedWorkerAt ?? null;
-  const controlPlaneCheckRetrying = Boolean(
-    run?.status === 'RECOVERY_REQUIRED'
-    || run?.workerState === 'UNREACHABLE'
-    || monitoring?.monitor.observationUnavailable,
-  );
   const startupGap = !lastVerifiedWorkerState && run?.status === 'RECOVERY_REQUIRED' && monitoring?.monitor.observationUnavailable;
-  const workerStripLabel = startupGap ? 'Startup unconfirmed' : lastVerifiedWorkerState
-    ? `${humanize(lastVerifiedWorkerState)}${controlPlaneCheckRetrying && !isFinished ? ' · control-plane check retrying' : ''}`
-    : (run?.workerState === 'UNREACHABLE' ? 'Control-plane check unavailable' : run?.workerState ? humanize(run.workerState) : 'Not observed');
+  const statusLabel = run?.status === 'RECOVERY_REQUIRED' && autoRetrying ? startupGap ? 'Confirming start' : 'Reconnecting' : humanize(run?.status ?? '');
+  const statusTone = run?.status === 'FAILED' ? 'danger' : run?.status === 'RECOVERY_REQUIRED' ? autoRetrying ? 'warning' : 'danger' : 'neutral';
 
   const warmupSeconds = snapshot?.inputs.settings.warmupSeconds ?? 0;
   const progress = runProgress({ status: run?.status ?? '', startedAt: firstRunningAt, warmupSeconds, measurementSeconds: snapshot?.inputs.measurementSeconds, now: clockNow });
@@ -450,63 +337,85 @@ export function LiveMonitor() {
     actual: sample[key] === null ? null : key === 'errorRatio' ? sample[key]! * 100 : sample[key],
     requested: key === 'requestsPerSecond' && countsRequests ? requestedRate : null,
   }));
-  const windowSeconds = live?.windowFrom ? Math.round((Date.parse(live.windowUntil) - Date.parse(live.windowFrom)) / 1000) : null;
   const percentileLabel = sloPercentile.toLowerCase();
-  const latencyLimitLabel = sloThreshold == null ? 'No limit available'
-    : isFinished || sloPercentile === 'P95' ? `Limit ${percentileLabel} ≤ ${fmtNum(sloThreshold)} ms`
-      : `SLO uses ${percentileLabel} ≤ ${fmtNum(sloThreshold)} ms, checked after the run`;
-  const liveBadge: { tone: 'neutral' | 'info' | 'warning'; label: string } = error
-    ? { tone: 'warning', label: 'Reconnecting' }
-    : !live ? { tone: 'neutral', label: 'Waiting for data' }
-      : liveStale ? { tone: 'warning', label: 'Samples delayed' }
-        : { tone: 'info', label: 'Live' };
   const overLimit = [latencyFlag === 'over' && 'latency', errorFlag === 'over' && 'error rate'].filter(Boolean).join(' and ');
-  const shownFrom = live ? `Values below are from ${formatUtcDateTime(live.windowUntil)}.` : 'No live values have arrived yet.';
+  const shownFrom = live ? `These values are from ${formatUtcDateTime(live.windowUntil)}.` : 'No values have arrived yet.';
+  const noSamples = 'Waiting for the first requests.';
+  const requestedLabel = requestedRate == null ? null : `${fmtNum(requestedRate)} ${requestedUnitLabel}`;
+  const showCharts = !isFinished || samples.length > 0 || cpuPoints.length > 0;
 
-  const savedResult = run && (
-    <SavedRunResult
-      key={runId}
-      runId={runId}
-      refreshKey={`${run.revision}-${run.verdict}-${monitoring?.monitor.finished ? 'done' : 'open'}-${retry}`}
-      completed={run.status === 'COMPLETED'}
-      snapshotId={run.snapshotId}
-      warmupSeconds={snapshot?.inputs.settings.warmupSeconds ?? null}
-      measurementSeconds={snapshot?.inputs.measurementSeconds ?? null}
-      cleanupVerified={cleanupVerified}
-      onSnapshot={setSavedSummary}
-    />
+  const charts = showCharts && (
+    <section className={runStyles.chartsBlock} aria-label={isFinished ? 'During the run' : 'Live readings'}>
+      {isFinished && <h2 className={runStyles.srOnly}>During the run</h2>}
+      <div className={runStyles.chartsGrid}>
+        <ReadingCard title="p95 latency" value={isFinished ? undefined : live?.p95LatencyMs ?? null} unit="ms" stale={liveStale} flag={latencyFlag}
+          detail={sloThreshold == null || sloPercentile === 'P95' ? undefined : `The SLO uses ${percentileLabel}, checked after the run`}>
+          <TelemetryChart
+            showLatest={isFinished}
+            points={httpPoints('p95LatencyMs')}
+            unit="ms"
+            actualLabel="p95"
+            limit={sloThreshold != null && sloPercentile !== 'P90' ? { value: sloThreshold, label: `${sloPercentile === 'P95' ? 'Limit' : `${percentileLabel} limit`} ${fmtNum(sloThreshold)} ms` } : null}
+            warmupFrom={startedMs}
+            warmupUntil={warmupUntil}
+            emptyMessage={noSamples}
+          />
+        </ReadingCard>
+        <ReadingCard title="Throughput" value={isFinished ? undefined : live?.requestsPerSecond ?? null} unit="req/s" stale={liveStale}>
+          <TelemetryChart
+            showLatest={isFinished}
+            points={httpPoints('requestsPerSecond')}
+            unit="req/s"
+            requestedLabel={countsRequests ? 'Requested' : null}
+            warmupFrom={startedMs}
+            warmupUntil={warmupUntil}
+            emptyMessage={noSamples}
+          />
+        </ReadingCard>
+        <ReadingCard title="Error rate" value={isFinished ? undefined : live?.errorRatio == null ? null : live.errorRatio * 100} unit="%" stale={liveStale} flag={errorFlag}>
+          <TelemetryChart
+            showLatest={isFinished}
+            points={httpPoints('errorRatio')}
+            unit="%"
+            actualLabel="Errors"
+            limit={sloMaxError != null ? { value: sloMaxError * 100, label: `Limit ${fmtPct(sloMaxError)}` } : null}
+            warmupFrom={startedMs}
+            warmupUntil={warmupUntil}
+            emptyMessage={noSamples}
+          />
+        </ReadingCard>
+        <ReadingCard title="CPU" value={isFinished ? undefined : reading?.cpuMillicores ?? null} unit="mCPU" stale={readingStale}
+          detail={isFinished || !reading ? undefined : readingStale ? `Last reading ${readingAge} s ago`
+            : reading.memoryBytes != null ? `Memory ${fmtNum(reading.memoryBytes / 1048576)} MiB` : undefined}>
+          <TelemetryChart
+            showLatest={isFinished}
+            points={cpuPoints}
+            unit="mCPU"
+            requestedLabel="CPU request"
+            actualLabel="CPU"
+            emptyMessage={isFinished ? 'No CPU readings were collected.' : resourceEmpty}
+          />
+        </ReadingCard>
+      </div>
+    </section>
   );
 
   return (
     <>
       <PageHeading
         title={title}
-        description={subtitle}
-        breadcrumbs={[
-          { label: 'Experiments', href: '/experiments/' },
-          { label: title },
-        ]}
-        actions={
+        description={snapshot?.inputs.target.name ?? '\u00a0'}
+        breadcrumbs={[{ label: 'Experiments', href: '/experiments/' }]}
+        actions={run && (
           <>
-            {run && isFinished && (
+            <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/review/?snapshot=${encodeURIComponent(run.snapshotId)}`}>
+              View snapshot
+            </Link>
+            {isFinished ? (
               <Link className={controls.button} href={`/experiments/review/?snapshot=${encodeURIComponent(run.snapshotId)}&repeat=1`}>
-                <Icon name="refresh" width={14} height={14} />Run again
+                Run again
               </Link>
-            )}
-            {run && isFinished && snapshot?.inputs.draftId && (
-              <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
-                Clone draft
-              </Link>
-            )}
-            {run && (
-              <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/review/?snapshot=${encodeURIComponent(run.snapshotId)}`}>
-                <Icon name="fileText" width={14} height={14} />Snapshot
-              </Link>
-            )}
-            <Button variant="secondary" onClick={() => setRetry(value => value + 1)}>
-              <Icon name="refresh" width={14} height={14} />Reload
-            </Button>
-            {run && !isFinished && (
+            ) : (
               <Button
                 variant="danger"
                 disabled={stopping || run.status === 'STOPPING'}
@@ -514,366 +423,146 @@ export function LiveMonitor() {
                 aria-controls={confirmStop ? 'stop-run' : undefined}
                 onClick={() => setConfirmStop(value => !value)}
               >
-                <Icon name="stop" width={14} height={14} />{run.status === 'STOPPING' ? 'Stopping…' : 'Stop run'}
+                {run.status === 'STOPPING' ? 'Stopping' : 'Stop run'}
               </Button>
             )}
           </>
-        }
+        )}
       />
 
       <div className={runStyles.runShell}>
         {confirmStop && run && !isFinished && (
-          <StopConfirm id="stop-run" title="Stop this active run?" busy={stopping} onCancel={() => setConfirmStop(false)} onConfirm={() => void stop()}>
-            Terminates the worker and keeps collected evidence until cleanup is verified.
+          <StopConfirm id="stop-run" title="Stop this run?" busy={stopping} onCancel={() => setConfirmStop(false)} onConfirm={() => void stop()}>
+            Results collected so far are kept.
           </StopConfirm>
         )}
-        {stopError && <Notice title="Stop request not confirmed" tone="error">{stopError}</Notice>}
+        {stopError && <Notice title="The run may not have stopped" tone="error">{stopError}</Notice>}
         {error && (run
-          ? <Notice title="Live updates interrupted" tone="warning">{error} Retrying automatically. {!isFinished && shownFrom}</Notice>
-          : <Notice title="Cannot load run" tone="error">{error}</Notice>)}
+          ? <Notice title="Live updates interrupted" tone="warning">{error} Loadpilot is trying again. {!isFinished && shownFrom}</Notice>
+          : <Notice title="Cannot load this run" tone="error">{error} Loadpilot is trying again.</Notice>)}
 
-        {!run && !error && (
-          <p className={runStyles.cardNote} role="status" aria-busy="true">
-            Loading run status and results…
-          </p>
-        )}
+        {!run && !error && <Skeleton label="Loading run" rows={3} height={200} />}
         {run && (
           <>
             {startReason === 'START_REJECTED' && (
-              <Notice
-                title={startDetail === 'ACTIVE_EGRESS_POLICY'
-                  ? 'Run could not start while a worker check is active'
+              <Notice title="The run did not start" tone="error">
+                {startDetail === 'ACTIVE_EGRESS_POLICY'
+                  ? 'Another worker check was active. Wait for it to finish, then run again.'
                   : startDetail === 'RUNTIME_STATE_CHANGED'
-                    ? 'Run could not start because cluster state changed'
+                    ? 'The cluster changed. Check the worker, then run again.'
                     : startDetail === 'VALIDITY_TOO_SHORT' || startDetail === 'RECEIPT_EXPIRED'
-                      ? 'Run could not start because worker verification expired'
-                      : 'Run could not start'}
-                tone="error"
-              >
-                <p>
-                  {startDetail === 'ACTIVE_EGRESS_POLICY'
-                    ? 'Another verification check was active on the worker cluster, so no load test was started. Wait for it to finish, then check readiness and try again.'
-                    : startDetail === 'RUNTIME_STATE_CHANGED'
-                      ? 'Cluster state changed before the run started, so no load test was launched. Check readiness and verify the worker before retrying.'
-                      : startDetail === 'VALIDITY_TOO_SHORT' || startDetail === 'RECEIPT_EXPIRED'
-                        ? 'Worker verification expired or did not cover this run’s duration, so no load test was launched. Re-verify the worker and try again.'
-                        : 'Preflight checks blocked this run before starting a worker. Check readiness and try again.'}{' '}
-                  <Link href={`/experiments/review/?snapshot=${encodeURIComponent(run.snapshotId)}&repeat=1`}>
-                    Check readiness &amp; retry run
-                  </Link>
-                </p>
+                      ? 'The worker check expired. Check the worker, then run again.'
+                      : 'A check failed before the worker started. Run again to see what is missing.'}
               </Notice>
             )}
             {run.status === 'RECOVERY_REQUIRED' && (
               <Notice
-                title={autoRetrying
-                  ? startupGap ? 'Confirming worker startup' : (httpCurrent ? 'Reconnecting to worker status (traffic active)' : 'Reconnecting to worker status')
-                  : 'Worker connection needs attention'}
+                title={autoRetrying ? startupGap ? 'Confirming that the worker started' : 'Reconnecting to the worker' : 'Worker connection needs attention'}
                 tone={autoRetrying ? 'warning' : 'error'}
               >
                 <p>
-                  {startupGap && autoRetrying
-                    ? 'Startup is not confirmed yet. Loadpilot is rechecking the worker automatically without starting a duplicate run.'
-                    : monitoring?.monitor.latestObservationState === 'PENDING' && lastVerifiedWorkerState === 'RUNNING'
-                    ? 'The worker was running and is currently reporting Pending. Completion is not confirmed yet.'
-                    : autoRetrying
-                    ? (httpCurrent
-                      ? `Live HTTP traffic is still running${live?.requestCount != null ? ` (${live.requestCount.toLocaleString('en')} requests in current sample)` : ''}. Status checks are retrying automatically — no action needed unless this persists.`
-                      : 'Temporarily unable to read worker status. Retrying automatically without starting a duplicate run.')
-                    : 'Automatic status checks paused. Check the worker connection in service settings before retrying.'}
+                  {!autoRetrying
+                    ? 'Automatic checks are paused. Check the worker connection in the service settings.'
+                    : httpCurrent ? 'Requests are still running. Loadpilot is trying again.' : 'Loadpilot is trying again and will not start a second run.'}
                 </p>
-                {(lastVerifiedWorkerState || monitoring?.monitor.lastObservationReason) && (
-                  <p>
-                    {lastVerifiedWorkerState && (
-                      <>Last confirmed state: <strong>{humanize(lastVerifiedWorkerState)}</strong>{lastVerifiedWorkerAt ? ` (${formatUtcDateTime(lastVerifiedWorkerAt)})` : ''}. </>
-                    )}
-                    {monitoring?.monitor.lastObservationReason && cleanUserMessage(monitoring.monitor.lastObservationReason)}
-                  </p>
+                {lastVerifiedWorkerState && (
+                  <p>Last confirmed state: {humanize(lastVerifiedWorkerState)}{lastVerifiedWorkerAt ? `, ${formatUtcDateTime(lastVerifiedWorkerAt)}` : ''}</p>
                 )}
+                {monitoring?.monitor.lastObservationReason && <p>{cleanUserMessage(monitoring.monitor.lastObservationReason)}</p>}
               </Notice>
             )}
             {startReason === 'RECONCILIATION_REQUIRED' && run.status !== 'RECOVERY_REQUIRED' && (
-              <Notice title="Worker recovery is pending" tone="info">
-                The platform is checking whether resources were created. Keep this run open to follow recovery before trying again.
-              </Notice>
+              <Notice title="Checking whether the worker started">Wait for this check before you run again.</Notice>
             )}
             {monitoring?.enabled === false && !monitoring.monitor.finished && (
-              <Notice title="Background execution monitoring is disabled">
-                Ask the deployment operator to restore monitoring so the platform can observe the worker and verify cleanup.
-              </Notice>
+              <Notice title="Run monitoring is turned off" tone="warning">Ask your administrator to turn it on. Until then, worker cleanup cannot be confirmed.</Notice>
             )}
             {monitoring?.enabled && monitoring.monitor.outcome === 'UNAVAILABLE' && run.status !== 'RECOVERY_REQUIRED' && (
-              <Notice title="Worker monitoring or cleanup is temporarily unavailable">
-                The platform will retry automatically. Ask the deployment operator to check the worker connection if this persists.
-                {monitoring.monitor.lastObservationReason && <> ({monitoring.monitor.lastObservationReason})</>}
+              <Notice title="Cannot reach the worker" tone="warning">
+                Loadpilot is trying again. {cleanUserMessage(monitoring.monitor.lastObservationReason ?? undefined, 'If this continues, check the worker connection.')}
               </Notice>
             )}
             {!isFinished && !error && liveStale && (
-              <Notice title="No recent HTTP samples" tone="warning">{shownFrom} The run may still be sending traffic.</Notice>
+              <Notice title="No recent samples" tone="warning">{shownFrom} The run may still be sending requests.</Notice>
             )}
 
-            <div className={runStyles.stateStrip} role="status" aria-label="Independent run states">
-              <div className={runStyles.stateGroup}>
-                <span className={runStyles.statePair}>
-                  <strong>Execution</strong>
-                  <StatusBadge tone={runTone(run.status, autoRetrying)}>{run.status === 'RECOVERY_REQUIRED' && autoRetrying ? (startupGap ? 'Confirming start' : 'Reconnecting') : humanize(run.status)}</StatusBadge>
-                </span>
-                <span className={runStyles.statePair}>
-                  <strong>SLO verdict</strong>
-                  <StatusBadge tone={verdictTone(effectiveVerdict)}>{!isFinished && (effectiveVerdict ?? 'UNEVALUATED') === 'UNEVALUATED' ? 'After the run' : humanize(effectiveVerdict ?? 'UNEVALUATED')}</StatusBadge>
-                </span>
-                <span className={runStyles.statePair}>
-                  <strong>Worker cleanup</strong>
-                  <StatusBadge tone={cleanupTone}>{cleanupLabel}</StatusBadge>
-                </span>
-              </div>
-              <div className={runStyles.contextChip}>
-                <span>Scheduled <span className={runStyles.contextValue}>{fmtNum(requestedRate)} {requestedUnitLabel}</span></span>
-                {showWorkerInStrip && (
-                  <>
-                    <span className={runStyles.contextSep} aria-hidden="true">·</span>
-                    <span>Worker <span className={runStyles.contextValue}>{workerStripLabel}</span></span>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {!isFinished && <RunTimeline progress={progress} warmupSeconds={warmupSeconds} unconfirmed={Boolean(error) || run.status === 'RECOVERY_REQUIRED'} />}
-
-            {!isFinished && (
-              <div className={runStyles.sectionHeader}>
-                <h2>Live readings</h2>
-                <span className={runStyles.liveMeta}>
-                  {liveAge !== null && <span>{windowSeconds ? `Each covers ${windowSeconds} s · ` : ''}updated {liveAge} s ago</span>}
-                  <StatusBadge tone={liveBadge.tone}>{liveBadge.label}</StatusBadge>
-                </span>
-              </div>
-            )}
-            {!isFinished && (
-              <p className={runStyles.srOnly} role="status">{overLimit && `Live ${overLimit} over the SLO limit.`}</p>
-            )}
-
-            <dl className={runStyles.kpiGrid} data-columns={showResourceKpis ? '5' : '3'} aria-label="Test results and target telemetry summary">
-              <div className={runStyles.kpiCard} data-empty={headlineLatency == null ? 'true' : undefined} data-stale={liveStale || undefined} data-limit={latencyFlag ?? undefined}>
-                <dt className={runStyles.kpiLabel}><Icon name="clock" width={14} height={14} />{isFinished ? percentileLabel : 'p95'} Latency<LimitFlag state={latencyFlag} /></dt>
-                <dd className={runStyles.kpiValue}>
-                  {headlineLatency != null ? <>{fmtNum(headlineLatency)}<span className={runStyles.kpiUnit}>ms</span></> : '—'}
-                </dd>
-                <dd className={runStyles.kpiSub}>
-                  {latencyLimitLabel}
-                  {isFinished && ` · ${latencyScope}`}
-                </dd>
-              </div>
-              <div className={runStyles.kpiCard} data-empty={headlineRps == null ? 'true' : undefined} data-stale={liveStale || undefined}>
-                <dt className={runStyles.kpiLabel}><Icon name="activity" width={14} height={14} />Achieved Throughput</dt>
-                <dd className={runStyles.kpiValue}>
-                  {headlineRps != null ? <>{fmtNum(headlineRps)}<span className={runStyles.kpiUnit}>req/s</span></> : '—'}
-                </dd>
-                <dd className={runStyles.kpiSub}>
-                  {!isFinished
-                    ? requestedRate == null ? 'Requested load unavailable' : countsRequests ? `Requested ${fmtNum(requestedRate)} ${requestedUnitLabel}` : `Load is set as ${fmtNum(requestedRate)} ${requestedUnitLabel}, not req/s`
-                    : throughput.count != null
-                    ? `${throughput.count.toLocaleString('en')} requests${rpsScope ? ` · ${rpsScope}` : ''}`
-                    : rpsScope
-                      ? rpsScope
-                      : run.status === 'CANCELLED'
-                        ? 'Unavailable — run cancelled'
-                        : requestedRate != null ? `Scheduled ${fmtNum(requestedRate)} ${requestedUnitLabel}` : 'Unavailable'}
-                </dd>
-              </div>
-              <div className={runStyles.kpiCard} data-empty={headlineError == null ? 'true' : undefined} data-stale={liveStale || undefined} data-limit={errorFlag ?? undefined}>
-                <dt className={runStyles.kpiLabel}><Icon name="shield" width={14} height={14} />Error Rate<LimitFlag state={errorFlag} /></dt>
-                <dd className={runStyles.kpiValue}>{fmtPct(headlineError)}</dd>
-                <dd className={runStyles.kpiSub}>
-                  {sloMaxError != null ? `Limit ≤ ${fmtPct(sloMaxError)}` : 'No limit available'}
-                </dd>
-              </div>
-              {showResourceKpis && (
-                <>
-                  <div className={runStyles.kpiCard} data-empty={cpuMillicores == null ? 'true' : undefined} data-stale={readingStale || undefined}>
-                    <dt className={runStyles.kpiLabel}><Icon name="chart" width={14} height={14} />{isFinished ? 'Peak Target CPU' : 'Target CPU'}</dt>
-                    <dd className={runStyles.kpiValue}>
-                      {cpuMillicores != null ? <>{fmtNum(cpuMillicores)}<span className={runStyles.kpiUnit}>mCPU</span></> : '—'}
-                    </dd>
-                    <dd className={runStyles.kpiSub}>
-                      {isFinished && cpuMillicores != null
-                        ? 'Measurement window peak'
-                        : readingStale ? `Last reading ${readingAge} s ago`
-                        : cpuMillicores != null && cpuRequestSum ? `${fmtPct(cpuMillicores / cpuRequestSum)} of ${fmtNum(cpuRequestSum)} mCPU requested`
-                        : cpuMillicores != null ? 'CPU request not set' : resourceKpiHint}
-                    </dd>
-                  </div>
-                  <div className={runStyles.kpiCard} data-empty={memoryMiB == null ? 'true' : undefined} data-stale={readingStale || undefined}>
-                    <dt className={runStyles.kpiLabel}><Icon name="memory" width={14} height={14} />{isFinished ? 'Peak Target Memory' : 'Target Memory'}</dt>
-                    <dd className={runStyles.kpiValue}>
-                      {memoryMiB != null ? <>{fmtNum(memoryMiB)}<span className={runStyles.kpiUnit}>MiB</span></> : '—'}
-                    </dd>
-                    <dd className={runStyles.kpiSub}>
-                      {isFinished && memoryMiB != null
-                        ? 'Measurement window peak'
-                        : readingStale ? `Last reading ${readingAge} s ago`
-                        : memoryMiB != null && reading ? `${reading.pods} ${reading.pods === 1 ? 'pod' : 'pods'} · ${reading.source}` : resourceKpiHint}
-                    </dd>
-                  </div>
-                </>
+            <dl className={runStyles.factLine}>
+              <div><dt>Status</dt><dd><StatusBadge tone={statusTone}>{statusLabel}</StatusBadge></dd></div>
+              {requestedLabel && <div><dt>Requested load</dt><dd>{requestedLabel}</dd></div>}
+              {isFinished && !noWorkerCreated && (
+                <div>
+                  <dt>Worker</dt>
+                  <dd>{cleanupVerified ? 'Removed' : cleanupPending ? 'Being removed' : <StatusBadge tone="warning">Removal not confirmed</StatusBadge>}</dd>
+                </div>
               )}
             </dl>
 
-            {showLiveCharts && (
-              <section aria-label="Live telemetry">
-                {isFinished && (
-                  <div className={runStyles.sectionHeader}>
-                    <h2>Retained live telemetry</h2>
-                    <StatusBadge tone="neutral">Live polling ended</StatusBadge>
-                  </div>
-                )}
-                {isFinished && (
-                  <p className={runStyles.cardNote}>
-                    Live polling ended when the run finished. Authoritative counts, percentiles, and SLO verdicts are preserved in the saved results and verdict cards below.
-                  </p>
-                )}
-                <div className={runStyles.chartsGrid} data-live={!isFinished || undefined}>
-                  <section className={runStyles.card}>
-                    <div className={runStyles.cardHead}>
-                      <div className={runStyles.cardTitleRow}>
-                        <Icon name="clock" width={15} height={15} />
-                        <h3>p95 latency</h3>
-                      </div>
-                    </div>
-                    <TelemetryChart
-                      points={httpPoints('p95LatencyMs')}
-                      unit="ms"
-                      actualLabel="p95"
-                      limit={sloThreshold != null && sloPercentile !== 'P90' ? { value: sloThreshold, label: `${sloPercentile === 'P95' ? 'Limit' : `${percentileLabel} limit`} ${fmtNum(sloThreshold)} ms` } : null}
-                      warmupFrom={startedMs}
-                      warmupUntil={warmupUntil}
-                      emptyMessage={isFinished ? 'No live latency samples were retained.' : 'Awaiting live HTTP observations from the worker.'}
-                    />
-                  </section>
-                  <section className={runStyles.card}>
-                    <div className={runStyles.cardHead}>
-                      <div className={runStyles.cardTitleRow}>
-                        <Icon name="shield" width={15} height={15} />
-                        <h3>Error rate</h3>
-                      </div>
-                    </div>
-                    <TelemetryChart
-                      points={httpPoints('errorRatio')}
-                      unit="% of requests"
-                      actualLabel="Errors"
-                      limit={sloMaxError != null ? { value: sloMaxError * 100, label: `Limit ${fmtPct(sloMaxError)}` } : null}
-                      warmupFrom={startedMs}
-                      warmupUntil={warmupUntil}
-                      emptyMessage={isFinished ? 'No live error samples were retained.' : 'Awaiting live HTTP observations from the worker.'}
-                    />
-                  </section>
-                  <section className={runStyles.card}>
-                    <div className={runStyles.cardHead}>
-                      <div className={runStyles.cardTitleRow}>
-                        <Icon name="activity" width={15} height={15} />
-                        <h3>HTTP throughput</h3>
-                      </div>
-                    </div>
-                    <TelemetryChart
-                      points={httpPoints('requestsPerSecond')}
-                      unit="req/s"
-                      requestedLabel={countsRequests ? 'Requested' : null}
-                      warmupFrom={startedMs}
-                      warmupUntil={warmupUntil}
-                      emptyMessage={isFinished
-                        ? 'Live HTTP polling ended; inspect the saved whole-run summary, partial window, and SLO verdict below.'
-                        : 'Awaiting live HTTP observations from the worker.'}
-                    />
-                  </section>
-                  <section className={runStyles.card}>
-                    <div className={runStyles.cardHead}>
-                      <div className={runStyles.cardTitleRow}>
-                        <Icon name="chart" width={15} height={15} />
-                        <h3>Target CPU usage</h3>
-                      </div>
-                    </div>
-                    <TelemetryChart
-                      points={cpuPoints}
-                      unit="millicores"
-                      requestedLabel="CPU request"
-                      actualLabel="Measured usage"
-                      emptyMessage={resourceChartEmpty}
-                    />
-                  </section>
-                </div>
-              </section>
+            {!isFinished && <RunTimeline progress={progress} warmupSeconds={warmupSeconds} unconfirmed={Boolean(error) || run.status === 'RECOVERY_REQUIRED'} />}
+
+            <SavedRunResult
+              key={runId}
+              hidden={!isFinished}
+              runId={runId}
+              refreshKey={`${run.revision}-${run.verdict}-${monitoring?.monitor.finished ? 'done' : 'open'}-${retry}`}
+              completed={run.status === 'COMPLETED'}
+              warmupSeconds={snapshot?.inputs.settings.warmupSeconds ?? null}
+              measurementSeconds={snapshot?.inputs.measurementSeconds ?? null}
+              onSnapshot={setSavedSummary}
+              onRetry={() => setRetry(value => value + 1)}
+            >
+              {isFinished && charts}
+            </SavedRunResult>
+
+            {!isFinished && charts}
+
+            {!isFinished && (
+              <p className={runStyles.srOnly} role="status">{overLimit && `Live ${overLimit} over the SLO limit.`}</p>
             )}
-
-            {run.id === runId && (isFinished ? savedResult : (
-              <details className={runStyles.provenanceDrawer}>
-                <summary className={runStyles.provenanceSummary}>
-                  <span className={runStyles.provenanceSummaryLeft}>
-                    <Icon name="shield" width={15} height={15} />
-                    Verdict &amp; saved results
-                  </span>
-                  <span className={runStyles.provenanceHint}>Available after the run</span>
-                </summary>
-                <div className={runStyles.provenanceBody}>{savedResult}</div>
-              </details>
-            ))}
-
             {(!isFinished || savedSummary !== undefined) && (
               <details className={runStyles.provenanceDrawer} open={evidenceLink}>
-              <summary className={runStyles.provenanceSummary}>
-                <span className={runStyles.provenanceSummaryLeft}>
-                  <Icon name="fileText" width={15} height={15} />
-                  Technical details &amp; IDs
-                </span>
-                <span className={runStyles.provenanceHint}>Expand for identifiers &amp; sources</span>
-              </summary>
-              <div className={runStyles.provenanceBody}>
-                <dl className={runStyles.kvGrid}>
-                  <div className={runStyles.kvItem}>
-                    <dt>Run ID</dt>
-                    <dd className={runStyles.kvMono}>{run.id}</dd>
-                  </div>
-                  <div className={runStyles.kvItem}>
-                    <dt>Snapshot ID</dt>
-                    <dd className={runStyles.kvMono}>{run.snapshotId}</dd>
-                  </div>
-                  <div className={runStyles.kvItem}>
-                    <dt>Attempt / Shard</dt>
-                    <dd className={runStyles.kvMono}>{run.attemptId} / {run.shardId}</dd>
-                  </div>
-                  <div className={runStyles.kvItem}>
-                    <dt>Worker</dt>
-                    <dd>{run.workerName} · {run.workerState ?? 'Not observed'}</dd>
-                  </div>
-                  {run.workerUid && (
-                    <div className={runStyles.kvItem}>
-                      <dt>Worker UID</dt>
-                      <dd className={runStyles.kvMono}>{run.workerUid}</dd>
-                    </div>
-                  )}
-                  <div className={runStyles.kvItem}>
-                    <dt>HTTP source</dt>
-                    <dd>{metrics?.http.source ?? 'Unavailable'}</dd>
-                  </div>
-                  <div className={runStyles.kvItem}>
-                    <dt>CPU source</dt>
-                    <dd>{metrics?.resources.source ?? 'Unavailable'}</dd>
-                  </div>
-                  <div className={runStyles.kvItem}>
-                    <dt>Deadline</dt>
-                    <dd>{formatUtcDateTime(run.deadlineAt)}</dd>
-                  </div>
-                </dl>
-                <div className={runStyles.provenanceActions}>
-                  <Link className={controls.textLink} href={`/experiments/review/?snapshot=${encodeURIComponent(run.snapshotId)}`}>
-                    Open snapshot <Icon name="arrow" width={14} height={14} />
-                  </Link>
+                <summary className={runStyles.provenanceSummary}><span className={runStyles.provenanceSummaryLeft}>Run details</span></summary>
+                <div className={runStyles.provenanceBody}>
+                  <dl className={runStyles.kvGrid}>
+                    {[['Run ID', run.id], ['Snapshot ID', run.snapshotId], ['Attempt ID', run.attemptId], ['Shard ID', run.shardId], ['Worker', run.workerName], ...(run.workerUid ? [['Worker UID', run.workerUid]] : [])].map(([name, value]) => (
+                      <div key={name} className={runStyles.kvItem}><dt>{name}</dt><dd className={runStyles.kvMono}>{value}</dd></div>
+                    ))}
+                    {metrics?.http.source && <div className={runStyles.kvItem}><dt>Request metrics from</dt><dd>{metrics.http.source}</dd></div>}
+                    {metrics?.resources.source && <div className={runStyles.kvItem}><dt>CPU and memory from</dt><dd>{metrics.resources.source}</dd></div>}
+                    {!isFinished && <div className={runStyles.kvItem}><dt>Stops by</dt><dd>{formatUtcDateTime(run.deadlineAt)}</dd></div>}
+                  </dl>
                 </div>
-              </div>
-            </details>
+              </details>
             )}
           </>
         )}
       </div>
     </>
+  );
+}
+
+/** One measurement: its current value above its history. `value` is left out once there is no live value to show. */
+function ReadingCard({ title, value, unit, detail, stale, flag = null, children }: {
+  title: string;
+  value?: number | null;
+  unit: string;
+  detail?: string;
+  stale?: boolean;
+  flag?: LimitState;
+  children: ReactNode;
+}) {
+  return (
+    <article className={runStyles.reading}>
+      <div className={runStyles.readingHead}>
+        <h3>{title}</h3>
+        <LimitFlag state={flag} />
+      </div>
+      {value !== undefined && (
+        <p className={runStyles.readingValue} data-over={flag === 'over' || undefined} data-stale={stale || value === null || undefined}>
+          {value === null ? 'No data' : <>{fmtNum(value)}<span>{unit}</span></>}
+          {detail && <small>{detail}</small>}
+        </p>
+      )}
+      {children}
+    </article>
   );
 }

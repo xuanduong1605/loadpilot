@@ -229,10 +229,10 @@ try {
   // The side panel lists threads the same way.
   await open('/scenarios/');
   await evalExpr(`document.querySelector('#assistant-dock-toggle').click()`);
-  await waitFor(() => evalExpr(`Boolean(document.querySelector('button[aria-label="Saved threads"]'))`), 'side panel');
-  await evalExpr(`document.querySelector('button[aria-label="Saved threads"]').click()`);
-  await waitFor(() => evalExpr(`Boolean(document.querySelector('[role=menu][aria-label="Saved threads"] small'))`), 'side panel threads');
-  assert.equal(await evalExpr(`(() => { const line = document.querySelector('[role=menu][aria-label="Saved threads"] small'); return line.scrollWidth <= line.clientWidth; })()`), true, 'Side panel result cut off');
+  await waitFor(() => evalExpr(`Boolean(document.querySelector('button[aria-label="Threads"]'))`), 'side panel');
+  await evalExpr(`document.querySelector('button[aria-label="Threads"]').click()`);
+  await waitFor(() => evalExpr(`Boolean(document.querySelector('[role=menu][aria-label="Threads"] small'))`), 'side panel threads');
+  assert.equal(await evalExpr(`(() => { const line = document.querySelector('[role=menu][aria-label="Threads"] small'); return line.scrollWidth <= line.clientWidth; })()`), true, 'Side panel result cut off');
   await shot('side-panel');
   await evalExpr(`document.querySelector('#assistant-dock-toggle').click()`);
 

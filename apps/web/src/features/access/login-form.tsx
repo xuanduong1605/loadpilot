@@ -51,7 +51,7 @@ export function LoginForm() {
         password.value = '';
         setFeedback({
           message: reason instanceof ApiError && reason.code === 'CSRF_INVALID'
-            ? 'Your sign-in form expired. Try signing in again.'
+            ? 'This page expired. Sign in again.'
             : reason instanceof Error ? reason.message : 'Sign in failed. Try again.',
           invalidCredentials: reason instanceof ApiError && reason.code === 'INVALID_CREDENTIALS',
         });
@@ -75,9 +75,9 @@ export function LoginForm() {
       <form className={styles.form} onSubmit={submit} noValidate aria-busy={pending}>
         <BrowserTransportNotice className={styles.accessHelp} />
         {sessionExpired && !feedback && (
-          <Notice title="Session ended" tone="info">Your session expired or the service restarted. Sign in to return to the exact page you were viewing.</Notice>
+          <Notice title="You were signed out" tone="info">Sign in to go back to your page.</Notice>
         )}
-        {feedback && <Notice id="login-error" title="Unable to sign in" tone="error">{feedback.message}</Notice>}
+        {feedback && <Notice id="login-error" title="Cannot sign in" tone="error">{feedback.message}</Notice>}
         <TextField id="login-username" label="Username" required maxLength={128} disabled={pending}
           autoCapitalize="none" spellCheck={false} autoComplete="username" error={errors.username}
           aria-invalid={feedback?.invalidCredentials || undefined} aria-describedby={feedback?.invalidCredentials ? 'login-error' : undefined}
@@ -92,7 +92,7 @@ export function LoginForm() {
             <Icon name={showPassword ? 'eyeOff' : 'eye'} width={18} height={18} />
           </button>
         </div>
-        <Button type="submit" disabled={!ready || pending} className={styles.submit}>{pending ? 'Signing in…' : 'Sign in'}</Button>
+        <Button type="submit" disabled={!ready || pending} className={styles.submit}>{pending ? 'Signing in' : 'Sign in'}</Button>
         <noscript><p>Enable JavaScript to sign in.</p></noscript>
       </form>
     </>

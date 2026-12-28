@@ -1,8 +1,7 @@
 .wizard {
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
   overflow: clip;
   min-width: 0;
 }
@@ -14,13 +13,12 @@
   justify-content: space-between;
   gap: 12px 16px;
   padding: 16px 20px;
-  border-bottom: 1px solid var(--line-subtle);
-  background: var(--surface-subtle);
 }
 
 .headerTitle {
-  display: grid;
-  gap: 2px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
 }
 
@@ -31,58 +29,29 @@
   color: var(--ink);
 }
 
-.headerTitle p {
-  margin: 0;
-  font-size: var(--text-metadata);
-  color: var(--muted);
-}
-
 .stepper {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 6px 20px;
   list-style: none;
   margin: 0;
-  padding: 12px 20px;
-  border-bottom: 1px solid var(--line-subtle);
-  background: var(--surface);
+  padding: 0 20px;
 }
 
 .stepItem {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line-subtle);
-  font-size: var(--text-metadata);
+  font-size: var(--text-control);
+  font-weight: 500;
   color: var(--muted);
-  background: var(--surface-subtle);
 }
 
 .stepItem[data-state='current'] {
-  border-color: var(--primary);
-  background: var(--primary-soft);
-  color: var(--primary);
-  font-weight: 600;
-}
-
-.stepItem[data-state='done'] {
-  border-color: var(--success-border);
-  background: var(--success-soft);
-  color: var(--success);
-}
-
-.stepIndex {
-  display: inline-grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  border: 1px solid currentColor;
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 6px;
 }
 
 .body {
@@ -133,22 +102,11 @@
 
 .checkRow {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
   cursor: pointer;
   font-size: var(--text-control);
   color: var(--ink);
-}
-
-.checkRow input {
-  margin-top: 3px;
-}
-
-.checkRow small {
-  display: block;
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: var(--text-metadata);
 }
 
 .modeGroup {
@@ -170,14 +128,12 @@
 }
 
 .modeBtn[aria-pressed='true'] {
-  border-color: var(--primary);
-  background: var(--primary-soft);
-  color: var(--primary);
-  font-weight: 600;
+  border-color: var(--line-strong);
+  background: var(--surface-active);
+  color: var(--ink);
 }
 
 .details {
-  border-top: 1px solid var(--line-subtle);
   padding-top: 12px;
 }
 
@@ -225,8 +181,8 @@
   align-items: center;
   gap: 8px 12px;
   padding: 14px;
-  border: 1px dashed var(--line-control);
   border-radius: var(--radius-md);
+  background: var(--surface-subtle);
 }
 
 .help {
@@ -294,11 +250,9 @@
   align-items: center;
   gap: 10px;
   padding-top: 8px;
-  border-top: 1px solid var(--line-subtle);
 }
 
 .importBox[data-dragging] {
-  border-color: var(--primary);
   background: var(--primary-soft);
 }
 
@@ -381,7 +335,7 @@
 }
 
 /* Keeps a focused control clear of the page header and the sticky bar, whose height is measured. */
-.body :is(a, button, input, select, textarea, summary, pre, [tabindex]) {
+:is(.header, .body) :is(a, button, input, select, textarea, summary, pre, [tabindex]) {
   scroll-margin-block: 72px calc(var(--action-bar, 0px) + 16px);
 }
 

@@ -4,6 +4,8 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { Button, Notice } from '../../components/form-controls';
 import { PageHeading } from '../../components/console-ui';
+import { Skeleton } from '../../components/skeleton';
+import { useQueryState } from '../../lib/query-state';
 import { useSystemScope } from '../../components/system-scope';
 import { api } from '../../lib/api';
 import { Icon } from '../../components/icon';
@@ -24,7 +26,9 @@ export function TargetList() {
   } = useSystemScope();
   const [page, setPage] = useState<TargetPage>();
   const [offset, setOffset] = useState(0);
-  const [archived, setArchived] = useState(false);
+  const [archivedParam, setArchivedParam] = useQueryState('archived');
+  const archived = archivedParam === '1';
+  const setArchived = (value: boolean) => setArchivedParam(value ? '1' : '');
   const [retry, setRetry] = useState(0);
   const [fetching, setFetching] = useState(false);
   const [error, setError] = useState('');
@@ -77,11 +81,10 @@ export function TargetList() {
 
   return <>
     <PageHeading
-      title={selectedProject ? `Services · ${selectedProject.name}` : 'Services'}
-      breadcrumbs={selectedProject ? [{ label: 'Projects', href: '/projects/' }, { label: selectedProject.name }] : undefined}
-      actions={
+      title="Services"
+      actions={(loading || scopedItems.length > 0) &&
         <Link className={controls.button} href={addServiceHref}>
-          <Icon name="plus" width={15} height={15} />Add service
+          Add service
         </Link>
       }
     />
@@ -89,41 +92,37 @@ export function TargetList() {
       <div className={styles.toolbar}>
         <label className={styles.archiveToggle}>
           <input type="checkbox" checked={archived} onChange={event => { setArchived(event.target.checked); setOffset(0); }} />
-          <span>Include archived</span>
+          <span>Show archived</span>
         </label>
-        <div className={styles.actions}>
-          <Button variant="secondary" disabled={loading} onClick={handleRefresh} aria-label="Refresh services">
-            <Icon name="refresh" width={14} height={14} />Refresh
-          </Button>
-        </div>
       </div>
     )}
-    {loading && <p role="status">Loading services…</p>}
+    {loading && <Skeleton label="Loading services" />}
     {displayError && <><Notice title="Cannot load services" tone="error">{displayError}</Notice><div className={styles.actions}><Button onClick={handleRefresh}>Try again</Button></div></>}
     {!loading && !error && effectivePage && <>
       {scopedItems.length === 0 ? (
         <section className={styles.panel}>
-          <h2>{selectedProject ? `No services in ${selectedProject.name} yet` : 'No services yet'}</h2>
+          <h2>No services yet</h2>
           <div className={styles.actions}>
             <Link className={controls.button} href={addServiceHref}>
-              <Icon name="plus" width={15} height={15} />Add service
+              Add service
             </Link>
           </div>
         </section>
       ) : (
-        <section className={styles.listPanel} aria-label="Registered services">
+        <section className={styles.listPanel} aria-label="Services">
           <SystemTable
-            key={`${offset}-${archived}-${retry}-${selectedProjectNamespace}`}
+            key={`${offset}-${archived}-${selectedProjectNamespace}`}
             systems={scopedItems}
             filterable
+            showProject={!selectedProject}
             extraControls={
               <>
                 <label className={styles.archiveToggle}>
                   <input type="checkbox" checked={archived} onChange={event => { setArchived(event.target.checked); setOffset(0); }} />
-                  <span>Include archived</span>
+                  <span>Show archived</span>
                 </label>
                 <Button variant="secondary" disabled={loading} onClick={handleRefresh} aria-label="Refresh services">
-                  <Icon name="refresh" width={14} height={14} />Refresh
+                  Refresh
                 </Button>
               </>
             }

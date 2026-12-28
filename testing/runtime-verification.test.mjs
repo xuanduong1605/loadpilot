@@ -86,7 +86,7 @@ test('isVerifiedForSnapshotProfile enforces exact profile match and presentation
   assert.deepEqual(verificationStatusPresentation({ ...succeeded, status: 'QUEUED' }, false), { label: 'Queued', tone: 'info' });
   assert.deepEqual(verificationStatusPresentation({ ...succeeded, status: 'VERIFYING' }, false), { label: 'Verifying', tone: 'info' });
   assert.deepEqual(verificationStatusPresentation({ ...succeeded, status: 'EXPIRED' }, false), { label: 'Expired', tone: 'warning' });
-  assert.deepEqual(verificationStatusPresentation({ ...succeeded, status: 'FAILED' }, false), { label: 'Verification failed', tone: 'danger' });
+  assert.deepEqual(verificationStatusPresentation({ ...succeeded, status: 'FAILED' }, false), { label: 'Check failed', tone: 'danger' });
   assert.equal(formatElapsedSince('2026-12-19T10:00:00Z', Date.parse('2026-12-19T10:02:09Z')), '2:09');
 });
 
@@ -106,10 +106,10 @@ test('verificationFailureDiagnosis produces clean user-facing summaries without 
     resultPhase: 'TARGET_REACHABILITY',
     resultDetail: 'Worker verification failed during TARGET_REACHABILITY: Private target route timed out (VERIFICATION_FAILED)',
   }, true);
-  assert.equal(withPhase?.phaseLabel, 'Target reachability');
+  assert.equal(withPhase?.phaseLabel, 'Service connection');
   assert.equal(withPhase?.summary, 'Private target route timed out');
   assert.doesNotMatch(withPhase?.summary ?? '', /VERIFICATION_FAILED|TARGET_REACHABILITY/);
-  assert.match(withPhase?.guidance ?? '', /target service/i);
+  assert.match(withPhase?.guidance ?? '', /reach your service/);
 
   // Generic boilerplate detail is replaced with concise plain language
   const generic = verificationFailureDiagnosis({
@@ -120,7 +120,7 @@ test('verificationFailureDiagnosis produces clean user-facing summaries without 
 
   // Offline worker directs user to check the verifier service first
   const offline = verificationFailureDiagnosis(baseFailed, false);
-  assert.match(offline?.guidance ?? '', /not checked in recently/i);
+  assert.match(offline?.guidance ?? '', /checker is offline/);
 
   // Controller-side receipt validation phase
   const receipt = verificationFailureDiagnosis({
@@ -129,8 +129,8 @@ test('verificationFailureDiagnosis produces clean user-facing summaries without 
     resultPhase: 'RECEIPT_VALIDATION',
     resultDetail: 'Uploaded receipt signature did not verify.',
   }, true);
-  assert.equal(receipt?.phaseLabel, 'Verification check');
-  assert.match(receipt?.guidance ?? '', /worker key/i);
+  assert.equal(receipt?.phaseLabel, 'Result check');
+  assert.match(receipt?.guidance ?? '', /key saved in Settings/);
 
   // Non-failure returns null
   assert.equal(verificationFailureDiagnosis({ ...baseFailed, status: 'SUCCEEDED' }, true), null);

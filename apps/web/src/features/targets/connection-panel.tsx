@@ -6,7 +6,7 @@ import { Button, Notice } from '../../components/form-controls';
 import formStyles from '../../components/form-controls.module.css';
 import { StatusBadge } from '../../components/console-ui';
 import { api, mutate } from '../../lib/api';
-import { formatUtcDateTime, humanize } from '../../lib/format';
+import { formatUtcDateTime } from '../../lib/format';
 import { cleanUserMessage } from '../../lib/user-errors';
 import { ChangeAccessCard } from './change-access-card';
 import { ConnectionForm } from './connection-form';
@@ -14,6 +14,7 @@ import { DynamicMetricsPanel } from './dynamic-metrics-panel';
 import { ExecutionCredentialForm } from './execution-credential-form';
 import { useConnectionChecks } from './connection-checks';
 import { Icon } from '../../components/icon';
+import { Skeleton } from '../../components/skeleton';
 import { resourceSummary, validUsage } from './resources';
 import { classifyTargetReadiness, classifyUnifiedConnectionStatus, type RecoveryAction } from './readiness-diagnostics';
 import type { ConnectionPolicy, ConnectionView, InspectionRenewalResult } from './connection-types';
@@ -21,36 +22,13 @@ import type { Target } from './types';
 import styles from './system-detail.module.css';
 
 const number = (value: number | null | undefined, divisor = 1) => value == null ? 'Unavailable' : new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value / divisor);
-const formatUtcTimeOnly = (iso: string) => {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return '—';
-  return `${new Date(ms).toLocaleTimeString([], {
-    timeZone: 'UTC',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  })} UTC`;
-};
-const formatPercentOf = (used: number | null | undefined, limit: number | null | undefined) => {
-  if (used == null || limit == null || limit <= 0) return null;
-  const pct = (used / limit) * 100;
-  return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: pct >= 10 ? 0 : 1 }).format(pct)}%`;
-};
-const label = (value: string) => ({ READY: 'Ready', NOT_CONFIGURED: 'Not configured', NOT_CHECKED: 'Not checked',
-  TOKEN_EXPIRED: 'Token expired', UNAUTHORIZED: 'Authentication failed', FORBIDDEN: 'Permission denied', TLS_ERROR: 'TLS error',
-  DESTINATION_DENIED: 'Host policy denied', CONNECTION_UNAVAILABLE: 'Unavailable', CONTAINER_NOT_FOUND: 'Container missing',
-  INVALID_RESPONSE: 'Invalid response', REDIRECT_BLOCKED: 'Redirect blocked', RESPONSE_TOO_LARGE: 'Response too large' }[value] ?? humanize(value));
-const tone = (value: string, name?: string) => {
-  if (value === 'READY') return 'success';
-  if (name === 'API' && value === 'DESTINATION_DENIED') return 'warning';
-  return ['NOT_CONFIGURED', 'NOT_CHECKED'].includes(value) ? 'warning' : 'danger';
-};
+const POD_LIMIT = 10;
+const expiryText = (iso: string) => `${Date.parse(iso) <= Date.now() ? 'Expired' : 'Expires'} ${formatUtcDateTime(iso)}`;
 
-type PanelProps = { target: Target } & ({ screen: 'overview'; inspectOnMount?: boolean } | { screen: 'settings'; onSaved: () => void });
+type PanelProps = { target: Target; /** Called once the first check has finished. */ onReady: () => void } & ({ screen: 'overview'; inspectOnMount?: boolean } | { screen: 'settings'; onSaved: () => void });
 
 export function ConnectionPanel(props: PanelProps) {
-  const { target, screen } = props;
+  const { target, screen, onReady } = props;
   const inspectOnMount = screen === 'overview' && props.inspectOnMount;
   const { checks: systemChecks, inspect } = useConnectionChecks();
   const check = systemChecks[target.id]?.revision === target.revision ? systemChecks[target.id] : undefined;
@@ -63,6 +41,9 @@ export function ConnectionPanel(props: PanelProps) {
   const [auto, setAuto] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [catalogTick, setCatalogTick] = useState(0);
+  const [allPods, setAllPods] = useState(false);
+  const [metricsReady, setMetricsReady] = useState(false);
+  const onMetricsReady = useCallback(() => setMetricsReady(true), []);
 
   // Inspection renewal / verification / override-removal actions
   const [renewingInspection, setRenewingInspection] = useState(false);
@@ -117,6 +98,12 @@ export function ConnectionPanel(props: PanelProps) {
 
   useEffect(() => { if (check?.error) setAuto(false); }, [check?.error]);
 
+  const checkFinished = Boolean(snapshot || check?.error || (check && !check.pending));
+  const settled = Boolean(error) || (screen === 'settings'
+    ? Boolean(connection && policy)
+    : connection?.revision === 0 || Boolean(connection && checkFinished && metricsReady));
+  useEffect(() => { if (settled) onReady(); }, [settled, onReady]);
+
   useEffect(() => {
     if (!auto || screen !== 'overview') return;
     const interval = window.setInterval(() => {
@@ -144,7 +131,7 @@ export function ConnectionPanel(props: PanelProps) {
         setInspectionActionResult({
           state: 'UNAVAILABLE',
           renewalStatus: 'ACTION_REQUIRED',
-          message: reason instanceof Error ? reason.message : 'Could not verify inspection access.',
+          message: reason instanceof Error ? reason.message : 'Cannot check the connection.',
           renewed: false,
           inherited: Boolean(connection?.inherited),
           autoRenewable: false,
@@ -174,7 +161,7 @@ export function ConnectionPanel(props: PanelProps) {
         setInspectionActionResult({
           state: 'UNAVAILABLE',
           renewalStatus: 'RECONNECTING',
-          message: reason instanceof Error ? reason.message : 'Could not renew inspection token.',
+          message: reason instanceof Error ? reason.message : 'Cannot renew the token.',
           renewed: false,
           inherited: Boolean(connection?.inherited),
           autoRenewable: Boolean(connection?.inspectionAutoRenewable),
@@ -198,7 +185,7 @@ export function ConnectionPanel(props: PanelProps) {
         if (screen === 'settings') props.onSaved();
       }
     } catch (reason) {
-      if (mounted.current) setError(reason instanceof Error ? reason.message : 'Could not revert to project connection.');
+      if (mounted.current) setError(reason instanceof Error ? reason.message : 'Cannot switch to the project connection.');
     } finally {
       if (mounted.current) setRemovingOverride(false);
     }
@@ -233,29 +220,18 @@ export function ConnectionPanel(props: PanelProps) {
     return <><section className={styles.settingsCard} aria-labelledby="connection-settings-title">
       <div className={styles.settingsCardHead}>
         <div className={styles.settingsTitleRow}>
-          <Icon name="activity" width={16} height={16} />
-          <h2 id="connection-settings-title">Read-only inspection</h2>
-          {connection && (
-            <StatusBadge tone={configured ? (connection.inherited ? 'info' : 'success') : 'warning'}>
-              {configured ? (connection.inherited ? 'Inherited from project' : 'Service override') : 'Not configured'}
-            </StatusBadge>
-          )}
-          {configured && (
-            <StatusBadge tone={connection.inspectionAutoRenewable ? 'success' : 'warning'}>
-              {connection.inspectionAutoRenewable ? 'Auto-renewing' : 'Manual token'}
-            </StatusBadge>
-          )}
+          <h2 id="connection-settings-title">Cluster connection</h2>
         </div>
         {connection && policy && !error && (
           <div className={styles.settingsCardActions}>
             {configured && !connection.inspectionAutoRenewable && (
               <Button variant="secondary" busy={verifyingInspection} disabled={renewingInspection} onClick={() => void verifyInspectionNow()}>
-                Verify &amp; enable auto-renewal
+                Turn on automatic renewal
               </Button>
             )}
             {configured && connection.inspectionAutoRenewable && (
               <Button variant="secondary" busy={renewingInspection} disabled={verifyingInspection} onClick={() => void renewInspectionNow()}>
-                Renew token now
+                Renew token
               </Button>
             )}
             {configured && !connection.inherited && (
@@ -264,7 +240,7 @@ export function ConnectionPanel(props: PanelProps) {
               </Button>
             )}
             <Button variant="secondary" onClick={() => setEditing(true)}>
-              {configured ? (connection.inherited ? 'Override for service' : 'Edit connection') : 'Set up connection'}
+              {configured ? (connection.inherited ? 'Use a separate connection' : 'Edit connection') : 'Set up connection'}
             </Button>
           </div>
         )}
@@ -273,10 +249,10 @@ export function ConnectionPanel(props: PanelProps) {
         {inspectionActionResult && (
           <Notice
             title={inspectionActionResult.renewed
-              ? 'Inspection token renewed'
+              ? 'Cluster token renewed'
               : inspectionActionResult.autoRenewable
-                ? 'Automatic inspection renewal enabled'
-                : 'Inspection credential check'}
+                ? 'Automatic renewal is on'
+                : 'Automatic renewal is off'}
             tone={inspectionActionResult.renewed || inspectionActionResult.autoRenewable ? 'info' : 'warning'}
           >
             {cleanUserMessage(inspectionActionResult.message)}
@@ -288,88 +264,56 @@ export function ConnectionPanel(props: PanelProps) {
         {error ? (
           <>
             <Notice title="Cannot load connection settings" tone="error">{error}</Notice>
-            <div className={styles.settingsCardActions}><Button onClick={() => void load()}>Retry</Button></div>
+            <div className={styles.settingsCardActions}><Button onClick={() => void load()}>Try again</Button></div>
           </>
         ) : !connection || !policy ? (
-          <p role="status" className={styles.checked}>Loading connection settings…</p>
+          <Skeleton label="Loading connection" rows={2} />
         ) : configured ? (
           <>
           <dl className={styles.kvGrid}>
             <div className={styles.kvItem}>
-              <dt>Pinned execution destination</dt>
-              <dd className={styles.kvValueMono}>{target.baseUrl}</dd>
-            </div>
-            <div className={styles.kvItem}>
-              <dt>Target inspection API (Kubernetes)</dt>
+              <dt>Kubernetes URL</dt>
               <dd className={styles.kvValueMono}>{connection.kubernetesUrl || 'Not set'}</dd>
             </div>
             <div className={styles.kvItem}>
-              <dt>Read-only inspection token</dt>
-              <dd>
-                {connection.hasKubernetesToken ? `Stored (encrypted · v${connection.version ?? 1})` : 'Not set'}
-                {connection.kubernetesTokenExpiresAt && (
-                  <>
-                    {' · '}
-                    {Date.parse(connection.kubernetesTokenExpiresAt) <= Date.now()
-                      ? `Expired ${formatUtcDateTime(connection.kubernetesTokenExpiresAt)}`
-                      : `Expires ${formatUtcDateTime(connection.kubernetesTokenExpiresAt)}`}
-                  </>
-                )}
-              </dd>
+              <dt>Source</dt>
+              <dd>{connection.inherited ? 'Project' : 'This service'}</dd>
             </div>
-            <div className={styles.kvItem}>
-              <dt>Automatic inspection renewal</dt>
-              <dd>
-                {connection.inspectionAutoRenewable
-                  ? `Enabled (renews ${Math.max(1, Math.round((policy.inspectionTokenRenewBeforeSeconds ?? 1800) / 60))}m before expiry)`
-                  : 'Not enrolled — click Verify & enable auto-renewal'}
-                {connection.inspectionAccountName && (
-                  <> · <span className={styles.kvValueMono}>{connection.inspectionAccountName}</span></>
-                )}
-              </dd>
-            </div>
-            <div className={styles.kvItem}>
-              <dt>Kubernetes CA</dt>
-              <dd>{connection.kubernetesCa ? 'Custom PEM certificate' : 'System trust store'}</dd>
-            </div>
-            <div className={styles.kvItem}>
-              <dt>Prometheus URL (optional)</dt>
-              <dd className={connection.prometheusUrl ? styles.kvValueMono : styles.kvValueMuted}>
-                {connection.prometheusUrl || 'Not configured (optional)'}
-                {connection.prometheusUrl && (
-                  <> · {connection.prometheusAuthMode === 'SHARED_KUBERNETES' ? 'Shared Kubernetes proxy' : 'Independent'}</>
-                )}
-              </dd>
-            </div>
-            {connection.hasPrometheusToken && (
+            {(!connection.hasKubernetesToken || connection.kubernetesTokenExpiresAt) && (
+              <div className={styles.kvItem}>
+                <dt>Cluster token</dt>
+                <dd>{connection.hasKubernetesToken && connection.kubernetesTokenExpiresAt ? expiryText(connection.kubernetesTokenExpiresAt) : 'Not set'}</dd>
+              </div>
+            )}
+            {connection.inspectionAutoRenewable && (
+              <div className={styles.kvItem}>
+                <dt>Automatic renewal</dt>
+                <dd>On</dd>
+              </div>
+            )}
+            {connection.prometheusUrl && (
+              <div className={styles.kvItem}>
+                <dt>Prometheus URL</dt>
+                <dd className={styles.kvValueMono}>{connection.prometheusUrl}</dd>
+              </div>
+            )}
+            {connection.hasPrometheusToken && connection.prometheusAuthMode !== 'SHARED_KUBERNETES' && (
               <div className={styles.kvItem}>
                 <dt>Prometheus token</dt>
-                <dd>
-                  {connection.prometheusAuthMode === 'SHARED_KUBERNETES'
-                    ? 'Shared with Kubernetes inspection token (auto-renews)'
-                    : `Stored (encrypted · v${connection.prometheusVersion ?? 1})`}
-                  {connection.prometheusTokenExpiresAt && (
-                    <>
-                      {' · '}
-                      {Date.parse(connection.prometheusTokenExpiresAt) <= Date.now()
-                        ? `Expired ${formatUtcDateTime(connection.prometheusTokenExpiresAt)}`
-                        : `Expires ${formatUtcDateTime(connection.prometheusTokenExpiresAt)}`}
-                    </>
-                  )}
-                </dd>
+                <dd>{connection.prometheusTokenExpiresAt ? expiryText(connection.prometheusTokenExpiresAt) : 'Saved'}</dd>
               </div>
             )}
           </dl>
           {connection.kubernetesTokenExpiresAt && (Date.parse(connection.kubernetesTokenExpiresAt) <= now || connection.kubernetesTokenExpiringSoon) && (
             <Notice
               title={Date.parse(connection.kubernetesTokenExpiresAt) <= now
-                ? 'Cluster inspection token expired'
-                : 'Cluster inspection token expires soon'}
+                ? 'Cluster token expired'
+                : 'Cluster token expires soon'}
               tone={Date.parse(connection.kubernetesTokenExpiresAt) <= now ? 'error' : 'warning'}
             >
               {connection.inspectionAutoRenewable && Date.parse(connection.kubernetesTokenExpiresAt) > now
-                ? 'Automatic renewal is scheduled before expiry. You can also click Renew token now.'
-                : 'Refresh the read-only token via Edit connection to restore live workload metrics and resource SLO checks. HTTP-only load tests are not affected.'}
+                ? 'It renews automatically.'
+                : 'Add a new token to keep CPU and memory metrics.'}
             </Notice>
           )}
           {connection.prometheusTokenExpiresAt && connection.prometheusAuthMode !== 'SHARED_KUBERNETES'
@@ -380,73 +324,59 @@ export function ConnectionPanel(props: PanelProps) {
                 : 'Prometheus token expires soon'}
               tone={Date.parse(connection.prometheusTokenExpiresAt) <= now ? 'error' : 'warning'}
             >
-              Refresh the independent Prometheus token via Edit connection to restore disk, network, and application metrics. Kubernetes metrics remain unaffected.
+              Add a new token to keep disk, network and application metrics.
             </Notice>
           )}
           </>
         ) : (
           <p className={styles.setupCallout}>
-            Connect this project once in <Link href={`/projects/?wizard=1&project=${encodeURIComponent(target.namespace)}`}>Projects</Link> or set a service-specific cluster override here.
+            <Link href={`/projects/?wizard=1&project=${encodeURIComponent(target.namespace)}`}>Connect the whole project</Link> or set up this service only.
           </p>
         )}
       </div>
     </section>
       {connection && policy && !error && <ExecutionCredentialForm target={target} connection={connection}
         secureTransport={policy.secureTransport} encryptionAvailable={policy.encryptionAvailable}
-        autoRenewalEnabled={policy.workerTokenAutoRenewal} renewBeforeSeconds={policy.workerTokenRenewBeforeSeconds}
+        autoRenewalEnabled={policy.workerTokenAutoRenewal}
         onSaved={setConnection} />}
       {connection && policy && !error && connection.revision > 0 && <ChangeAccessCard target={target}
         canWrite={Boolean(policy.secureTransport) && policy.encryptionAvailable} />}
     </>;
   }
 
-  if (connection?.revision === 0) return <Notice title="Connect this service">Connect this project via the <Link href={`/projects/?wizard=1&project=${encodeURIComponent(target.namespace)}`}>cluster setup wizard</Link> or add a service override in <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Settings</Link> to view workload metrics and diagnostics.</Notice>;
+  if (connection?.revision === 0) return <Notice title="This service is not connected">
+    <div><Link className={formStyles.button} href={`/projects/?wizard=1&project=${encodeURIComponent(target.namespace)}`}>Connect cluster</Link></div>
+  </Notice>;
 
   const summary = snapshot ? resourceSummary(snapshot) : null;
-  const checks = [
-    ['API', snapshot?.api], ['Kubernetes', snapshot?.kubernetes], ['Metrics', snapshot?.metrics], ['Monitoring', snapshot?.prometheus],
-  ] as const;
   const readiness = classifyTargetReadiness(connection, snapshot, now);
   const unified = classifyUnifiedConnectionStatus(connection, snapshot, {
     nowMs: now,
     checkBusy: check?.busy,
     renewingNow: renewingInspection,
   });
-  const unavailable = <span aria-label="Unavailable" title="No valid observation">—</span>;
 
   // Aggregate CPU/Memory requests and limits across inspected Pods for immediate headroom context
   const podCount = snapshot?.pods.length ?? 0;
   const cpuLimitTotal = podCount > 0 && snapshot!.pods.every(p => p.cpuLimitMillicores != null)
     ? snapshot!.pods.reduce((acc, p) => acc + (p.cpuLimitMillicores ?? 0), 0)
     : null;
-  const cpuReqTotal = podCount > 0 && snapshot!.pods.every(p => p.cpuRequestMillicores != null)
-    ? snapshot!.pods.reduce((acc, p) => acc + (p.cpuRequestMillicores ?? 0), 0)
-    : null;
   const memLimitTotal = podCount > 0 && snapshot!.pods.every(p => p.memoryLimitBytes != null)
     ? snapshot!.pods.reduce((acc, p) => acc + (p.memoryLimitBytes ?? 0), 0)
     : null;
-  const memReqTotal = podCount > 0 && snapshot!.pods.every(p => p.memoryRequestBytes != null)
-    ? snapshot!.pods.reduce((acc, p) => acc + (p.memoryRequestBytes ?? 0), 0)
-    : null;
-  const cpuPctOfLimit = formatPercentOf(summary?.cpuMillicores, cpuLimitTotal);
-  const memPctOfLimit = formatPercentOf(summary?.memoryBytes, memLimitTotal);
   const degradedReplicas = summary?.readyPods != null && summary?.totalPods != null && summary.readyPods < summary.totalPods;
-  const elevatedRestarts = summary?.restarts != null && summary.restarts > 0;
   const degradedCapabilities = unified.capabilities.filter(c => c.tone === 'danger' || c.tone === 'warning').length;
 
   return <div className={styles.overview}>
     <div className={styles.unifiedBar} role="region" aria-label="Service connection and refresh controls">
       <div className={styles.unifiedMain}>
         <div className={styles.unifiedSummary}>
-          <StatusBadge tone={unified.tone}>{unified.label}</StatusBadge>
-          {connection?.inherited && <span className={styles.metaText}>Inherited from project</span>}
-          <span className={styles.metaText}>
-            {snapshot ? (
-              <>Checked <time dateTime={snapshot.collectedAt}>{formatUtcTimeOnly(snapshot.collectedAt)}</time>{stale ? ' · Stale' : ''}</>
-            ) : (pending ? 'Inspecting endpoints…' : 'Not checked yet')}
+          <span title={snapshot ? `Checked ${formatUtcDateTime(snapshot.collectedAt)}` : undefined}>
+            <StatusBadge tone={snapshot || !pending ? unified.tone : 'neutral'}>{snapshot || !pending ? unified.label : 'Checking'}</StatusBadge>
           </span>
+          {stale && !auto && <StatusBadge tone="warning">Out of date</StatusBadge>}
         </div>
-        {unified.status !== 'CONNECTED' && <p className={styles.unifiedText}>{unified.summary}</p>}
+        {unified.status !== 'CONNECTED' && (snapshot || !pending) && <p className={styles.unifiedText}>{unified.summary}</p>}
       </div>
       <div className={styles.unifiedActions}>
         {unified.primaryAction && renderRecoveryAction(unified.primaryAction)}
@@ -458,10 +388,10 @@ export function ConnectionPanel(props: PanelProps) {
             aria-label="Auto-refresh every 15 seconds"
             onChange={event => { setAuto(event.target.checked); if (event.target.checked) void refresh(false); }}
           />
-          <span>Auto · 15s</span>
+          <span title="Every 15 seconds">Auto-refresh</span>
         </label>
         <Button variant="secondary" busy={pending} disabled={!connection?.revision} aria-label="Refresh service data" onClick={() => void refresh(false)}>
-          <Icon name="refresh" width={14} height={14} />Refresh
+          Refresh
         </Button>
       </div>
     </div>
@@ -469,85 +399,26 @@ export function ConnectionPanel(props: PanelProps) {
     {inspectionActionResult && (
       <Notice
         title={inspectionActionResult.renewed
-          ? 'Inspection token renewed'
+          ? 'Cluster token renewed'
           : inspectionActionResult.autoRenewable
-            ? 'Automatic renewal enabled'
-            : 'Inspection status update'}
+            ? 'Automatic renewal is on'
+            : 'Automatic renewal is off'}
         tone={inspectionActionResult.renewed || inspectionActionResult.autoRenewable ? 'info' : 'warning'}
       >
         {cleanUserMessage(inspectionActionResult.message)}
       </Notice>
     )}
 
-    {(error || check?.error) && <Notice title="Cannot complete the connection check" tone="error">{error || check?.error}{snapshot ? ' Previously collected values are not a new observation.' : ''}</Notice>}
-    {!connection && <div className={styles.inlineLoading}><p role="status" className={styles.checked}>{error ? 'Connection settings are unavailable.' : 'Loading connection settings…'}</p>{error && <Button onClick={() => void load()}>Retry connection settings</Button>}</div>}
-    {stale && <Notice title="Snapshot is stale" tone="warning">These values are more than 30 seconds old. Refresh to collect a current observation.</Notice>}
-    {readiness.backendDestinationPolicyDenied && (
-      <Notice title="Direct API check skipped" tone="info">
-        This private service is reached from the worker cluster rather than directly from the Loadpilot host. Cluster metrics and load tests continue normally.
-      </Notice>
-    )}
-    {readiness.expiredInspectionScopes.length > 0 && (
-      <Notice title="Cluster inspection token expired" tone="error">
-        {readiness.expiredInspectionScopes.join(' and ')} inspection access expired. Refresh it in{' '}
-        <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Settings</Link> to restore live metrics. HTTP-only load tests are not affected.
-      </Notice>
-    )}
-    {(readiness.workerCredential.state === 'EXPIRED' || readiness.workerCredential.state === 'EXPIRING_SOON') && (
+    {(error || check?.error) && <Notice title="Connection check failed" tone="error">{error || check?.error}</Notice>}
+    {!connection && (error ? <div className={styles.inlineLoading}><Button variant="secondary" onClick={() => void load()}>Try again</Button></div> : <Skeleton label="Loading connection" rows={5} />)}
+    {readiness.workerCredential.state === 'EXPIRING_SOON' && (
       <Notice
-        title={readiness.workerCredential.state === 'EXPIRED' ? 'Worker token expired' : 'Worker token expires soon'}
-        tone={readiness.workerCredential.state === 'EXPIRED' ? 'error' : 'warning'}
+        title="Worker token expires soon"
+        tone="warning"
       >
-        The worker execution token {readiness.workerCredential.state === 'EXPIRED' ? 'expired' : 'expires'}
-        {readiness.workerCredential.expiresAt ? ` at ${formatUtcDateTime(readiness.workerCredential.expiresAt)}` : ''}. Renew it in{' '}
-        <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Settings</Link>.
+        <Link href={`/targets/detail/?id=${target.id}&screen=settings`}>Renew it in Settings</Link>
       </Notice>
     )}
-
-    <dl className={styles.metrics} data-stale={stale} aria-label="Current selected-container summary">
-      <div className={styles.metric} data-alert={degradedReplicas ? 'warning' : undefined}>
-        <dt>Ready Pods</dt>
-        <dd>{summary?.totalPods != null ? <>{summary.readyPods}<small>/ {summary.totalPods}</small></> : unavailable}</dd>
-        <span className={styles.metricSub}>
-          {snapshot?.workload?.desiredReplicas != null
-            ? `${snapshot.workload.desiredReplicas} desired ${snapshot.workload.desiredReplicas === 1 ? 'replica' : 'replicas'}`
-            : 'Deployment readiness'}
-        </span>
-      </div>
-      <div className={styles.metric}>
-        <dt>CPU usage</dt>
-        <dd>{summary?.cpuMillicores != null ? <>{number(summary.cpuMillicores)}<small>mCPU</small></> : unavailable}</dd>
-        <span className={styles.metricSub}>
-          {cpuLimitTotal != null
-            ? `${cpuPctOfLimit ? `${cpuPctOfLimit} of ` : ''}${number(cpuLimitTotal)} mCPU limit`
-            : cpuReqTotal != null
-              ? `${number(cpuReqTotal)} mCPU requested · no limit`
-              : 'Selected container sum'}
-        </span>
-      </div>
-      <div className={styles.metric}>
-        <dt>Memory usage</dt>
-        <dd>{summary?.memoryBytes != null ? <>{number(summary.memoryBytes, 1048576)}<small>MiB</small></> : unavailable}</dd>
-        <span className={styles.metricSub}>
-          {memLimitTotal != null
-            ? `${memPctOfLimit ? `${memPctOfLimit} of ` : ''}${number(memLimitTotal, 1048576)} MiB limit`
-            : memReqTotal != null
-              ? `${number(memReqTotal, 1048576)} MiB requested · no limit`
-              : 'Selected container sum'}
-        </span>
-      </div>
-      <div className={styles.metric} data-alert={elevatedRestarts ? 'warning' : undefined}>
-        <dt>Container restarts</dt>
-        <dd>{summary?.restarts != null ? number(summary.restarts) : unavailable}</dd>
-        <span className={styles.metricSub}>
-          {summary?.restarts == null
-            ? 'Owned Pods total'
-            : summary.restarts === 0
-              ? 'No container restarts'
-              : 'Elevated — inspect pod status'}
-        </span>
-      </div>
-    </dl>
 
     {!!connection?.revision && (
       <DynamicMetricsPanel
@@ -555,121 +426,82 @@ export function ConnectionPanel(props: PanelProps) {
         targetRevision={target.revision}
         connectionRevision={connection.revision}
         refreshTrigger={catalogTick}
+        onReady={onMetricsReady}
       />
     )}
 
-    <section className={styles.resourcePanel} aria-labelledby="owned-pods-title">
-      <div className={styles.panelHeading}>
-        <div>
-          <h2 id="owned-pods-title">Owned Pods</h2>
-          <p className={styles.chartScope}>
-            Container <code>{target.container}</code> in <code>{target.namespace}/{target.deployment}</code>
-          </p>
-        </div>
-        {snapshot && (
-          <span className={styles.metaText}>
-            {snapshot.pods.length} {snapshot.pods.length === 1 ? 'Pod' : 'Pods'} inspected
-          </span>
-        )}
-      </div>
-      {!!snapshot?.pods.length && (
-        <div className={styles.tableWrap} role="region" aria-label="Owned Pod resources" tabIndex={0}>
+    {snapshot && <section className={styles.resourcePanel} aria-labelledby="pods-title">
+      <h2 id="pods-title" className={styles.panelTitle}>Pods{degradedReplicas && <> <StatusBadge tone="warning">{summary.readyPods} of {summary.totalPods} ready</StatusBadge></>}</h2>
+      {snapshot.pods.length > 0 ? (
+        <div className={styles.tableWrap} role="region" aria-label="Pods" tabIndex={0}>
           <table className={styles.table}>
-            <caption className={styles.srOnly}>Selected-container resources per owned Pod</caption>
             <thead>
               <tr>
-                <th>Pod / readiness</th>
+                <th>Pod</th>
                 <th>CPU (mCPU)</th>
+                <th>CPU limit</th>
                 <th>Memory (MiB)</th>
+                <th>Memory limit</th>
                 <th>Restarts</th>
-                <th>Allocation (req / lim)</th>
-                <th>Sample (UTC)</th>
               </tr>
             </thead>
             <tbody>
-              {snapshot.pods.map(pod => {
+              {snapshot.pods.slice(0, allPods ? undefined : POD_LIMIT).map(pod => {
                 const measured = validUsage(pod.usage, snapshot.collectedAt);
                 return (
                   <tr key={pod.name}>
                     <th>
                       <span className={styles.podNameMono}>{pod.name}</span>
-                      <small className={styles.readiness} data-ready={pod.ready === true}>
-                        {pod.phase ?? 'Unknown'} · {pod.ready == null ? 'Readiness unavailable' : pod.ready ? 'Ready' : 'Not ready'}
-                      </small>
+                      {pod.ready !== true && <> <StatusBadge tone="warning">{pod.ready == null ? pod.phase ?? 'Unknown' : 'Not ready'}</StatusBadge></>}
                     </th>
-                    <td className={styles.monoCell}>{number(measured ? pod.usage.cpuMillicores : null)}</td>
-                    <td className={styles.monoCell}>{number(measured ? pod.usage.memoryBytes : null, 1048576)}</td>
-                    <td className={styles.monoCell} data-alert={pod.restarts && pod.restarts > 0 ? 'warning' : undefined}>
-                      {number(pod.restarts)}
-                    </td>
-                    <td>
-                      <small>CPU {number(pod.cpuRequestMillicores)} / {number(pod.cpuLimitMillicores)} mCPU</small>
-                      <small>Mem {number(pod.memoryRequestBytes, 1048576)} / {number(pod.memoryLimitBytes, 1048576)} MiB</small>
-                    </td>
-                    <td>
-                      {humanize(pod.usage.state)}
-                      <small>
-                        {pod.usage.timestamp ? formatUtcTimeOnly(pod.usage.timestamp) : 'No sample time'}
-                        {pod.usage.window ? ` · ${pod.usage.window}` : ''}
-                      </small>
-                    </td>
+                    <td>{number(measured ? pod.usage.cpuMillicores : null)}</td>
+                    <td>{pod.cpuLimitMillicores == null ? 'None' : number(pod.cpuLimitMillicores)}</td>
+                    <td>{number(measured ? pod.usage.memoryBytes : null, 1048576)}</td>
+                    <td>{pod.memoryLimitBytes == null ? 'None' : number(pod.memoryLimitBytes, 1048576)}</td>
+                    <td data-alert={pod.restarts && pod.restarts > 0 ? 'warning' : undefined}>{number(pod.restarts)}</td>
                   </tr>
                 );
               })}
             </tbody>
+            {summary && snapshot.pods.length > 1 && <tfoot>
+              <tr>
+                <th>All pods</th>
+                <td>{number(summary.cpuMillicores)}</td>
+                <td>{cpuLimitTotal == null ? 'None' : number(cpuLimitTotal)}</td>
+                <td>{number(summary.memoryBytes, 1048576)}</td>
+                <td>{memLimitTotal == null ? 'None' : number(memLimitTotal, 1048576)}</td>
+                <td>{number(summary.restarts)}</td>
+              </tr>
+            </tfoot>}
           </table>
+          {!allPods && snapshot.pods.length > POD_LIMIT && (
+            <Button variant="secondary" onClick={() => setAllPods(true)}>Show more</Button>
+          )}
         </div>
-      )}
-      {!snapshot?.pods.length && (
-        <p className={styles.emptyPods}>
-          {snapshot ? 'No owned selected-container Pods are available in this inspection.' : 'Pod readiness and resources appear after a connection check.'}
-        </p>
-      )}
-    </section>
+      ) : <p className={styles.emptyPods}>No pods are running.</p>}
+    </section>}
 
     <details className={styles.disclosure}>
       <summary>
-        Connection &amp; collector diagnostics
-        {degradedCapabilities > 0
-          ? ` (${degradedCapabilities} ${degradedCapabilities === 1 ? 'needs' : 'need'} attention)`
-          : ''}
+        Connection details{degradedCapabilities > 0 ? ` (${degradedCapabilities} with a problem)` : ''}
       </summary>
-      <div className={styles.capabilityGrid} aria-label="Capability diagnostics">
+      <div className={styles.capabilityGrid} aria-label="Connection details">
         {unified.capabilities.map(cap => (
           <article key={cap.id} className={styles.capabilityCard}>
             <div className={styles.capabilityHead}>
               <strong>{cap.name}</strong>
               <StatusBadge tone={cap.tone}>{cap.label}</StatusBadge>
             </div>
-            <p>{cleanUserMessage(cap.detail)}</p>
+            {(cap.tone === 'warning' || cap.tone === 'danger') && <p>{cleanUserMessage(cap.detail)}</p>}
             {cap.expiresAt && (
               <span className={styles.capabilityMeta}>
-                {Date.parse(cap.expiresAt) <= now ? `Expired ${formatUtcDateTime(cap.expiresAt)}` : `Expires ${formatUtcDateTime(cap.expiresAt)}`}
+                {expiryText(cap.expiresAt)}
               </span>
             )}
-            {cap.recoveryAction && <div className={styles.capabilityAction}>{renderRecoveryAction(cap.recoveryAction)}</div>}
+            {cap.recoveryAction && cap.recoveryAction.label !== unified.primaryAction?.label && <div className={styles.capabilityAction}>{renderRecoveryAction(cap.recoveryAction)}</div>}
           </article>
         ))}
       </div>
-      {!!connection?.revision && (
-        <div className={styles.probeMeta}>
-          <span>Kubernetes API: <code>{connection.kubernetesUrl}</code> (v{connection.version ?? 1})</span>
-          {checks.map(([name, c]) => c && (
-            <span key={name} data-tone={tone(c.state, name)}>
-              {name === 'Monitoring' ? 'Prometheus' : name === 'Kubernetes' ? 'K8s API' : name}: <strong>{label(c.state)}</strong>
-              {' · '}<time dateTime={c.checkedAt}>{formatUtcTimeOnly(c.checkedAt)}</time>
-            </span>
-          ))}
-        </div>
-      )}
-      {snapshot?.telemetry?.detail && <p className={styles.chartScope}>{snapshot.telemetry.detail}</p>}
-      {snapshot?.workload && (
-        <div className={styles.rollout}>
-          <span>Replicas: {number(snapshot.workload.readyReplicas)} ready / {number(snapshot.workload.desiredReplicas)} desired / {number(snapshot.workload.availableReplicas)} available</span>
-          <span>Updated: {number(snapshot.workload.updatedReplicas)}</span>
-          <span>Generation: {number(snapshot.workload.observedGeneration)} / {number(snapshot.workload.generation)}</span>
-        </div>
-      )}
     </details>
   </div>;
 }

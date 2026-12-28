@@ -73,7 +73,7 @@ test('F03/F04: returns Connected for healthy auto-renewing connection including 
   assert.equal(result.label, 'Connected');
   assert.equal(result.needsMigration, false);
   assert.equal(result.inherited, true);
-  assert.equal(result.capabilities.find(c => c.id === 'api')?.label, 'Worker-only route');
+  assert.equal(result.capabilities.find(c => c.id === 'api')?.label, 'Cluster only');
 });
 
 test('F03: returns Renewing calmly during background inspection token rotation without requiring action', () => {

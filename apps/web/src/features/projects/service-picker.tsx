@@ -13,11 +13,6 @@ export function serviceFieldId(key: string, field: 'deployment' | 'container'): 
   return `wizard-${field}-${key.replace(':', '-')}`;
 }
 
-function workloadText(item: SelectableService): string {
-  if (item.deployment && item.container) return `${item.deployment} / ${item.container}`;
-  return item.deployment ? `${item.deployment} / choose a container` : 'Choose its Deployment to add it';
-}
-
 export function ServicePicker({ items, deployments, errors, filter, disabled, onFilter, onChange }: {
   items: SelectableService[];
   deployments: DiscoveredDeployment[];
@@ -43,7 +38,7 @@ export function ServicePicker({ items, deployments, errors, filter, disabled, on
             type="search"
             className={styles.filter}
             aria-label="Filter services"
-            placeholder="Filter services…"
+            placeholder="Filter services"
             value={filter}
             onChange={event => onFilter(event.target.value)}
           />
@@ -67,8 +62,7 @@ export function ServicePicker({ items, deployments, errors, filter, disabled, on
                 />
                 <span className={styles.serviceMeta}>
                   <strong>{item.name}{item.alreadyRegistered && ' (already added)'}</strong>
-                  <small>{item.baseUrl}</small>
-                  {!item.alreadyRegistered && <small>{workloadText(item)}</small>}
+                  {!item.alreadyRegistered && !(item.deployment && item.container) && <small>{item.deployment ? 'Choose a container' : 'Choose its Deployment to add it'}</small>}
                 </span>
               </label>
               {item.selected && !item.matched && (

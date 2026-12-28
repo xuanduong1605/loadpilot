@@ -107,7 +107,7 @@ class AssistantScriptDraft {
             if (token.startsWith("//") || token.contains("\\") || token.contains("?") || token.contains("#")
                     || Arrays.stream(token.split("/")).anyMatch(seg -> seg.equals(".") || seg.equals(".."))) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                        "Goal references an unsupported path (" + token + "). Enter valid paths beginning with a single slash, without query strings, fragments, or dot segments.");
+                        "This path cannot be used: " + token + ". Start it with one / and remove anything after ? or #.");
             }
         }
         String basePath = base.getPath() == null || base.getPath().isBlank() ? "/" : base.getPath();
@@ -117,8 +117,8 @@ class AssistantScriptDraft {
                     .toList();
             if (!nonBase.isEmpty()) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                        "Your goal references explicit path(s) (" + String.join(", ", nonBase)
-                                + "). Enter them in Request paths so Loadpilot constructs the exact local URL instead of substituting the service base URL.");
+                        "Your text mentions " + String.join(", ", nonBase)
+                                + ". Add it to the list of paths.");
             }
         } else {
             List<String> mismatched = mentioned.stream()
@@ -126,8 +126,8 @@ class AssistantScriptDraft {
                     .toList();
             if (!mismatched.isEmpty()) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                        "Your goal references path(s) (" + String.join(", ", mismatched)
-                                + ") that do not match the entered Request paths. Align Request paths with the goal before previewing.");
+                        "Your text mentions " + String.join(", ", mismatched)
+                                + ", which is not in the list of paths. Add it or change the text.");
             }
         }
     }

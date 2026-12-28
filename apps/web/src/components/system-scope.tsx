@@ -82,6 +82,10 @@ export function SystemScopeProvider({ children }: { children: React.ReactNode })
         if (targetsResult.status === 'fulfilled') {
           setError('');
           applyTargets(targetsResult.value.items, targetsResult.value.total);
+          // Without this, a failed request would look like an account with no projects.
+          if (projectsResult.status === 'rejected' && !controller.signal.aborted) {
+            setError(projectsResult.reason instanceof Error ? projectsResult.reason.message : 'Cannot load projects.');
+          }
         } else if (!controller.signal.aborted) {
           const reason = targetsResult.reason;
           setError(reason instanceof Error ? reason.message : 'Cannot load services.');

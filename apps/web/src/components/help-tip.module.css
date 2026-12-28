@@ -1,0 +1,44 @@
+.wrap {
+  display: inline-flex;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.trigger {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-block: -3px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: help;
+}
+
+.trigger:hover { color: var(--ink); }
+
+.tip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 8px 11px;
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  color: var(--ink);
+  font: 400 var(--text-metadata)/1.5 var(--font-sans);
+  letter-spacing: normal;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+  .trigger { width: 44px; height: 44px; margin: -14px -8px; }
+}

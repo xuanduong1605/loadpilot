@@ -77,7 +77,7 @@ class AssistantGuide {
             case START -> start(id, operator);
             case RESULT -> runAnswer(id, text, operator, true);
             case EDIT -> edit(id, operator);
-            case REPORT -> answer("This reply uses the selected saved report. Check its observations and recorded verdict in this chat.", true);
+            case REPORT -> answer("This reply uses the attached report. Its measurements and SLO verdict are shown in this thread.", true);
         };
     }
 
@@ -102,88 +102,88 @@ class AssistantGuide {
 
     private static Answer faq(String question) {
         if (matches(question, " example", "fictional", "hypothetical") && matches(question, "k6", "script", "scenario"))
-            return answer("Use the script editor to draft and check a k6 scenario before saving and approving it. Loadpilot scripts require `export default function ()` with approved read-only GET/HEAD checks, while load rate, stages, warm-up, and SLOs are platform-controlled experiment settings.", true,
+            return answer("Write the script in the script editor, check it, then save and approve it. A script needs `export default function ()` with GET or HEAD requests. Set the load, stages, warm-up and SLO in the experiment, because the script cannot change them.", true,
                     link(Destination.SCRIPT_EDITOR, "Open script editor"));
         if (matches(question, "optimiz", "faster", "improve throughput", "reduce latency", "tune k6", "multi-endpoint",
                 "per-check", "per check", "per-endpoint", "per endpoint", "by endpoint", "by check",
                 "isolate", "diagnos", "bottleneck", "tag ", "tags", "tagged", "tagging", "improve p99", "improve p95", "improve p90")
                 && matches(question, "k6", "script", "scenario", "load", "p99", "p95", "p90", "latency", "percentile", "check", "endpoint", "slo", "throughput"))
-            return answer("Keep the same SLO policy and approved `export default function ()` read-only GET/HEAD script by default, with load rate, stages, warm-up, and thresholds configured in Experiment Setup rather than `export const options`. Loadpilot run views, SLO verdicts, and reports record aggregate HTTP percentiles (overall p90/p95/p99)—not per-check or tag-grouped percentiles. Requests with a literal `name` tag are also listed separately on the run page and in reports; other tags give no breakdown. To diagnose a single endpoint under the same SLO, run separately approved single-check diagnostic scripts (noting that keeping `iterations/s` fixed lowers `requests/s` relative to a multi-check script, while matching `requests/s` requires changing `iterations/s`) or inspect a verified external telemetry/trace source. Treat optimization ideas as unverified hypotheses until confirmed by matched measured runs.", true,
-                    link(Destination.SCRIPT_EDITOR, "Open script editor"), link(Destination.SETUP, "Open experiment setup"));
+            return answer("Keep the same SLO and script, and set the load in the experiment instead of `export const options`. Loadpilot reports p90, p95 and p99 for all requests together. Requests with a fixed `name` tag are also listed separately on the run page and in reports. Other tags and checks give no breakdown. To test one endpoint, approve a separate script that calls only that endpoint. At the same iter/s it sends fewer req/s than a script with several requests. An idea is only confirmed when two runs with the same load show the difference.", true,
+                    link(Destination.SCRIPT_EDITOR, "Open script editor"), link(Destination.SETUP, "New experiment"));
         if (matches(question, "approv", "validation", "validate", "hash"))
-            return answer("Save a script version, run the checks, then approve that exact version and hash. After you edit the script, save and review the new version before selecting it in an experiment.", false, link(Destination.SCRIPTS, "Open scripts"));
+            return answer("Save the script, choose Check, then approve it. Approval covers only that version, so check and approve the script again after each change.", false, link(Destination.SCRIPTS, "Open scripts"));
         if (matches(question, "unevaluated", "whole-run summary", "partial window", "partial evidence", "insufficient data"))
-            return answer("A completed run can still have an unevaluated SLO. The whole-run k6 summary includes warm-up, and a saved partial window covers only part of the run. An SLO verdict requires valid evidence for the required measurement window. Open the run and inspect the evidence availability and window before interpreting its metrics.", false,
-                    link(Destination.RUNS, "Choose a run to inspect its evidence"));
+            return answer("A completed run can still have no SLO verdict. The whole-run results include warm-up, and a partial sample covers only part of the run. The SLO is checked only on complete measurements after warm-up. Open the run to see what was measured.", false,
+                    link(Destination.RUNS, "Choose a run"));
         if (matches(question, "warm-up", "warmup", "measurement window"))
-            return answer("Run duration includes warm-up. Set warm-up shorter than the duration. The measurement window starts after warm-up. Adaptive trials use the full post-warm-up window. For a ramp or spike, set the window on a constant peak plateau and exclude recovery.", false,
-                    link(Destination.SETUP, "Review the load profile"));
+            return answer("The total duration includes warm-up, and measuring starts after it. A load search measures all of the time after warm-up. For a ramp or spike, measure only while the load holds at its highest level.", false,
+                    link(Destination.SETUP, "New experiment"));
         if (matches(question, "iterations/s", "iterations per second", "requests per second", "requests/s", "requested load", "achieved load"))
-            return answer("Load settings use k6 iterations per second. An iteration can make multiple HTTP requests, so requests per second measures a different quantity. The load profile shows the requested rate. Use measured evidence to see what the generator achieved.", false,
-                    link(Destination.SETUP, "Review load settings"), link(Destination.RUNS, "Choose a run to inspect its evidence"));
+            return answer("Load is set in iterations per second (iter/s). One iteration runs the script once and can send several requests, so req/s can be higher. The run page shows the requested and the achieved load.", false,
+                    link(Destination.SETUP, "New experiment"), link(Destination.RUNS, "Choose a run"));
         if (matches(question, "run budget", "time budget", "run limits", "repetitions", "generator resources"))
-            return answer("Run and time budgets must cover the repetitions at a tested load. Allow for startup, run duration including warm-up, shutdown, and configured retries. Generator CPU and memory limits apply to the load generator. Review the effective attempt limits before finalizing inputs.", false,
-                    link(Destination.SETUP, "Review run and generator limits"));
+            return answer("Max runs and the total time budget must cover every repetition of a load, including start, warm-up, stop and retries. The worker CPU and memory limits apply to the worker that sends the load, not to your service.", false,
+                    link(Destination.SETUP, "New experiment"));
         if (matches(question, "finalized inputs", "input snapshot", "saved input"))
-            return answer("Finalized inputs capture the exact saved settings and approved script for a run. To change settings, edit the draft, save it, and review and finalize a new snapshot. Earlier runs retain their original inputs.", false,
-                    link(Destination.SETUP, "Open experiment setup"), link(Destination.INPUTS, "Browse finalized inputs"));
+            return answer("A snapshot keeps the exact settings and script of a run. To change them, edit the draft and create a new snapshot. Earlier runs keep their original settings.", false,
+                    link(Destination.SETUP, "New experiment"), link(Destination.INPUTS, "View snapshots"));
         if (matches(question, "connect", "register", "system", "target", "grafana"))
-            return answer("Register your application in Systems. Open its settings to check the API, Kubernetes and monitoring connections separately. Use the diagnostics to see which connection needs attention.", false, link(Destination.SYSTEMS, "Open systems"));
+            return answer("Connect your cluster in Projects, then add your service. Open the service and choose Connection details to see which connection needs attention.", false, link(Destination.SYSTEMS, "View services"));
         if (matches(question, "percentile", "p95", "p99", "slo", "verdict"))
-            return answer("A latency percentile describes the distribution of observed requests. For example, p95 is the latency at or below which about 95% of observations fall. An SLO verdict requires valid evidence from the required measurement window. Open a run to inspect its evidence or Setup to review thresholds.", false, link(Destination.RUNS, "View runs"), link(Destination.SETUP, "Open experiment setup"));
+            return answer("A p95 latency of 200 ms means that about 95% of requests took 200 ms or less. The SLO sets limits for latency and errors, and is checked on the measurements after warm-up.", false, link(Destination.RUNS, "View runs"), link(Destination.SETUP, "New experiment"));
         if (matches(question, "stop", "cancel"))
-            return answer("Open the run monitor, select Stop run and confirm the request. Watch the run status for confirmed termination and inspect any retained evidence.", false, link(Destination.RUNS, "Choose a run"));
-        return answer("Ask about a specific setup step, script change, or run result. For a particular saved record, include its ID or open the relevant page below.", true,
-                link(Destination.SCRIPTS, "Open scripts"), link(Destination.RUNS, "Browse experiments"));
+            return answer("Open the run, choose Stop run and confirm. Results collected so far are kept.", false, link(Destination.RUNS, "Choose a run"));
+        return answer("Ask about setup, a script or a run result. You can paste the ID of a run or draft.", true,
+                link(Destination.SCRIPTS, "Open scripts"), link(Destination.RUNS, "View runs"));
     }
 
     private Answer script(UUID id) {
-        if (id == null) return answer("Describe the behavior and checks you want to change, including the intended load pattern. Open the script editor to draft your changes, then save, check and approve the exact version you want to use.", true,
+        if (id == null) return answer("Describe what the script should request and check. Then open the script editor to change, save, check and approve it.", true,
                 link(Destination.SCRIPTS, "Choose a saved script"), link(Destination.SCRIPT_EDITOR, "Open a new script"));
         var saved = scripts.latest(id);
-        return answer("Open version %d of the selected script. Edit the scenario in the script editor and save a new version, then run validation and review its approval.".formatted(saved.version()), true,
+        return answer("Open version %d of the script, change it and save. Then check and approve the new version.".formatted(saved.version()), true,
                 new Link(Destination.SCRIPT_EDITOR, id, saved.version(), "Open script version " + saved.version()));
     }
 
     private Answer edit(UUID id, String operator) {
-        if (id == null) return answer("Choose a saved draft to change its load profile, thresholds, script or execution limits. Save the changes and review the exact inputs before finalizing a new snapshot.", true,
-                link(Destination.RUNS, "Find a saved draft"), link(Destination.SETUP, "Open experiment setup"));
+        if (id == null) return answer("Choose a draft to change its load, SLO, script or limits. Save it, then create a new snapshot.", true,
+                link(Destination.RUNS, "Find a saved draft"), link(Destination.SETUP, "New experiment"));
         requireOwned(RecordType.DRAFT, id, operator);
         var draft = drafts.get(id);
         var settings = draft.settings();
-        String review = "Open draft revision %d to review the requested changes. Save the updated draft and finalize a new input snapshot when it is ready.".formatted(draft.revision());
-        String facts = String.format(Locale.ROOT, "Draft revision %d. Load bounds: %d–%d iterations/s. Run duration: %d s, including %d s of warm-up.",
+        String review = "Open the draft (revision %d) and make the changes. Save it, then create a new snapshot.".formatted(draft.revision());
+        String facts = String.format(Locale.ROOT, "Draft revision %d. Load: %d–%d iter/s. Total duration: %d s, including %d s of warm-up.",
                 draft.revision(), settings.minimumRate(), settings.maximumRate(), settings.durationSeconds(), settings.warmupSeconds());
         return new Answer(review, List.of(new Link(Destination.SETUP, id, null, "Edit saved draft")), facts, true);
     }
 
     private Answer start(UUID id, String operator) {
-        String steps = "To prepare a run, review the finalized inputs and confirm that the runtime and monitoring checks are current. Starting a run requires the operator and the platform’s execution checks.";
-        if (id == null) return answer(steps, false, link(Destination.INPUTS, "Choose finalized inputs"));
+        String steps = "Open the snapshot, approve the load test and choose Start experiment. Loadpilot checks the worker first. The Assistant cannot start a run.";
+        if (id == null) return answer(steps, false, link(Destination.INPUTS, "View snapshots"));
         requireOwned(RecordType.SNAPSHOT, id, operator);
         var snapshot = snapshots.get(id);
-        return answer(steps + " The selected inputs are from draft revision " + snapshot.inputs().draftRevision() + ".", false,
-                new Link(Destination.INPUT_REVIEW, id, null, "Review finalized inputs"));
+        return answer(steps + " This snapshot was made from draft revision " + snapshot.inputs().draftRevision() + ".", false,
+                new Link(Destination.INPUT_REVIEW, id, null, "View snapshot"));
     }
 
     private Answer status(UUID id) {
-        if (id == null) return answer("Your experiment history has no test runs yet. Once a run is recorded, you can check its current status and monitor it here.", false, link(Destination.RUNS, "Open experiment history"));
+        if (id == null) return answer("There are no runs yet.", false, link(Destination.RUNS, "View runs"));
         var run = runs.get(id);
-        String worker = run.workerState() == null ? "awaiting worker observation" : label(run.workerState());
+        String worker = run.workerState() == null ? "not known yet" : label(run.workerState());
         return answer("Run status is %s. Worker state: %s. SLO verdict: %s.".formatted(label(run.status().name()), worker, label(run.verdict())), false,
-                new Link(Destination.RUN_MONITOR, id, null, "Open run monitor"), link(Destination.RUNS, "Choose another run"));
+                new Link(Destination.RUN_MONITOR, id, null, "Open run"), link(Destination.RUNS, "Choose another run"));
     }
 
     private Answer result(UUID id) {
-        if (id == null) return answer("Your experiment history has no runs to analyze yet. Saved results appear after the platform collects evidence for a run.", false, link(Destination.RUNS, "Open experiment history"));
+        if (id == null) return answer("There are no runs to analyze yet.", false, link(Destination.RUNS, "View runs"));
         var view = results.read(id);
         var savedVerdict = measurements == null ? null : measurements.find(id);
         ExperimentSnapshots.Inputs runInputs = null;
         try { runInputs = runInputs(id); } catch (RuntimeException unavailable) { runInputs = null; }
-        var evidence = new Link(Destination.RUN_EVIDENCE, id, null, "Open run evidence");
+        var evidence = new Link(Destination.RUN_EVIDENCE, id, null, "Open run");
         String state = "Run status: %s. SLO verdict: %s.".formatted(label(view.status()), label(view.verdict()));
         if ("EVALUATING".equals(view.verdict()) && savedVerdict == null) {
-            return new Answer("The worker completed. Loadpilot is still collecting the measurement window. Check the saved verdict after evaluation.",
+            return new Answer("The worker is finished. Loadpilot is still collecting the measurements, so the SLO verdict is not ready yet.",
                     List.of(evidence), state, false);
         }
         var facts = new StringBuilder(state);
@@ -263,7 +263,7 @@ class AssistantGuide {
                     formatUtcWindow(window.windowFrom(), window.windowUntil()), window.requestCount(), window.requestsPerSecond(), window.p95LatencyMs(), window.errorRatio() * 100);
             return new Answer(text, List.of(evidence), facts.toString(), true);
         }
-        return new Answer(availability + " There is insufficient recorded evidence to analyze performance.", List.of(evidence), facts.toString(), false);
+        return new Answer(availability + " There are not enough saved results to analyze.", List.of(evidence), facts.toString(), false);
     }
 
     private Answer runAnswer(UUID id, String text, String operator, boolean results) {
@@ -316,7 +316,7 @@ class AssistantGuide {
 
     private void requireOwned(RecordType type, UUID id, String operator) {
         if (db.queryForList("SELECT id FROM " + type.table + " WHERE id = ? AND created_by = ?", UUID.class, id, operator).isEmpty())
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "This record is unavailable in your library.");
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "This record does not exist or belongs to another user.");
     }
 
     private static Link link(Destination destination, String label) { return new Link(destination, null, null, label); }

@@ -19,7 +19,7 @@ import styles from './command-palette.module.css';
 
 type CommandItem = {
   id: string;
-  group: 'Navigation' | 'Quick actions' | 'Services' | 'Recent runs' | 'Scripts' | 'Workspace';
+  group: 'Pages' | 'Create' | 'Services' | 'Recent runs' | 'Scripts' | 'Workspace';
   label: string;
   meta?: string;
   icon: IconName;
@@ -31,19 +31,18 @@ type ScriptsPage = { items: { id: string; name: string; latestVersion: number; c
 type LibraryPage = { items: Entry[]; hasMore: boolean };
 
 const staticNav: CommandItem[] = [
-  { id: 'nav-dashboard', group: 'Navigation', label: 'Dashboard', icon: 'grid', href: '/' },
-  { id: 'nav-projects', group: 'Navigation', label: 'Projects', icon: 'layers', href: '/projects/' },
-  { id: 'nav-systems', group: 'Navigation', label: 'Services', icon: 'server', href: '/targets/' },
-  { id: 'nav-scripts', group: 'Navigation', label: 'Scripts', icon: 'scenarios', href: '/scenarios/' },
-  { id: 'nav-experiments', group: 'Navigation', label: 'Experiments', icon: 'experiments', href: '/experiments/' },
-  { id: 'nav-compare', group: 'Navigation', label: 'Compare & Export', icon: 'compare', href: '/comparisons/' },
-  { id: 'nav-assistant', group: 'Navigation', label: 'Assistant', icon: 'message', href: '/assistant/' },
-  { id: 'nav-settings', group: 'Navigation', label: 'Settings', icon: 'settings', href: '/settings/' },
-  { id: 'act-new-project', group: 'Quick actions', label: 'New project', icon: 'layers', href: '/projects/?new=1' },
-  { id: 'act-register', group: 'Quick actions', label: 'Add service', icon: 'plus', href: '/targets/detail/?new=1' },
-  { id: 'act-new-exp', group: 'Quick actions', label: 'New experiment', icon: 'experiments', href: '/experiments/new/' },
-  { id: 'act-new-script', group: 'Quick actions', label: 'New script', icon: 'terminal', href: '/scenarios/editor/' },
-  { id: 'act-monitor', group: 'Quick actions', label: 'Run monitor', icon: 'activity', href: '/experiments/monitor/' },
+  { id: 'nav-dashboard', group: 'Pages', label: 'Dashboard', icon: 'grid', href: '/' },
+  { id: 'nav-projects', group: 'Pages', label: 'Projects', icon: 'layers', href: '/projects/' },
+  { id: 'nav-systems', group: 'Pages', label: 'Services', icon: 'server', href: '/targets/' },
+  { id: 'nav-scripts', group: 'Pages', label: 'Scripts', icon: 'scenarios', href: '/scenarios/' },
+  { id: 'nav-experiments', group: 'Pages', label: 'Experiments', icon: 'experiments', href: '/experiments/' },
+  { id: 'nav-compare', group: 'Pages', label: 'Compare', icon: 'compare', href: '/comparisons/' },
+  { id: 'nav-assistant', group: 'Pages', label: 'Assistant', icon: 'message', href: '/assistant/' },
+  { id: 'nav-settings', group: 'Pages', label: 'Settings', icon: 'settings', href: '/settings/' },
+  { id: 'act-new-project', group: 'Create', label: 'New project', icon: 'layers', href: '/projects/?new=1' },
+  { id: 'act-register', group: 'Create', label: 'Add service', icon: 'plus', href: '/targets/detail/?new=1' },
+  { id: 'act-new-exp', group: 'Create', label: 'New experiment', icon: 'experiments', href: '/experiments/new/' },
+  { id: 'act-new-script', group: 'Create', label: 'New script', icon: 'terminal', href: '/scenarios/editor/' },
 ];
 
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -84,7 +83,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
               id: `sys-${t.id}`,
               group: 'Services',
               label: t.name,
-              meta: `${t.environment.toLowerCase()} · ${t.namespace}/${t.deployment}`,
+              meta: t.namespace,
               icon: 'server',
               href: `/targets/detail/?id=${encodeURIComponent(t.id)}`,
             });
@@ -95,8 +94,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
             next.push({
               id: `run-${r.id}`,
               group: 'Recent runs',
-              label: `${r.targetName ?? 'Unnamed service'} — ${r.status.toLowerCase().replaceAll('_', ' ')}`,
-              meta: r.scriptName || 'Run record',
+              label: r.displayName ?? r.scriptName ?? 'Unnamed run',
+              meta: r.targetName ?? undefined,
               icon: 'activity',
               href: `/experiments/monitor/?run=${encodeURIComponent(r.id)}`,
             });
@@ -104,12 +103,10 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         }
         if (scriptsRes.status === 'fulfilled') {
           for (const s of scriptsRes.value.items) {
-            const edited = s.updatedAt ?? s.createdAt;
             next.push({
               id: `scr-${s.id}`,
               group: 'Scripts',
               label: s.name,
-              meta: edited ? `Edited ${new Date(edited).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : 'k6 script',
               icon: 'scenarios',
               href: `/scenarios/editor/?id=${encodeURIComponent(s.id)}`,
             });
@@ -202,7 +199,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     <dialog
       ref={dialog}
       className={styles.dialog}
-      aria-label="Command palette"
+      aria-label="Search"
       onClose={onClose}
       onClick={event => {
         if (event.target === dialog.current) onClose();
@@ -220,12 +217,12 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           aria-controls="command-palette-results"
           aria-activedescendant={activeOptionId}
           className={styles.input}
-          placeholder="Search services, runs, scripts, pages, or commands…"
-          aria-label="Search resources and commands"
+          placeholder="Search"
+          aria-label="Search"
           value={query}
           onChange={event => setQuery(event.target.value)}
         />
-        {loadingResources && <span className={styles.syncing} role="status">Syncing…</span>}
+        {loadingResources && <span className={styles.syncing} role="status">Loading</span>}
         <button
           type="button"
           className={styles.closeButton}
@@ -236,10 +233,10 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         </button>
       </div>
 
-      <div id="command-palette-results" ref={resultsRef} className={styles.results} role="listbox" aria-label="Matching commands" aria-busy={loadingResources}>
+      <div id="command-palette-results" ref={resultsRef} className={styles.results} role="listbox" aria-label="Results" aria-busy={loadingResources}>
         {grouped.length === 0 ? (
           <div className={styles.empty}>
-            <p>No matching resources or commands for “{query}”.</p>
+            <p>No results for “{query}”.</p>
           </div>
         ) : (
           grouped.map(([group, entries]) => (

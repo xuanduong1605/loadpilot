@@ -1,4 +1,5 @@
 import type { ButtonHTMLAttributes, InputHTMLAttributes, Ref, SelectHTMLAttributes } from 'react';
+import { HelpTip } from './help-tip';
 import styles from './form-controls.module.css';
 
 export function Button({ children, busy = false, disabled, type = 'button', className = '', variant = 'primary', ...props }:
@@ -15,21 +16,27 @@ export function TextField({ id, label, error, hint, className = '', ...props }:
   const description = [hint && `${id}-hint`, error && `${id}-error`, props['aria-describedby']].filter(Boolean).join(' ');
   return (
     <div className={styles.field}>
-      <label htmlFor={id}>{label}</label>
+      <div className={styles.labelRow}>
+        <label htmlFor={id}>{label}</label>
+        {hint && <HelpTip id={`${id}-hint`} label={label}>{hint}</HelpTip>}
+      </div>
       <input {...props} id={id} className={`${styles.input} ${className}`}
         aria-invalid={error ? true : props['aria-invalid']} aria-describedby={description || undefined} />
-      {hint && <span className={styles.hint} id={`${id}-hint`}>{hint}</span>}
       {error && <span className={styles.error} id={`${id}-error`}>{error}</span>}
     </div>
   );
 }
 
-export function SelectField({ id, label, error, children, ...props }:
-  SelectHTMLAttributes<HTMLSelectElement> & { id: string; label: string; error?: string }) {
+export function SelectField({ id, label, error, hint, children, ...props }:
+  SelectHTMLAttributes<HTMLSelectElement> & { id: string; label: string; error?: string; hint?: string }) {
   return (
     <div className={styles.field}>
-      <label htmlFor={id}>{label}</label>
-      <select {...props} id={id} className={styles.input} aria-invalid={error ? true : undefined} aria-describedby={error ? `${id}-error` : undefined}>
+      <div className={styles.labelRow}>
+        <label htmlFor={id}>{label}</label>
+        {hint && <HelpTip id={`${id}-hint`} label={label}>{hint}</HelpTip>}
+      </div>
+      <select {...props} id={id} className={styles.input} aria-invalid={error ? true : undefined}
+        aria-describedby={[hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(' ') || undefined}>
         {children}
       </select>
       {error && <span className={styles.error} id={`${id}-error`}>{error}</span>}

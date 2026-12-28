@@ -12,7 +12,6 @@
   font-size: var(--text-control);
   font-weight: 500;
   cursor: pointer;
-  box-shadow: var(--shadow-sm);
   max-width: 100%;
   white-space: nowrap;
   text-decoration: none;
@@ -58,7 +57,7 @@
   opacity: 1;
   background: var(--disabled-bg);
   color: var(--disabled-ink);
-  border: 1px dashed var(--line-control);
+  border: 1px solid transparent;
   cursor: not-allowed;
   box-shadow: none;
 }
@@ -78,10 +77,10 @@
 
 .input {
   width: 100%;
-  min-height: 38px;
+  min-height: 36px;
   border: 1px solid var(--line-control);
   border-radius: var(--radius-md);
-  padding: 8px 11px;
+  padding: 6px 11px;
   background: var(--chrome);
   color: var(--ink);
   font-size: var(--text-control);
@@ -114,16 +113,15 @@
   }
 }
 
-.hint, .error {
-  font-size: var(--text-metadata);
-  line-height: 1.5;
-}
-
-.hint {
-  color: var(--muted);
+.labelRow {
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .error {
+  font-size: var(--text-metadata);
+  line-height: 1.5;
   color: var(--danger);
   font-weight: 500;
 }

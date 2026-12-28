@@ -1,4 +1,5 @@
 .stack {
+  --heading-gap: 8px;
   display: grid;
   gap: 16px;
   min-width: 0;
@@ -16,15 +17,13 @@
   border: 0;
 }
 
-/* Compact top selector strip (replaces redundant titled card chrome) */
 .selectorBar {
   display: grid;
   gap: 10px;
   padding: 14px 18px;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
   min-width: 0;
 }
 
@@ -50,7 +49,7 @@
 .field select {
   width: 100%;
   min-width: 0;
-  min-height: 38px;
+  min-height: 36px;
   padding: 7px 10px;
   border: 1px solid var(--line-control);
   border-radius: var(--radius-md);
@@ -140,10 +139,9 @@
 /* Comparison Matrix Panel */
 .panel {
   min-width: 0;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
   overflow: hidden;
 }
 
@@ -154,8 +152,6 @@
   justify-content: space-between;
   gap: 10px 16px;
   padding: 12px 18px;
-  background: var(--surface-subtle);
-  border-bottom: 1px solid var(--line-subtle);
 }
 
 .panelTitleRow {
@@ -164,10 +160,6 @@
   gap: 8px;
   flex-wrap: wrap;
   min-width: 0;
-}
-
-.panelTitleRow svg {
-  color: var(--muted);
 }
 
 .panelHead h2 {
@@ -189,8 +181,8 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 30px;
-  padding: 4px 10px;
+  min-height: 36px;
+  padding: 4px 12px;
   border: 1px solid var(--line-control);
   border-radius: var(--radius-md);
   background: var(--surface);
@@ -215,7 +207,6 @@
   gap: 10px 28px;
   margin: 0;
   padding: 11px 18px;
-  border-bottom: 1px solid var(--line-subtle);
 }
 
 .sharedItem {
@@ -287,17 +278,17 @@
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--surface-subtle);
 }
 
 .table th,
 .table td {
-  padding: 10px 18px;
+  padding: 8px 18px;
   border-bottom: 1px solid var(--line-subtle);
   vertical-align: top;
 }
 
 .table thead th {
+  vertical-align: middle;
   padding-block: 10px;
   color: var(--muted);
   font-size: var(--text-metadata);
@@ -310,20 +301,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-}
-
-.colHeadSub {
-  display: block;
-  margin-top: 3px;
-  font-size: var(--text-metadata);
-  font-weight: 400;
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
-
-.colHeadSub time {
-  color: var(--muted);
-  font-family: var(--mono);
 }
 
 .colReviewLink {
@@ -346,11 +323,9 @@
 
 .groupRow th {
   padding: 7px 18px;
-  background: var(--surface-subtle);
   color: var(--muted);
   font-size: var(--text-metadata);
   font-weight: 600;
-  border-bottom: 1px solid var(--line-subtle);
 }
 
 .table tbody th {
@@ -365,13 +340,6 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px 8px;
-}
-
-.diffTag {
-  font-size: var(--text-micro);
-  font-weight: 600;
-  color: var(--primary);
-  white-space: nowrap;
 }
 
 .table tbody td {
@@ -394,14 +362,13 @@
   background: var(--surface-hover);
 }
 
-/* Calm, high-contrast diff highlight using primary wash + explicit Changed tag */
+/* Calm, high-contrast diff highlight with a text cue for screen readers */
 .changedRow {
   background: color-mix(in srgb, var(--primary-soft) 60%, transparent);
 }
 
 .changedRow th:first-child {
   color: var(--ink);
-  font-weight: 600;
 }
 
 .table tbody tr.changedRow:hover {
@@ -410,7 +377,6 @@
 
 /* Disclosures (Script source diff & Execution bounds & provenance) */
 .disclosure {
-  border-top: 1px solid var(--line-subtle);
   background: var(--surface);
 }
 
@@ -422,7 +388,6 @@
   gap: 8px 14px;
   min-height: 40px;
   padding: 9px 18px;
-  background: var(--surface-subtle);
   cursor: pointer;
   font-size: var(--text-control);
   font-weight: 600;
@@ -455,26 +420,15 @@
   transform: rotate(45deg);
 }
 
-.disclosureMeta {
-  font-size: var(--text-metadata);
-  font-weight: 400;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.disclosureTableWrap {
-  border-top: 1px solid var(--line-subtle);
-}
 
 .scriptDiffBody {
   padding: 12px 18px 16px;
-  border-top: 1px solid var(--line-subtle);
 }
 
 .diffPre {
   margin: 0;
   padding: 12px 14px;
-  border: 1px solid var(--line-subtle);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: var(--chrome);
   font-family: var(--mono);

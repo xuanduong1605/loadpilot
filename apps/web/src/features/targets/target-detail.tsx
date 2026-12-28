@@ -6,7 +6,7 @@ import { Button, Notice } from '../../components/form-controls';
 import formStyles from '../../components/form-controls.module.css';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
 import Link from 'next/link';
-import { Icon } from '../../components/icon';
+import { Skeleton } from '../../components/skeleton';
 import { useSystemScope } from '../../components/system-scope';
 import { api, mutate } from '../../lib/api';
 import { UUID_PATTERN } from '../../lib/format';
@@ -36,6 +36,10 @@ export function TargetDetail() {
   const [pending, setPending] = useState(false);
   const request = useRef(0);
   const valid = !!id && UUID_PATTERN.test(id);
+  // The page appears in one step, after the service and its connection have both loaded.
+  const view = `${id}:${screen}`;
+  const [readyView, setReadyView] = useState('');
+  const onReady = useCallback(() => setReadyView(view), [view]);
   const load = useCallback(async (signal?: AbortSignal) => {
     const ticket = ++request.current;
     if (!valid || create) return;
@@ -77,37 +81,34 @@ export function TargetDetail() {
   return <>
     <PageHeading
       title={create ? 'Add service' : (record?.name ?? 'Service')}
-      description={!create && record ? `${record.namespace} / ${record.deployment} / ${record.container}` : undefined}
       breadcrumbs={[
-        { label: 'Projects', href: '/projects/' },
         { label: 'Services', href: '/targets/' },
-        { label: create ? 'Add service' : (record?.name ?? 'Details') },
       ]}
       actions={record && <>
         {record.environment === 'PRODUCTION' && <StatusBadge tone="warning">Production lock</StatusBadge>}
         {record.archivedAt
           ? <StatusBadge>Archived</StatusBadge>
-          : <Link className={formStyles.button} href="/experiments/new/">Run experiment</Link>}
+          : <Link className={formStyles.button} href="/experiments/new/">New experiment</Link>}
       </>} />
     {error && <><Notice title="Cannot complete this action" tone="error">{error}</Notice><div className={styles.actions}><Button onClick={() => void load()}>Reload service</Button></div></>}
-    {loading && <p role="status">Loading service…</p>}
-    {!create && !valid && <Notice title="Choose a service">Open a service from the services list to view its details.</Notice>}
-    {create ? <ServiceQuickAdd initialProject={initialProject} onSaved={saved} onCancel={() => router.push('/targets/')} /> : !loading && valid && target?.id === id && <>
-      <FeatureNav label="Application" items={[
-        { label: 'Metrics', href: '/targets/detail/?id=' + target.id, active: screen === 'overview' },
-        { label: 'Settings', href: '/targets/detail/?id=' + target.id + '&screen=settings', active: screen === 'settings' },
+    {!create && !valid && <Notice title="Service not found"><Link className={formStyles.textLink} href="/targets/">View services</Link></Notice>}
+    {create ? <ServiceQuickAdd initialProject={initialProject} onSaved={saved} onCancel={() => router.push('/targets/')} /> : valid && <>
+      <FeatureNav label="Service" items={[
+        { label: 'Metrics', href: '/targets/detail/?id=' + id, active: screen === 'overview' },
+        { label: 'Settings', href: '/targets/detail/?id=' + id + '&screen=settings', active: screen === 'settings' },
       ]} />
+      {!error && !(record && (record.archivedAt || readyView === view)) && <Skeleton label="Loading service" rows={6} height={72} />}
+      {target && target.id === id && <div style={{ display: target.archivedAt || readyView === view ? 'contents' : 'none' }}>
       {screen === 'overview' && (
         target.archivedAt
-          ? <p className={detail.archived}>This service is archived. Its identity and history are retained.</p>
-          : <ConnectionPanel key={`${target.id}:${target.revision}:overview`} target={target} screen="overview" inspectOnMount={query.get('check') === '1'} />
+          ? <p className={detail.archived}>Archived services cannot be tested. Past runs are kept.</p>
+          : <ConnectionPanel key={`${target.id}:${target.revision}:overview`} target={target} screen="overview" onReady={onReady} inspectOnMount={query.get('check') === '1'} />
       )}
       {screen === 'settings' && <div className={detail.settingsStack}>
         <section className={detail.settingsCard} aria-labelledby="service-details-title">
           <div className={detail.settingsCardHead}>
             <div className={detail.settingsTitleRow}>
-              <Icon name="server" width={16} height={16} />
-              <h2 id="service-details-title">Service details</h2>
+              <h2 id="service-details-title">Service</h2>
             </div>
             {!editing && !target.archivedAt && (
               <div className={detail.settingsCardActions}>
@@ -121,7 +122,7 @@ export function TargetDetail() {
             ) : (
               <dl className={detail.kvGrid}>
                 <div className={detail.kvItem}>
-                  <dt>API base URL</dt>
+                  <dt>Service URL</dt>
                   <dd className={detail.kvValueMono}>{target.baseUrl}</dd>
                 </div>
                 <div className={detail.kvItem}>
@@ -141,34 +142,22 @@ export function TargetDetail() {
           </div>
         </section>
 
-        {!target.archivedAt && <ConnectionPanel key={`${target.id}:${target.revision}:settings`} target={target} screen="settings" onSaved={() => {
+        {!target.archivedAt && <ConnectionPanel key={`${target.id}:${target.revision}:settings`} target={target} screen="settings" onReady={onReady} onSaved={() => {
           invalidate(target.id); router.replace(`/targets/detail/?id=${target.id}&check=1`);
         }} />}
 
         {!target.archivedAt && (
-          <section className={detail.dangerCard} aria-labelledby="archive-service-title">
-            <div className={detail.dangerRow}>
-              <div className={detail.dangerText}>
-                <h2 id="archive-service-title">Archive service</h2>
-                <p>Hide from active lists while retaining run history.</p>
-              </div>
-              {!confirmArchive && (
-                <div className={detail.settingsCardActions}>
-                  <Button variant="danger" onClick={() => setConfirmArchive(true)}>Archive service</Button>
-                </div>
-              )}
-            </div>
-            {confirmArchive && (
-              <div className={detail.dangerConfirm} role="region" aria-label="Confirm archive">
-                <p>Archive <strong>{target.name}</strong>? You can still view it when including archived services.</p>
-                <div className={detail.settingsCardActions}>
-                  <Button variant="secondary" disabled={pending} onClick={() => setConfirmArchive(false)}>Cancel</Button>
-                  <Button variant="danger" busy={pending} onClick={() => void archive()}>Confirm archive</Button>
-                </div>
-              </div>
+          <section className={detail.archive} aria-label="Archive service">
+            {confirmArchive ? <>
+              <p>Archive <strong>{target.name}</strong>? It is hidden from lists. Its runs are kept.</p>
+              <Button variant="secondary" disabled={pending} onClick={() => setConfirmArchive(false)}>Cancel</Button>
+              <Button variant="danger" busy={pending} onClick={() => void archive()}>Archive {target.name}</Button>
+            </> : (
+              <Button variant="danger" onClick={() => setConfirmArchive(true)}>Archive service</Button>
             )}
           </section>
         )}
+      </div>}
       </div>}
     </>}
   </>;

@@ -45,6 +45,7 @@ export function ScenarioEditor() {
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [loadRetry, setLoadRetry] = useState(0);
   const [review, setReview] = useState<ScriptReview>();
   const [acknowledged, setAcknowledged] = useState(false);
   const [drawer, setDrawer] = useState<'none' | 'info'>('none');
@@ -131,23 +132,23 @@ export function ScenarioEditor() {
       }).catch(reason => { if (active && !controller.signal.aborted) setError(reason.message); })
       .finally(() => { if (active) setBusy(false); });
     return () => { active = false; controller.abort(); };
-  }, [routeId, requestedVersion]);
+  }, [routeId, requestedVersion, loadRetry]);
 
   async function reloadLatest(id: string) {
-    if (dirty && !window.confirm('Discard unsaved script edits and reload the latest saved script?')) return;
+    if (dirty && !window.confirm('Discard your changes and open the latest saved script?')) return;
     setBusy(true); setError('');
     try {
       const newest = await api<Version>(`/api/scenarios/${encodeURIComponent(id)}`);
       accept(newest, newest.version);
       savedRouteIdRef.current = id;
       router.replace(`/scenarios/editor/?id=${encodeURIComponent(id)}`);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Cannot open scenario.'); }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Cannot open the script.'); }
     finally { setBusy(false); }
   }
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (tooLarge) { setError('Script source exceeds the 64 KiB UTF-8 limit.'); setTrayDismissed(false); return; }
+    if (tooLarge) { setError('The script is larger than 65,536 bytes.'); setTrayDismissed(false); return; }
     setBusy(true); setError('');
     try {
       const value = await mutate<Version>(current ? `/api/scenarios/${current.scenarioId}/versions` : '/api/scenarios', 'POST',
@@ -155,7 +156,7 @@ export function ScenarioEditor() {
       accept(value, value.version);
       savedRouteIdRef.current = value.scenarioId;
       router.replace(`/scenarios/editor/?id=${encodeURIComponent(value.scenarioId)}`);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Cannot save scenario.'); setTrayDismissed(false); }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Cannot save the script.'); setTrayDismissed(false); }
     finally { setBusy(false); }
   }
 
@@ -197,8 +198,8 @@ export function ScenarioEditor() {
     setSource(next);
     edit();
     setAppliedNotice(hasCurrentRef.current
-      ? 'Save it as a new version, then run Check & approve.'
-      : 'Name and save the script, then run Check & approve.');
+      ? 'Save it as a new version, then choose Check.'
+      : 'Name and save the script, then choose Check.');
     closeDock({ restoreFocus: false });
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
@@ -224,33 +225,39 @@ export function ScenarioEditor() {
   const findings = (staticPassed ? review?.execution?.findings : review?.findings) ?? [];
   const isApproved = Boolean(current?.approved && !dirty);
 
-  const badgeTone = dirty ? 'warning' : isApproved ? 'success' : current ? 'warning' : 'neutral';
-  const badgeLabel = dirty ? 'Unsaved changes' : isApproved ? 'Approved' : current ? 'Unapproved' : 'New';
+  const badgeLabel = dirty ? 'Unsaved changes' : current && !isApproved ? 'Not approved' : '';
 
   const showOutputTray = !trayDismissed && (Boolean(error) || tooLarge || Boolean(review));
   // The service is routine detail (Info panel); only an unregistered address needs attention up here.
   const unregistered = origins.length > 0 && !matchedSystem && !systemsLoading;
-  const summary = [
-    current && `Version ${current.version}`,
-    unregistered && `${origins[0]} is not a registered service`,
-  ].filter(Boolean).join(' · ');
+
+  if (routeId && !current && error) {
+    return <>
+      <PageHeading title="Script" breadcrumbs={[{ label: 'Scripts', href: '/scenarios/' }]} />
+      <Notice title="Cannot open this script" tone="error">
+        <p>{error}</p>
+        <Button variant="secondary" onClick={() => setLoadRetry(value => value + 1)}>Try again</Button>
+      </Notice>
+    </>;
+  }
 
   return <>
     <PageHeading
       title={current ? current.name : 'New script'}
       titleContent={current && <ScriptTitle key={current.scenarioId} scenarioId={current.scenarioId} name={current.name} disabled={busy}
         onRenamed={next => { setName(next); setCurrent(value => value && { ...value, name: next }); }} />}
-      description={summary || undefined}
+      description={current ? `Version ${current.version}` : routeId ? '\u00a0' : undefined}
       breadcrumbs={[{ label: 'Scripts', href: '/scenarios/' }]}
       actions={
         <>
-          <StatusBadge tone={badgeTone}>{badgeLabel}</StatusBadge>
+          {unregistered && <StatusBadge tone="warning">{origins[0]} is not one of your services</StatusBadge>}
+          {badgeLabel && <StatusBadge>{badgeLabel}</StatusBadge>}
           {isApproved && current && (
             <Link
               className={controls.button}
               href={`/experiments/new/?scenario=${encodeURIComponent(current.scenarioId)}&version=${encodeURIComponent(String(current.version))}`}
             >
-              Use in experiment <Icon name="arrow" width={14} height={14} />
+              New experiment
             </Link>
           )}
         </>
@@ -272,7 +279,7 @@ export function ScenarioEditor() {
                 required
                 maxLength={120}
                 disabled={busy}
-                placeholder="Script name (e.g. catalog-smoke)"
+                placeholder="Script name"
                 onChange={event => { setName(event.target.value); edit(); }}
               />
             </div>
@@ -300,8 +307,6 @@ export function ScenarioEditor() {
             Check{isSavedClean && !isApproved ? ' & approve' : ''}
           </Button>
 
-          <span className={styles.ideDivider} aria-hidden="true" />
-
           <button
             type="button"
             className={styles.drawerToggle}
@@ -315,7 +320,7 @@ export function ScenarioEditor() {
               }
             }}
           >
-            <Icon name="sparkles" width={14} height={14} />Draft with AI
+            Draft with AI
           </button>
 
           {current && (
@@ -329,7 +334,7 @@ export function ScenarioEditor() {
                 setDrawer(next);
               }}
             >
-              <Icon name="fileText" width={14} height={14} />Info
+              Info
             </button>
           )}
         </div>
@@ -341,9 +346,9 @@ export function ScenarioEditor() {
         </Notice>
       )}
 
-      {!current && !source.trim() && (
+      {!routeId && !current && !source.trim() && (
         <div className={styles.templateStrip} role="region" aria-label="Starter templates">
-          <span>{defaultSystem ? `Start from a template for ${defaultSystem.name}:` : systemsLoading ? 'Loading services…' : 'Add a service to start from a template.'}</span>
+          <span>{defaultSystem ? `Use a template for ${defaultSystem.name}` : systemsLoading ? '' : 'Add a service to use templates.'}</span>
           {defaultSystem && starterTemplates.map(template => (
             <button
               key={template.id}
@@ -356,7 +361,6 @@ export function ScenarioEditor() {
                   : renderScript(defaultSystem.baseUrl, [{ method: 'GET', path: template.path, expectedStatus: 200 }], TEMPLATE_TIMEOUT_MS));
               }}
             >
-              <Icon name="scenarios" width={13} height={13} />
               {template.label}
             </button>
           ))}
@@ -376,8 +380,7 @@ export function ScenarioEditor() {
               <section className={styles.outputTray} aria-label="Script checks and output">
                 <div className={styles.outputHead}>
                   <span className={styles.outputTitle}>
-                    <Icon name={checkPassed && !error && !tooLarge ? 'checkCircle' : 'terminal'} width={14} height={14} />
-                    <span>{review ? (checkPassed ? 'Check passed' : `Check failed (${findings.length})`) : 'Output'}</span>
+                    <span>{review ? (checkPassed ? 'Check passed' : 'Check failed') : 'Output'}</span>
                   </span>
                   <button
                     type="button"
@@ -385,25 +388,25 @@ export function ScenarioEditor() {
                     aria-label="Hide output panel"
                     onClick={() => setTrayDismissed(true)}
                   >
-                    ×
+                    <Icon name="close" width={14} height={14} />
                   </button>
                 </div>
 
                 <div className={styles.outputBody}>
                   {tooLarge && (
                     <Notice title="Script too large" tone="error">
-                      Reduce source to 65,536 UTF-8 bytes before saving.
+                      Shorten it to 65,536 bytes to save it.
                     </Notice>
                   )}
 
-                  {error && <Notice title="Action failed" tone="error">{error}</Notice>}
+                  {error && <Notice title="Cannot complete this action" tone="error">{error}</Notice>}
 
                   {review && checkPassed && (
                     <p className={styles.status} role="status">
                       {review.execution
-                        ? `Static check and execution rules passed for ${review.execution.targetName}. An experiment also applies its own request timeout limit.`
-                        : `Static check passed. Execution rules were not checked because ${origins.length ? `no registered service matches ${origins[0]}` : 'there is no service to check against'}.`}
-                      {current?.approved && ' This version is already approved.'}
+                        ? `The script can run against ${review.execution.targetName}.`
+                        : `The syntax is valid. Loadpilot did not check it against a service because ${origins.length ? `${origins[0]} is not one of yours` : 'you have none'}.`}
+
                     </p>
                   )}
 
@@ -434,8 +437,7 @@ export function ScenarioEditor() {
                           onChange={event => setAcknowledged(event.target.checked)}
                         />
                         <span>
-                          I reviewed this exact script source.{' '}
-                          {review.execution ? '(k6 runtime checks still apply at run start.)' : 'It was not tested against a registered service.'}
+                          I reviewed this version of the script
                         </span>
                       </label>
                       <Button
@@ -443,7 +445,7 @@ export function ScenarioEditor() {
                         disabled={busy || dirty || !acknowledged}
                         onClick={() => void approve()}
                       >
-                        <Icon name="lock" width={13} height={13} />Approve script
+                        Approve script
                       </Button>
                     </div>
                   )}
@@ -457,7 +459,6 @@ export function ScenarioEditor() {
           <aside className={styles.sideDrawer} aria-label="Script details">
             <div className={styles.drawerHead}>
               <h2>
-                <Icon name="fileText" width={15} height={15} />
                 Script details
               </h2>
               <button
@@ -466,7 +467,7 @@ export function ScenarioEditor() {
                 aria-label="Close panel"
                 onClick={() => setDrawer('none')}
               >
-                ×
+                <Icon name="close" width={14} height={14} />
               </button>
             </div>
             <div className={styles.drawerBody}>
@@ -477,7 +478,7 @@ export function ScenarioEditor() {
                 </div>
                 <div>
                   <dt>Approval</dt>
-                  <dd>{current.approved ? 'Approved (runtime checks apply at start)' : 'Unapproved'}</dd>
+                  <dd>{current.approved ? 'Approved' : 'Not approved'}</dd>
                 </div>
                 {origins.length > 0 && (
                   <div>
@@ -500,7 +501,7 @@ export function ScenarioEditor() {
                 {review && (
                   <div>
                     <dt>Check versions</dt>
-                    <dd>{review.policyVersion} · {review.parserVersion}</dd>
+                    <dd><code>{review.policyVersion}</code> <code>{review.parserVersion}</code></dd>
                   </div>
                 )}
               </dl>
@@ -511,7 +512,7 @@ export function ScenarioEditor() {
                   disabled={busy}
                   onClick={() => void reloadLatest(current.scenarioId)}
                 >
-                  <Icon name="refresh" width={13} height={13} />Reload latest
+                  Open latest version
                 </Button>
               </div>
             </div>

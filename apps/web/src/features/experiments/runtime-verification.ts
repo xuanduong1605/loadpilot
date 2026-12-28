@@ -98,13 +98,13 @@ export function verificationStatusPresentation(
     case 'VERIFYING':
       return { label: 'Verifying', tone: 'info' };
     case 'SUCCEEDED':
-      return { label: 'Receipt uploaded', tone: 'success' };
+      return { label: 'Check passed', tone: 'success' };
     case 'EXPIRED':
       return { label: 'Expired', tone: 'warning' };
     case 'INTERRUPTED':
     case 'FAILED':
     default:
-      return { label: 'Verification failed', tone: 'danger' };
+      return { label: 'Check failed', tone: 'danger' };
   }
 }
 
@@ -129,10 +129,10 @@ function formatPhaseLabel(phase: string | null | undefined): string | null {
   const normalized = phase.trim().toUpperCase();
   const known: Record<string, string> = {
     CLUSTER_ADMISSION: 'Cluster readiness',
-    RECEIPT_VALIDATION: 'Verification check',
+    RECEIPT_VALIDATION: 'Result check',
     PREPARE: 'Setup',
-    CANARY: 'Worker reachability',
-    TARGET_REACHABILITY: 'Target reachability',
+    CANARY: 'Worker connection',
+    TARGET_REACHABILITY: 'Service connection',
     PROBE_EXECUTION: 'Cluster checks',
     CAPTURE: 'Result capture',
     SIGN: 'Signing',
@@ -176,22 +176,22 @@ export function verificationFailureDiagnosis(
   const summary = cleanedDetail && !isGenericBoilerplate
     ? cleanedDetail
     : request.status === 'EXPIRED'
-      ? 'Verification timed out before the worker finished checking the cluster.'
+      ? 'The check ran out of time.'
       : request.status === 'INTERRUPTED'
-        ? 'Verification was interrupted before finishing.'
-        : 'Could not verify the worker cluster for this experiment.';
+        ? 'The check was interrupted.'
+        : 'The worker cluster did not pass the check.';
 
   let guidance: string;
   if (!workerOnline) {
-    guidance = 'The worker verifier has not checked in recently. Make sure it is running and connected to Loadpilot, then try again.';
+    guidance = 'The checker is offline. Make sure it is running and can reach Loadpilot, then try again.';
   } else if (request.status === 'EXPIRED' || code === 'LEASE_EXPIRED') {
-    guidance = 'Make sure the worker cluster is reachable and idle, then retry verification.';
+    guidance = 'Make sure the worker cluster is reachable and idle, then try again.';
   } else if (code === 'ACTIVE_EGRESS_POLICY' || code === 'RUNTIME_STATE_CHANGED' || request.resultPhase === 'CLUSTER_ADMISSION') {
     guidance = 'Wait for any active checks on the worker cluster to finish, then try again.';
   } else if (code === 'SIGNATURE_INVALID' || code === 'PROFILE_MISMATCH' || code === 'RECEIPT_DIGEST_MISMATCH' || request.resultPhase === 'RECEIPT_VALIDATION') {
-    guidance = 'Check that the enrolled worker key matches the worker host and that target settings have not changed, then try again.';
+    guidance = 'Make sure the checker uses the key saved in Settings and the service settings have not changed, then try again.';
   } else {
-    guidance = 'Check that the worker cluster can reach your target service and Loadpilot, then try again.';
+    guidance = 'Make sure the worker cluster can reach your service and Loadpilot, then try again.';
   }
 
   return {

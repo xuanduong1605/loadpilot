@@ -218,7 +218,7 @@ export function AssistantDockPanel() {
         setThreadsHasMore(page.hasMore);
       })
       .catch(reason => {
-        if (active) setThreadsError(reason instanceof Error ? reason.message : 'Cannot load saved threads.');
+        if (active) setThreadsError(reason instanceof Error ? reason.message : 'Cannot load threads.');
       })
       .finally(() => { if (active) setThreadsLoading(false); });
     return () => { active = false; controller.abort(); };
@@ -365,14 +365,14 @@ export function AssistantDockPanel() {
         data-dragging={dragging || undefined}
         role={isOverlay ? 'dialog' : undefined}
         aria-modal={isOverlay ? true : undefined}
-        aria-label={isOverlay ? 'AI Assistant' : 'AI Assistant side panel'}
+        aria-label={isOverlay ? 'Assistant' : 'Assistant side panel'}
       >
         <div
           className={styles.resizeHandle}
           role="separator"
           tabIndex={0}
           aria-orientation="vertical"
-          aria-label="Resize AI Assistant panel"
+          aria-label="Resize Assistant panel"
           aria-valuenow={Math.round(width)}
           aria-valuemin={MIN_DOCK_WIDTH}
           aria-valuemax={MAX_DOCK_WIDTH}
@@ -411,7 +411,7 @@ export function AssistantDockPanel() {
               {!aiLive && (
                 <span
                   className={styles.offlineTag}
-                  title="AI Assistant provider is currently offline. Built-in guidance remains available."
+                  title="AI is offline. Built-in answers still work."
                 >
                   Offline
                 </span>
@@ -426,10 +426,10 @@ export function AssistantDockPanel() {
                       ref={threadsBtnRef}
                       type="button"
                       className={styles.iconBtn}
-                      aria-label="Saved threads"
+                      aria-label="Threads"
                       aria-haspopup="menu"
                       aria-expanded={threadsOpen}
-                      title="Saved threads"
+                      title="Threads"
                       onClick={toggleThreadsMenu}
                     >
                       <Icon name="clock" width={15} height={15} />
@@ -439,7 +439,7 @@ export function AssistantDockPanel() {
                         ref={threadsPopupRef}
                         className={styles.threadMenu}
                         role="menu"
-                        aria-label="Saved threads"
+                        aria-label="Threads"
                         onKeyDown={handleMenuKeyDown}
                       >
                         {threadsError ? (
@@ -450,13 +450,13 @@ export function AssistantDockPanel() {
                               className={styles.threadActionBtn}
                               onClick={() => setThreadsRetry(v => v + 1)}
                             >
-                              Retry
+                              Try again
                             </button>
                           </div>
                         ) : threadsLoading && threads.length === 0 ? (
-                          <p className={styles.threadEmpty} role="status">Loading…</p>
+                          <p className={styles.threadEmpty} role="status">Loading threads</p>
                         ) : threads.length === 0 ? (
-                          <p className={styles.threadEmpty}>No saved threads yet.</p>
+                          <p className={styles.threadEmpty}>No threads yet</p>
                         ) : (
                           <>
                             <ul>
@@ -486,7 +486,7 @@ export function AssistantDockPanel() {
                                 disabled={threadsLoading}
                                 onClick={() => setThreadsOffset(v => v + THREAD_PAGE_SIZE)}
                               >
-                                {threadsLoading ? 'Loading…' : 'Show more'}
+                                {threadsLoading ? 'Loading' : 'Show more'}
                               </button>
                             )}
                           </>
@@ -515,7 +515,7 @@ export function AssistantDockPanel() {
                 className={styles.iconBtn}
                 disabled={activeMode === 'page'}
                 aria-label="Open full-screen Assistant"
-                title={activeMode === 'page' ? 'Switch to Chat to open full-screen Assistant' : 'Open full-screen Assistant'}
+                title={'Open full-screen Assistant'}
                 onClick={openFullPage}
               >
                 <Icon name="expand" width={14} height={14} />
@@ -526,7 +526,7 @@ export function AssistantDockPanel() {
                 type="button"
                 className={styles.iconBtn}
                 aria-label="Close Assistant panel"
-                title="Close (Ctrl+I)"
+                title="Close Assistant panel"
                 onClick={closeWithFocusRestore}
               >
                 <Icon name="close" width={15} height={15} />

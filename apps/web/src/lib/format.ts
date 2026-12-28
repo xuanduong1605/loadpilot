@@ -13,7 +13,19 @@ export function formatRelativeTime(iso?: string | null, fallback = '—'): strin
   return `${date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${timePart}`;
 }
 
+/** Codes whose own words mean nothing to a reader. */
+const PLAIN_CODES: Record<string, string> = {
+  SUBMITTING: 'Starting',
+  RECOVERY_REQUIRED: 'Needs attention',
+  UNEVALUATED: 'Not checked',
+  EVALUATING: 'Checking',
+  ROLLOUT_FAILED: 'Pods not ready',
+  UNREACHABLE: 'Cannot be reached',
+  TERMINATED: 'Ended',
+};
+
 export function humanize(value: string): string {
+  if (Object.hasOwn(PLAIN_CODES, value)) return PLAIN_CODES[value];
   const normalized = value.toLowerCase().replaceAll('_', ' ');
   return normalized.charAt(0).toUpperCase() + normalized.slice(1);
 }
@@ -21,7 +33,7 @@ export function humanize(value: string): string {
 export function formatLoadUnit(unit?: string | null): string {
   if (!unit) return '';
   if (unit === 'HTTP_REQUESTS_PER_SECOND') return 'req/s';
-  if (unit === 'ITERATIONS_PER_SECOND') return 'iter/s';
+  if (unit === 'ITERATIONS_PER_SECOND' || unit === 'iterations/s') return 'iter/s';
   if (unit === 'VIRTUAL_USERS') return 'VUs';
   return unit.toLowerCase().replaceAll('_', ' ');
 }
@@ -54,13 +66,13 @@ export function formatUtcDateTime(iso?: string | null, fallback = '—'): string
 export function formatUtcWindowRange(from: string, until: string): string {
   const start = new Date(from);
   const end = new Date(until);
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return `${from} – ${until}`;
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return `${from} to ${until}`;
   const seconds = Math.max(0, Math.round((end.getTime() - start.getTime()) / 1000));
   const sameUtcDay = start.getUTCFullYear() === end.getUTCFullYear()
     && start.getUTCMonth() === end.getUTCMonth()
     && start.getUTCDate() === end.getUTCDate();
   if (sameUtcDay) {
-    return `${utcDateFmt.format(start)}, ${utcTimeFmt.format(start)} – ${utcTimeFmt.format(end)} UTC (${seconds} s)`;
+    return `${utcDateFmt.format(start)}, ${utcTimeFmt.format(start)} to ${utcTimeFmt.format(end)} UTC (${seconds} s)`;
   }
-  return `${utcDateFmt.format(start)} ${utcTimeFmt.format(start)} – ${utcDateFmt.format(end)} ${utcTimeFmt.format(end)} UTC (${seconds} s)`;
+  return `${utcDateFmt.format(start)} ${utcTimeFmt.format(start)} to ${utcDateFmt.format(end)} ${utcTimeFmt.format(end)} UTC (${seconds} s)`;
 }

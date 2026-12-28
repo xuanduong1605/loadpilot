@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { StatusBadge } from '../../components/console-ui';
 import { Button, Notice, TextField } from '../../components/form-controls';
-import { Icon } from '../../components/icon';
+import { HelpTip } from '../../components/help-tip';
+import { Skeleton } from '../../components/skeleton';
 import { api, ApiError, mutate } from '../../lib/api';
 import { formatUtcDateTime } from '../../lib/format';
 import type { ConnectionPolicy } from '../targets/connection-types';
@@ -40,6 +41,8 @@ interface Props {
   secure: boolean;
   policy: ConnectionPolicy | null;
   defaultProjectNamespace?: string;
+  /** Called once the list has loaded or failed. */
+  onReady?: () => void;
 }
 
 type ActionKind = 'remove' | 'rotate' | 'disable';
@@ -48,32 +51,33 @@ const STATE_BADGE: Record<VerifierState, { tone: 'success' | 'warning' | 'neutra
   online: { tone: 'success', label: 'Online' },
   offline: { tone: 'warning', label: 'Offline' },
   never: { tone: 'warning', label: 'Not connected yet' },
-  disabled: { tone: 'neutral', label: 'Disabled' },
+  disabled: { tone: 'neutral', label: 'Off' },
 };
 
 const CONFIRM: Record<ActionKind, { title: (name: string) => string; body: string; action: string }> = {
   remove: {
-    title: name => `Remove “${name}”?`,
-    body: 'Active polling credentials and automatic runtime verification for this worker will stop immediately.',
-    action: 'Confirm remove',
+    title: name => `Remove ${name}?`,
+    body: 'Its token stops working now, and you check the worker by hand.',
+    action: 'Remove checker',
   },
   rotate: {
-    title: name => `Rotate bearer token for “${name}”?`,
-    body: 'The current bearer token stops working immediately when rotated. You will need to update the worker host with the newly issued token.',
-    action: 'Confirm rotate token',
+    title: name => `Replace the token of ${name}?`,
+    body: 'The current token stops working now. Put the new one on the checker host.',
+    action: 'Replace token',
   },
   disable: {
-    title: name => `Disable “${name}”?`,
-    body: 'Automatic runtime verification by this worker stops until you enable it again.',
-    action: 'Confirm disable',
+    title: name => `Turn off ${name}?`,
+    body: 'Automatic checks stop until you turn it on again.',
+    action: 'Turn off checker',
   },
 };
 
 const REFRESH_INTERVAL_MS = 60_000;
 
-export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace = '' }: Props) {
+export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace = '', onReady }: Props) {
   const [workers, setWorkers] = useState<RuntimeVerifierWorker[]>([]);
   const [loading, setLoading] = useState(true);
+  useEffect(() => { if (!loading) onReady?.(); }, [loading, onReady]);
   const [checkedAt, setCheckedAt] = useState(0);
   const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
@@ -85,7 +89,7 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
   const [pendingAction, setPendingAction] = useState<{ kind: ActionKind; worker: RuntimeVerifierWorker } | null>(null);
 
   const [workerId, setWorkerId] = useState('worker-one');
-  const [displayName, setDisplayName] = useState('K3s Runtime Verifier');
+  const [displayName, setDisplayName] = useState('Worker checker');
   const [runnerNamespace, setRunnerNamespace] = useState('loadpilot-worker');
   // Follows the selected project until the operator types their own value.
   const [projectNamespaceEdit, setProjectNamespaceEdit] = useState<string | null>(null);
@@ -119,7 +123,7 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
       setLoadError('');
     } catch (reason) {
       if (request !== requestRef.current) return;
-      setLoadError(reason instanceof Error ? reason.message : 'Could not load enrolled runtime verifiers.');
+      setLoadError(reason instanceof Error ? reason.message : 'Cannot load the checkers.');
     } finally {
       if (request === requestRef.current) setLoading(false);
     }
@@ -213,7 +217,7 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
       if (reason instanceof ApiError && reason.code === 'SECURE_TRANSPORT_REQUIRED') {
         setError(SECURE_TRANSPORT_REJECTION_MESSAGE);
       } else {
-        setError(reason instanceof Error ? reason.message : 'Could not enroll runtime verifier.');
+        setError(reason instanceof Error ? reason.message : 'Cannot add the checker.');
       }
     } finally {
       setBusy(false);
@@ -233,7 +237,7 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
       setPendingAction(null);
       await refresh();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not rotate worker bearer token.');
+      setError(reason instanceof Error ? reason.message : 'Cannot replace the token.');
     } finally {
       setBusy(false);
     }
@@ -262,7 +266,7 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
       setPendingAction(null);
       await refresh();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not update runtime verifier.');
+      setError(reason instanceof Error ? reason.message : 'Cannot update the checker.');
     } finally {
       setBusy(false);
     }
@@ -279,7 +283,7 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
       setPendingAction(null);
       await refresh();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not remove runtime verifier.');
+      setError(reason instanceof Error ? reason.message : 'Cannot remove the checker.');
     } finally {
       setBusy(false);
     }
@@ -291,7 +295,7 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
       setCopied(true);
       setConfirmingDismiss(false);
     } catch {
-      setError('Clipboard copy unavailable; copy the token directly from the box.');
+      setError('Your browser blocked copying. Select the token instead.');
     }
   }
 
@@ -303,20 +307,12 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
     else void toggleEnabled(worker);
   }
 
-  const online = workers.filter(worker => verifierState(worker, checkedAt) === 'online').length;
-  const enabled = workers.filter(worker => worker.enabled).length;
-
   return (
     <section className={styles.card} aria-labelledby="runtime-verifiers-title">
       <div className={styles.cardHead}>
         <div className={styles.cardTitleRow}>
-          <Icon name="shield" width={16} height={16} />
-          <h2 id="runtime-verifiers-title" ref={titleRef} tabIndex={-1}>Automatic runtime verifiers</h2>
-          {workers.length > 0 && (
-            <StatusBadge tone={enabled === 0 ? 'neutral' : online === enabled ? 'success' : 'warning'}>
-              {`${online} online · ${workers.length} enrolled`}
-            </StatusBadge>
-          )}
+          <h2 id="runtime-verifiers-title" ref={titleRef} tabIndex={-1}>Automatic worker checks</h2>
+          <HelpTip label="Automatic worker checks">A checker confirms that a worker cluster is safe before each run. Without one, you check it by hand.</HelpTip>
         </div>
         <Button
           variant="secondary"
@@ -324,23 +320,15 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
           aria-expanded={showForm}
           onClick={() => setShowForm(open => !open)}
         >
-          {showForm ? 'Cancel' : <><Icon name="plus" width={14} height={14} />Enroll worker</>}
+          {showForm ? 'Cancel' : 'Add checker'}
         </Button>
       </div>
 
       <div className={styles.rowList}>
-        {!transport.canWriteCredentials && (
-          <div className={styles.verifierNoticeWrap}>
-            <Notice title="Secure transport required for verifier enrollment" tone="warning">
-              {transport.warningMessage}
-            </Notice>
-          </div>
-        )}
-
         {loadError && (
           <div className={styles.verifierNoticeWrap}>
-            <Notice title="Could not load verifiers" tone="error">
-              <p>{loadError}{workers.length > 0 ? ' The list below may be out of date.' : ''}</p>
+            <Notice title="Cannot load the checkers" tone="error">
+              <p>{loadError}{workers.length > 0 ? ' This list may be out of date.' : ''}</p>
               <div className={styles.statusActions}>
                 <Button variant="secondary" busy={loading} onClick={() => void refresh()}>Try again</Button>
               </div>
@@ -350,32 +338,32 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
 
         {error && (
           <div className={styles.verifierNoticeWrap}>
-            <Notice title="Verifier update failed" tone="error">{error}</Notice>
+            <Notice title="Cannot update the checker" tone="error">{error}</Notice>
           </div>
         )}
 
         {issuedToken && (
-          <div ref={tokenRef} tabIndex={-1} role="region" aria-label="New bearer token" className={styles.verifierNoticeWrap}>
-            <Notice title={`New bearer token issued for ${issuedToken.worker.displayName}`} tone="info">
+          <div ref={tokenRef} tabIndex={-1} role="region" aria-label="New token" className={styles.verifierNoticeWrap}>
+            <Notice title={`New token for ${issuedToken.worker.displayName}`} tone="info">
               <p>
-                Copy and store this token on your worker host now. Previous tokens for this worker are no longer valid, and this value will not be shown again.
+                Copy it to the checker host now. It is shown only once.
               </p>
               <div className={styles.tokenRow}>
                 <code className={styles.tokenCode}>{issuedToken.token}</code>
                 <Button onClick={() => void copyToken(issuedToken.token)}>
                   {copied ? 'Copied' : 'Copy token'}
                 </Button>
-                {!confirmingDismiss && <Button variant="secondary" onClick={dismissToken}>Dismiss</Button>}
+                {!confirmingDismiss && <Button variant="secondary" onClick={dismissToken}>Close</Button>}
               </div>
               {confirmingDismiss && (
                 <div className={styles.statusActions} role="alert">
-                  <strong>You have not copied this token. It cannot be shown again.</strong>
+                  <strong>You have not copied this token.</strong>
                   <Button variant="secondary" autoFocus onClick={() => { focusAfterRef.current = 'token'; setConfirmingDismiss(false); }}>Keep token</Button>
-                  <Button variant="danger" onClick={dismissToken}>Dismiss without copying</Button>
+                  <Button variant="danger" onClick={dismissToken}>Close without copying</Button>
                 </div>
               )}
               <details>
-                <summary>Example worker configuration JSON</summary>
+                <summary>Example checker configuration</summary>
                 <pre>{JSON.stringify({
                   backendOrigin: typeof window !== 'undefined' ? window.location.origin : 'https://controller.example.com',
                   workerId: issuedToken.worker.workerId,
@@ -391,34 +379,33 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
         {showForm && (
           <form onSubmit={enroll} noValidate className={styles.verifierForm}>
             <fieldset className={styles.verifierGroup}>
-              <legend>Worker identity &amp; scope</legend>
               <div className={styles.verifierGrid}>
-                <TextField id="rv-worker-id" name="workerId" label="Worker ID" value={workerId} onChange={e => setWorkerId(e.target.value)} hint="Must match workerId in the worker configuration." {...fieldProps('workerId')} />
-                <TextField id="rv-display-name" name="displayName" label="Display name" value={displayName} onChange={e => setDisplayName(e.target.value)} {...fieldProps('displayName')} />
-                <TextField id="rv-runner-ns" name="runnerNamespace" label="Runner namespace" value={runnerNamespace} onChange={e => setRunnerNamespace(e.target.value)} {...fieldProps('runnerNamespace')} />
-                <TextField id="rv-project-ns" name="projectNamespace" label="Authorized project namespace" value={projectNamespace} onChange={e => setProjectNamespaceEdit(e.target.value)} placeholder="demo" {...fieldProps('projectNamespace')} />
+                <TextField id="rv-worker-id" name="workerId" label="Checker ID" value={workerId} onChange={e => setWorkerId(e.target.value)} hint="Use the same workerId in the checker configuration." {...fieldProps('workerId')} />
+                <TextField id="rv-display-name" name="displayName" label="Name" value={displayName} onChange={e => setDisplayName(e.target.value)} {...fieldProps('displayName')} />
+                <TextField id="rv-runner-ns" name="runnerNamespace" label="Worker namespace" value={runnerNamespace} onChange={e => setRunnerNamespace(e.target.value)} {...fieldProps('runnerNamespace')} />
+                <TextField id="rv-project-ns" name="projectNamespace" label="Project namespace" value={projectNamespace} onChange={e => setProjectNamespaceEdit(e.target.value)} placeholder="demo" {...fieldProps('projectNamespace')} />
               </div>
             </fieldset>
             <fieldset className={styles.verifierGroup}>
-              <legend>Signing key &amp; approved artifact</legend>
+              <legend>Signing key</legend>
               <div className={styles.verifierGrid}>
-                <TextField id="rv-key-id" name="issuerKeyId" label="Issuer key ID" value={issuerKeyId} onChange={e => setIssuerKeyId(e.target.value)} hint="Must match issuerKeyId in the worker configuration." {...fieldProps('issuerKeyId')} />
-                <TextField id="rv-sha256" name="verifierSha256" label="Approved verifier JAR SHA-256" value={verifierSha256} onChange={e => setVerifierSha256(e.target.value)} hint="64 hex characters. Checksum of the verifier JAR on the worker host." {...fieldProps('verifierSha256')} />
+                <TextField id="rv-key-id" name="issuerKeyId" label="Key ID" value={issuerKeyId} onChange={e => setIssuerKeyId(e.target.value)} hint="Use the same issuerKeyId in the checker configuration." {...fieldProps('issuerKeyId')} />
+                <TextField id="rv-sha256" name="verifierSha256" label="Checker file SHA-256" value={verifierSha256} onChange={e => setVerifierSha256(e.target.value)} hint="The checksum of the JAR file on the checker host." {...fieldProps('verifierSha256')} />
               </div>
-              <TextField id="rv-pubkey" name="publicKeySpkiB64" label="Ed25519 public key (Base64 X.509 SPKI)" value={publicKeySpkiB64} onChange={e => setPublicKeySpkiB64(e.target.value)} placeholder="MCowBQYDK2VwAyEA…" {...fieldProps('publicKeySpkiB64')} />
+              <TextField id="rv-pubkey" name="publicKeySpkiB64" label="Public key" value={publicKeySpkiB64} onChange={e => setPublicKeySpkiB64(e.target.value)} placeholder="MCowBQYDK2VwAyEA" hint="Ed25519, as Base64 X.509 SPKI." {...fieldProps('publicKeySpkiB64')} />
             </fieldset>
             <div className={styles.statusActions}>
               <Button type="submit" busy={busy} disabled={!canWrite}>
-                Enroll and issue bearer token
+                Add checker
               </Button>
             </div>
           </form>
         )}
 
-        {loading && workers.length === 0 && <p className={styles.verifierEmpty} role="status">Loading enrolled verifiers…</p>}
+        {loading && workers.length === 0 && <Skeleton label="Loading checkers" rows={1} height={72} />}
 
         {!loading && !loadError && workers.length === 0 && !showForm && (
-          <p className={styles.verifierEmpty}>No automatic runtime verifier workers enrolled yet. Manual verification remains available.</p>
+          <p className={styles.verifierEmpty}>No checkers yet</p>
         )}
 
         {workers.map(worker => {
@@ -429,27 +416,27 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
               <div className={styles.verifierRow}>
                 <div className={styles.nameLine}>
                   <strong>{worker.displayName}</strong>
-                  <StatusBadge tone={STATE_BADGE[state].tone}>{STATE_BADGE[state].label}</StatusBadge>
+                  {state !== 'online' && <StatusBadge tone={STATE_BADGE[state].tone}>{STATE_BADGE[state].label}</StatusBadge>}
                 </div>
                 <div className={styles.statusActions}>
                   <Button
                     variant="secondary"
                     disabled={!canWrite || busy}
-                    aria-label={`Rotate token for ${worker.displayName}`}
+                    aria-label={`Replace token of ${worker.displayName}`}
                     onClick={event => askToConfirm('rotate', worker, event.currentTarget)}
                   >
-                    Rotate token
+                    Replace token
                   </Button>
                   <Button
                     variant="secondary"
                     disabled={!canWrite || busy}
-                    aria-label={`${worker.enabled ? 'Disable' : 'Enable'} ${worker.displayName}`}
+                    aria-label={`${worker.enabled ? 'Turn off' : 'Turn on'} ${worker.displayName}`}
                     onClick={event => (worker.enabled ? askToConfirm('disable', worker, event.currentTarget) : void toggleEnabled(worker))}
                   >
-                    {worker.enabled ? 'Disable' : 'Enable'}
+                    {worker.enabled ? 'Turn off' : 'Turn on'}
                   </Button>
                   <Button
-                    variant="danger"
+                    variant="secondary"
                     disabled={!canWrite || busy}
                     aria-label={`Remove ${worker.displayName}`}
                     onClick={event => askToConfirm('remove', worker, event.currentTarget)}
@@ -457,13 +444,12 @@ export function RuntimeVerifiersPanel({ secure, policy, defaultProjectNamespace 
                     Remove
                   </Button>
                 </div>
-                <small className={styles.verifierMeta}>
-                  Namespace: <code>{worker.runnerNamespace}</code> · Scope:{' '}
-                  {worker.targetIds.length > 0
+                <span className={styles.verifierMeta}>
+                  <span>Checks {worker.targetIds.length > 0
                     ? `${worker.targetIds.length} ${worker.targetIds.length === 1 ? 'service' : 'services'}`
-                    : `project ${worker.projectNamespace ?? 'none'}`}
-                  {worker.lastSeenAt ? ` · Last check-in ${formatAge(worker.lastSeenAt, checkedAt)} (${formatUtcDateTime(worker.lastSeenAt)})` : ' · No check-in yet'}
-                </small>
+                    : `project ${worker.projectNamespace ?? 'none'}`}</span>
+                  {worker.lastSeenAt && <span title={formatUtcDateTime(worker.lastSeenAt)}>Last seen {formatAge(worker.lastSeenAt, checkedAt)}</span>}
+                </span>
               </div>
 
               {confirming && (

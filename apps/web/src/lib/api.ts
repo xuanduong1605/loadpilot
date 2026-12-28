@@ -15,7 +15,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     response = await fetch(path, { ...init, credentials: 'same-origin', cache: 'no-store' });
   } catch (reason) {
     if (init.signal?.aborted) throw reason;
-    throw new ApiError(0, 'UNAVAILABLE', 'Cannot reach the platform. Check your connection and try again.');
+    throw new ApiError(0, 'UNAVAILABLE', 'Cannot reach Loadpilot. Check your connection and try again.');
   }
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
@@ -25,8 +25,8 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
       : undefined;
     if (response.status === 401 && !path.endsWith('/login')) window.dispatchEvent(new Event('loadpilot:unauthenticated'));
     const fallbackMessage = response.status === 413
-      ? 'The request is too large. Reduce the submitted data.'
-      : 'The platform is unavailable. Try again later.';
+      ? 'This is too large to send. Shorten it and try again.'
+      : 'Loadpilot is unavailable. Try again later.';
     throw new ApiError(
       response.status,
       error.code ?? 'REQUEST_FAILED',

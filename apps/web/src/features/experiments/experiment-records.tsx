@@ -4,10 +4,13 @@ import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Button, Notice } from '../../components/form-controls';
 import { StatusBadge } from '../../components/console-ui';
-import { Icon, type IconName } from '../../components/icon';
+import { Icon } from '../../components/icon';
+import rowLink from '../../components/row-link.module.css';
+import { Skeleton } from '../../components/skeleton';
 import { useSystemScope } from '../../components/system-scope';
 import controls from '../../components/form-controls.module.css';
 import { api } from '../../lib/api';
+import { useQueryState } from '../../lib/query-state';
 import { formatUtcDateTime, formatRelativeTime, humanize } from '../../lib/format';
 import {
   defaultExperimentName,
@@ -45,33 +48,8 @@ const route: Record<Kind, string> = {
   RUNS: '/experiments/monitor/?run=',
 };
 
-const kindIcon: Record<Kind, IconName> = {
-  RUNS: 'activity',
-  DRAFTS: 'sliders',
-  SNAPSHOTS: 'shield',
-};
-
-const statusTones: Partial<Record<string, 'neutral' | 'info' | 'warning' | 'success' | 'danger'>> = {
-  DRAFT: 'warning',
-  QUEUED: 'info',
-  SUBMITTING: 'info',
-  STARTING: 'info',
-  RUNNING: 'info',
-  STOPPING: 'warning',
-  FINALIZED: 'success',
-  COMPLETED: 'success',
-  FAILED: 'danger',
-  CANCELLED: 'neutral',
-  RECOVERY_REQUIRED: 'danger',
-};
-
 export function recordLabel(entry: Entry) {
   return defaultExperimentName(entry);
-}
-
-export function snapshotOption(entry: Entry) {
-  const version = entry.scriptVersion == null ? '' : ` · v${entry.scriptVersion}`;
-  return `${entry.targetName ?? 'Unnamed service'} · ${recordLabel(entry)}${version} (${formatUtcDateTime(entry.listedAt)})`;
 }
 
 export function useExperimentRecords(kind: Kind, limit = 20, enabled = true) {
@@ -119,14 +97,29 @@ function humanStatus(status: string, kind?: Kind) {
   return humanize(status);
 }
 
-function verdictTone(verdict?: string | null): 'neutral' | 'info' | 'success' | 'warning' | 'danger' {
-  if (!verdict) return 'neutral';
-  const upper = verdict.toUpperCase();
-  if (upper === 'PASS' || upper === 'PASSED') return 'success';
-  if (upper === 'FAIL' || upper === 'FAILED') return 'danger';
-  if (upper === 'EVALUATING') return 'info';
-  if (upper.includes('INSUFFICIENT')) return 'warning';
-  return 'neutral';
+function RunOutcome({ entry }: { entry: Entry }) {
+  const verdict = entry.verdict && entry.verdict !== 'UNEVALUATED' ? entry.verdict : null;
+  const finished = entry.status === 'COMPLETED' || entry.status === 'FINALIZED';
+  const problem = entry.status === 'FAILED' || entry.status === 'RECOVERY_REQUIRED';
+  return (
+    <span className={styles.outcome}>
+      {(!finished || !verdict) && <StatusBadge tone={problem ? 'danger' : 'neutral'}>{humanize(entry.status)}</StatusBadge>}
+      {verdict && (
+        <span className={styles.verdict} data-verdict={verdict}>
+          {verdict === 'EVALUATING' ? 'Checking SLO' : verdict.includes('INSUFFICIENT') ? 'Insufficient data' : `SLO ${humanize(verdict).toLowerCase()}`}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function RecordSearch({ value, label, onChange }: { value: string; label: string; onChange: (value: string) => void }) {
+  return (
+    <label className={styles.searchBox}>
+      <Icon name="search" width={15} height={15} />
+      <input type="search" aria-label={label} placeholder={label} value={value} onChange={event => onChange(event.target.value)} />
+    </label>
+  );
 }
 
 function matchDraftForRun(run: Entry, drafts: Entry[]): Entry | undefined {
@@ -160,7 +153,6 @@ function RecordRow({
   const experimentTitle = kind === 'RUNS'
     ? runDisplay!.title
     : (entry.displayName?.trim() || names[entry.id]?.trim() || (entry.draftId ? names[entry.draftId]?.trim() : undefined) || matchedDraftName || defaultTitle);
-  const hasCustomDraftTitle = kind !== 'RUNS' && experimentTitle !== defaultTitle;
   const href = route[kind] + encodeURIComponent(entry.id);
 
   function startRename() {
@@ -176,105 +168,47 @@ function RecordRow({
     setRenaming(false);
   }
 
-  const draftIdForLink = entry.draftId ?? matchedDraft?.id;
+  if (renaming) {
+    return (
+      <li className={styles.recordRow}>
+        <form className={styles.renameForm} onSubmit={commitRename}>
+          <input
+            className={styles.renameInput}
+            aria-label="Name"
+            type="text"
+            value={nameInput}
+            maxLength={120}
+            autoFocus
+            onChange={event => setNameInput(event.target.value)}
+            onKeyDown={event => { if (event.key === 'Escape') setRenaming(false); }}
+          />
+          <Button variant="secondary" type="submit">Rename</Button>
+          <Button variant="secondary" onClick={() => setRenaming(false)}>Cancel</Button>
+        </form>
+      </li>
+    );
+  }
 
   return (
-    <li className={styles.recordRow}>
-      <div className={styles.recordLead}>
-        <span className={styles.rowIcon} data-kind={kind}>
-          <Icon name={kindIcon[kind]} width={16} height={16} />
-        </span>
-        <div className={styles.identity}>
-          {renaming ? (
-            <form className={styles.renameForm} onSubmit={commitRename}>
-              <label className={styles.srOnly} htmlFor={`rename-${entry.id}`}>Name</label>
-              <input
-                id={`rename-${entry.id}`}
-                className={styles.renameInput}
-                type="text"
-                value={nameInput}
-                maxLength={120}
-                autoFocus
-                placeholder={kind === 'RUNS' ? `Result of ${runDisplay!.sourceName}` : defaultExperimentName(entry)}
-                onChange={event => setNameInput(event.target.value)}
-                onKeyDown={event => { if (event.key === 'Escape') setRenaming(false); }}
-              />
-              <button type="submit" className={styles.renameSave}>Save</button>
-              <button type="button" className={styles.renameCancel} onClick={() => setRenaming(false)}>Cancel</button>
-            </form>
-          ) : (
-            <div className={styles.identityHead}>
-              {entry.targetName && (
-                <span className={styles.sourceTag}>
-                  <Icon name="server" width={12} height={12} />
-                  <span>{entry.targetName}</span>
-                </span>
-              )}
-              <Link href={href} className={styles.titleLink}>{experimentTitle}</Link>
-              <button
-                type="button"
-                className={styles.renameBtn}
-                aria-label={`Rename ${experimentTitle}`}
-                onClick={startRename}
-              >
-                Rename
-              </button>
-            </div>
-          )}
-
-          {kind === 'RUNS' ? (
-            (() => {
-              const titleRepeatsSource = experimentTitle.toLowerCase().includes(runDisplay!.sourceName.toLowerCase());
-              const metricBits: string[] = [];
-              if (entry.latencyMs != null && Number.isFinite(entry.latencyMs)) {
-                metricBits.push(`${(entry.latencyPercentile ?? 'p95').toLowerCase()} ${entry.latencyMs.toLocaleString('en', { maximumFractionDigits: 1 })} ms`);
-              }
-              if (entry.throughputRps != null && Number.isFinite(entry.throughputRps)) {
-                metricBits.push(`${entry.throughputRps.toLocaleString('en', { maximumFractionDigits: 1 })} req/s`);
-              }
-              const showCleanup = Boolean(entry.cleanupVerified);
-              const showDraftLink = Boolean(draftIdForLink || !titleRepeatsSource);
-              if (!showDraftLink && !showCleanup && metricBits.length === 0) return null;
-              return (
-                <span className={styles.subline}>
-                  {metricBits.length > 0 && (
-                    <span className={styles.metricSummary}>{metricBits.join(' · ')}</span>
-                  )}
-                  {showCleanup && (
-                    <span>{metricBits.length > 0 ? '· ' : ''}Cleanup verified</span>
-                  )}
-                  {showDraftLink && (
-                    <span>
-                      {(metricBits.length > 0 || showCleanup) ? '· ' : ''}
-                      {draftIdForLink ? (
-                        <Link href={`/experiments/new/?draft=${encodeURIComponent(draftIdForLink)}`} className={styles.draftRefLink}>
-                          {titleRepeatsSource ? 'Open draft' : `From ${runDisplay!.sourceName}`}
-                        </Link>
-                      ) : (
-                        `From ${runDisplay!.sourceName}`
-                      )}
-                    </span>
-                  )}
-                </span>
-              );
-            })()
-          ) : hasCustomDraftTitle ? (
-            <span className={styles.subline}>{defaultTitle}</span>
-          ) : null}
-        </div>
-      </div>
-
-      <span className={styles.meta}>
-        {kind === 'RUNS' && entry.verdict && entry.verdict !== 'UNEVALUATED' && (
-          <StatusBadge tone={verdictTone(entry.verdict)}>
-            SLO {humanize(entry.verdict)}
-          </StatusBadge>
-        )}
-        <StatusBadge tone={statusTones[entry.status]}>{humanStatus(entry.status, kind)}</StatusBadge>
-        <time dateTime={entry.listedAt} title={formatUtcDateTime(entry.listedAt)}>
-          {formatRelativeTime(entry.listedAt)}
-        </time>
-      </span>
+    <li className={`${styles.recordRow} ${rowLink.row}`} data-kind={kind}>
+      <Link href={href} className={`${styles.titleLink} ${rowLink.link}`}>{experimentTitle}</Link>
+      <span className={styles.muted}>{entry.targetName}</span>
+      {kind === 'RUNS' ? (
+        <>
+          <span className={styles.metric}>
+            {entry.latencyMs != null && Number.isFinite(entry.latencyMs) && `${(entry.latencyPercentile ?? 'p95').toLowerCase()} ${entry.latencyMs.toLocaleString('en', { maximumFractionDigits: 1 })} ms`}
+          </span>
+          <span className={styles.metric}>
+            {entry.throughputRps != null && Number.isFinite(entry.throughputRps) && `${entry.throughputRps.toLocaleString('en', { maximumFractionDigits: 1 })} req/s`}
+          </span>
+          <RunOutcome entry={entry} />
+        </>
+      ) : null}
+      <time className={styles.muted} dateTime={entry.listedAt} title={formatUtcDateTime(entry.listedAt)}>{formatRelativeTime(entry.listedAt)}</time>
+      <button type="button" className={`${styles.renameBtn} ${rowLink.control}`} aria-label={`Rename ${experimentTitle}`} title="Rename" onClick={startRename}>
+        <Icon name="pencil" width={14} height={14} />
+      </button>
+      <Icon name="chevron" width={16} height={16} className={rowLink.chevron} />
     </li>
   );
 }
@@ -287,8 +221,8 @@ export function ExperimentRecords({ kind, title, searchable = false }: {
   const { selectedProject, scopedSystems } = useSystemScope();
   const names = useExperimentNames();
   const records = useExperimentRecords(kind, 20);
-  const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
+  const [query, setQuery] = useQueryState('q');
+  const [statusFilter, setStatusFilter] = useQueryState('status');
 
   const scopedNames = useMemo(() => new Set(scopedSystems.map(s => s.name)), [scopedSystems]);
   const scopedItems = useMemo(
@@ -308,27 +242,9 @@ export function ExperimentRecords({ kind, title, searchable = false }: {
 
   return (
     <section className={styles.panel} aria-label={title}>
-      <header className={styles.header}>
-        <div className={styles.headerTitle}>
-          <Icon name={kindIcon[kind]} width={15} height={15} />
-          <h2>{title}</h2>
-        </div>
-        <Button variant="secondary" disabled={records.loading} onClick={records.retry} aria-label={`Refresh ${title.toLowerCase()}`}>
-          <Icon name="refresh" width={14} height={14} />Refresh
-        </Button>
-      </header>
-      {searchable && scopedItems.length > 0 && (
+      {searchable && (scopedItems.length > 5 || query || statusFilter) && (
         <div className={styles.filterBar}>
-          <label className={styles.searchBox}>
-            <Icon name="search" width={15} height={15} />
-            <span className={styles.srOnly}>Filter {title.toLowerCase()}</span>
-            <input
-              type="search"
-              value={query}
-              onChange={event => setQuery(event.target.value)}
-              placeholder={`Search ${title.toLowerCase()}…`}
-            />
-          </label>
+          <RecordSearch value={query} label={`Search ${title.toLowerCase()}`} onChange={setQuery} />
           {statuses.length > 1 && (
             <label className={styles.statusSelect}>
               <span className={styles.srOnly}>Filter by status</span>
@@ -337,11 +253,6 @@ export function ExperimentRecords({ kind, title, searchable = false }: {
                 {statuses.map(status => <option key={status} value={status}>{humanStatus(status, kind)}</option>)}
               </select>
             </label>
-          )}
-          {(query || statusFilter) && (
-            <button type="button" className={styles.clearFilter} onClick={() => { setQuery(''); setStatusFilter(''); }}>
-              Clear
-            </button>
           )}
         </div>
       )}
@@ -352,32 +263,27 @@ export function ExperimentRecords({ kind, title, searchable = false }: {
       )}
       {scopedItems.length > 0 && filtered.length === 0 && (
         <div className={styles.emptyBox}>
-          <p>No {title.toLowerCase()} match your filter.</p>
-          <Button variant="secondary" onClick={() => { setQuery(''); setStatusFilter(''); }}>Clear filter</Button>
+          <p>No {title.toLowerCase()} match these filters.</p>
+          <Button variant="secondary" onClick={() => { setQuery(''); setStatusFilter(''); }}>Clear filters</Button>
         </div>
       )}
       {!scopedItems.length && !records.loading && !records.error && (
         <div className={styles.emptyBox}>
           <strong>{kind === 'RUNS' ? 'No runs yet' : 'No snapshots yet'}</strong>
-          <Link className={controls.button} href="/experiments/new/">New experiment</Link>
         </div>
       )}
       {records.loading && !scopedItems.length && (
-        <div className={styles.loadingRows} role="status" aria-label={`Loading ${title.toLowerCase()}`}>
-          <span className={styles.skeletonRow} />
-          <span className={styles.skeletonRow} />
-          <span className={styles.skeletonRow} />
-        </div>
+        <Skeleton label={`Loading ${title.toLowerCase()}`} height={48} />
       )}
       {records.error && (
         <div className={styles.message}>
           <Notice title={`Cannot load ${title.toLowerCase()}`} tone="error">{records.error}</Notice>
-          <Button onClick={records.retry}>Try again</Button>
+          <Button variant="secondary" onClick={records.retry}>Try again</Button>
         </div>
       )}
       {records.hasMore && !records.error && (
         <div className={styles.footer}>
-          <Button variant="secondary" busy={records.loading} onClick={records.more}>Load more</Button>
+          <Button variant="secondary" busy={records.loading} onClick={records.more}>Show more</Button>
         </div>
       )}
     </section>
@@ -389,7 +295,8 @@ type DraftConfigItem = { kind: 'DRAFTS' | 'SNAPSHOTS'; entry: Entry };
 export function ExperimentHub() {
   const { selectedProject, scopedSystems } = useSystemScope();
   const names = useExperimentNames();
-  const [tab, setTab] = useState<'RESULTS' | 'DRAFTS'>('RESULTS');
+  const [tabParam, setTab] = useQueryState('tab', 'runs');
+  const tab = tabParam === 'drafts' ? 'DRAFTS' : 'RESULTS';
   const [draftsTabOpened, setDraftsTabOpened] = useState(false);
   const runs = useExperimentRecords('RUNS', 20, true);
   const drafts = useExperimentRecords('DRAFTS', 20, true);
@@ -397,9 +304,9 @@ export function ExperimentHub() {
   const resultsTabRef = useRef<HTMLButtonElement>(null);
   const draftsTabRef = useRef<HTMLButtonElement>(null);
 
-  const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [draftTypeFilter, setDraftTypeFilter] = useState<'ALL' | 'DRAFTS' | 'SNAPSHOTS'>('ALL');
+  const [query, setQuery] = useQueryState('q');
+  const [statusFilter, setStatusFilter] = useQueryState('status');
+  const [draftTypeFilter, setDraftTypeFilter] = useQueryState('type', 'ALL');
 
   const scopedNames = useMemo(() => new Set(scopedSystems.map(s => s.name)), [scopedSystems]);
   const scopedRuns = useMemo(
@@ -452,7 +359,7 @@ export function ExperimentHub() {
 
   function selectTab(next: 'RESULTS' | 'DRAFTS', moveFocus = false) {
     if (next === 'DRAFTS') setDraftsTabOpened(true);
-    setTab(next);
+    setTab(next === 'DRAFTS' ? 'drafts' : 'runs');
     setStatusFilter('');
     setDraftTypeFilter('ALL');
     if (moveFocus) {
@@ -496,9 +403,6 @@ export function ExperimentHub() {
             onKeyDown={onTabKeyDown}
           >
             <span>Runs</span>
-            <span className={styles.segmentCount}>
-              {runs.loading && scopedRuns.length === 0 ? '…' : `${scopedRuns.length}${!selectedProject && runs.hasMore ? '+' : ''}`}
-            </span>
           </button>
           <button
             ref={draftsTabRef}
@@ -513,25 +417,13 @@ export function ExperimentHub() {
             onKeyDown={onTabKeyDown}
           >
             <span>Drafts &amp; snapshots</span>
-            {(draftsTabOpened || tab === 'DRAFTS') && (
-              <span className={styles.segmentCount}>
-                {draftsLoading && combinedDraftConfigs.length === 0 ? '…' : `${combinedDraftConfigs.length}${!selectedProject && draftsHasMore ? '+' : ''}`}
-              </span>
-            )}
           </button>
         </div>
 
         <div className={styles.toolbarFilters}>
-          <label className={styles.searchBox}>
-            <Icon name="search" width={15} height={15} />
-            <span className={styles.srOnly}>Search experiments</span>
-            <input
-              type="search"
-              value={query}
-              onChange={event => setQuery(event.target.value)}
-              placeholder={tab === 'RESULTS' ? 'Search runs…' : 'Search drafts…'}
-            />
-          </label>
+          {(query || (tab === 'RESULTS' ? scopedRuns.length : scopedDrafts.length + scopedSnapshots.length) > 5) && (
+            <RecordSearch value={query} label={tab === 'RESULTS' ? 'Search runs' : 'Search drafts'} onChange={setQuery} />
+          )}
 
           {tab === 'RESULTS' && runStatuses.length > 1 && (
             <label className={styles.statusSelect}>
@@ -545,8 +437,8 @@ export function ExperimentHub() {
 
           {tab === 'DRAFTS' && scopedDrafts.length > 0 && scopedSnapshots.length > 0 && (
             <label className={styles.statusSelect}>
-              <span className={styles.srOnly}>Filter draft stage</span>
-              <select value={draftTypeFilter} onChange={event => setDraftTypeFilter(event.target.value as 'ALL' | 'DRAFTS' | 'SNAPSHOTS')}>
+              <span className={styles.srOnly}>Filter by type</span>
+              <select value={draftTypeFilter} onChange={event => setDraftTypeFilter(event.target.value)}>
                 <option value="ALL">All</option>
                 <option value="DRAFTS">Drafts</option>
                 <option value="SNAPSHOTS">Snapshots</option>
@@ -554,15 +446,7 @@ export function ExperimentHub() {
             </label>
           )}
 
-          {(query || statusFilter || draftTypeFilter !== 'ALL') && (
-            <button type="button" className={styles.clearFilter} onClick={() => { setQuery(''); setStatusFilter(''); setDraftTypeFilter('ALL'); }}>
-              Clear
-            </button>
-          )}
 
-          <Button variant="secondary" disabled={tab === 'RESULTS' ? runs.loading : draftsLoading} onClick={refreshAll} aria-label="Refresh experiments">
-            <Icon name="refresh" width={14} height={14} />Refresh
-          </Button>
         </div>
       </div>
 
@@ -583,38 +467,32 @@ export function ExperimentHub() {
           )}
           {scopedRuns.length > 0 && filteredRuns.length === 0 && (
             <div className={styles.emptyBox}>
-              <p>No run results match your filter.</p>
-              <Button variant="secondary" onClick={() => { setQuery(''); setStatusFilter(''); }}>Clear filter</Button>
+              <p>No runs match these filters.</p>
+              <Button variant="secondary" onClick={() => { setQuery(''); setStatusFilter(''); }}>Clear filters</Button>
             </div>
           )}
           {!scopedRuns.length && !runs.loading && !runs.error && (
             <div className={styles.emptyBox}>
-              <strong>No run results yet</strong>
-              <p>Finalize a draft and start a run to view results here.</p>
-              <div className={styles.emptyActions}>
-                {combinedDraftConfigs.length > 0 ? (
-                  <Button onClick={() => selectTab('DRAFTS')}>View drafts</Button>
-                ) : (
-                  <Link className={controls.button} href="/experiments/new/">New experiment</Link>
-                )}
-              </div>
+              <strong>No runs yet</strong>
+              {combinedDraftConfigs.length > 0 && (
+                <div className={styles.emptyActions}>
+                  <Button variant="secondary" onClick={() => selectTab('DRAFTS')}>View drafts</Button>
+                </div>
+              )}
             </div>
           )}
           {runs.loading && !scopedRuns.length && (
-            <div className={styles.loadingRows} role="status" aria-label="Loading run results">
-              <span className={styles.skeletonRow} />
-              <span className={styles.skeletonRow} />
-            </div>
+            <Skeleton label="Loading runs" height={48} />
           )}
           {runs.error && (
             <div className={styles.message}>
-              <Notice title="Cannot load run results" tone="error">{runs.error}</Notice>
-              <Button onClick={runs.retry}>Try again</Button>
+              <Notice title="Cannot load runs" tone="error">{runs.error}</Notice>
+              <Button variant="secondary" onClick={runs.retry}>Try again</Button>
             </div>
           )}
           {runs.hasMore && !runs.error && (
             <div className={styles.footer}>
-              <Button variant="secondary" busy={runs.loading} onClick={runs.more}>Load more</Button>
+              <Button variant="secondary" busy={runs.loading} onClick={runs.more}>Show more</Button>
             </div>
           )}
         </div>
@@ -635,32 +513,29 @@ export function ExperimentHub() {
           )}
           {combinedDraftConfigs.length > 0 && filteredDraftConfigs.length === 0 && (
             <div className={styles.emptyBox}>
-              <p>No drafts match your filter.</p>
-              <Button variant="secondary" onClick={() => { setQuery(''); setDraftTypeFilter('ALL'); }}>Clear filter</Button>
+              <p>No drafts match these filters.</p>
+              <Button variant="secondary" onClick={() => { setQuery(''); setDraftTypeFilter('ALL'); }}>Clear filters</Button>
             </div>
           )}
           {!combinedDraftConfigs.length && !draftsLoading && !draftsError && (
             <div className={styles.emptyBox}>
               <strong>No drafts yet</strong>
-              <Link className={controls.button} href="/experiments/new/">New experiment</Link>
+              <Link className={`${controls.button} ${controls.secondary}`} href="/experiments/new/">New experiment</Link>
             </div>
           )}
           {draftsLoading && !combinedDraftConfigs.length && (
-            <div className={styles.loadingRows} role="status" aria-label="Loading drafts">
-              <span className={styles.skeletonRow} />
-              <span className={styles.skeletonRow} />
-            </div>
+            <Skeleton label="Loading drafts" height={48} />
           )}
           {draftsError && (
             <div className={styles.message}>
               <Notice title="Cannot load drafts" tone="error">{draftsError}</Notice>
-              <Button onClick={refreshAll}>Try again</Button>
+              <Button variant="secondary" onClick={refreshAll}>Try again</Button>
             </div>
           )}
           {draftsHasMore && !draftsError && (
             <div className={styles.footer}>
               <Button variant="secondary" busy={draftsLoading} onClick={() => { if (drafts.hasMore) drafts.more(); if (snapshots.hasMore) snapshots.more(); }}>
-                Load more
+                Show more
               </Button>
             </div>
           )}

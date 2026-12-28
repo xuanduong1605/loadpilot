@@ -137,7 +137,7 @@ class AssistantIntegrationTest {
         var prompt = new Message(UUID.randomUUID(), 0, "How can I optimize my k6 script to test multiple endpoints faster?", Task.ASK, null);
         mvc.perform(send(id, prompt))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.turn.reply.text", containsString("export default function ()")))
+                .andExpect(jsonPath("$.turn.reply.text", containsString("set the load in the experiment")))
                 .andExpect(jsonPath("$.turn.reply.suggestion", containsString("PLATFORM_CONTROLLED_EXPORT")))
                 .andExpect(jsonPath("$.turn.reply.suggestion", containsString("DEFAULT_FUNCTION_REQUIRED")))
                 .andExpect(jsonPath("$.turn.reply.suggestion", containsString("EXTERNAL_HOST_DISALLOWED")))
@@ -163,7 +163,7 @@ class AssistantIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.turn.reply.responseSource").value("GEMINI"))
                 .andExpect(jsonPath("$.turn.reply.providerUnavailable").value(false))
-                .andExpect(jsonPath("$.turn.reply.text", containsString("aggregate HTTP percentiles")))
+                .andExpect(jsonPath("$.turn.reply.text", containsString("p90, p95 and p99 for all requests together")))
                 .andExpect(jsonPath("$.turn.reply.suggestion", containsString("Loadpilot metric granularity note")));
 
         // 3. Provider TIMEOUT on optimization retry -> deterministic guidance preserved + TIMEOUT surfaced
@@ -173,7 +173,7 @@ class AssistantIntegrationTest {
                 .andExpect(jsonPath("$.turn.reply.responseSource").value("FALLBACK_AFTER_PROVIDER_ISSUE"))
                 .andExpect(jsonPath("$.turn.reply.providerUnavailable").value(true))
                 .andExpect(jsonPath("$.turn.reply.providerIssue").value("TIMEOUT"))
-                .andExpect(jsonPath("$.turn.reply.text", containsString("separately approved single-check diagnostic scripts")));
+                .andExpect(jsonPath("$.turn.reply.text", containsString("approve a separate script that calls only that endpoint")));
 
         // 4. Matched comparison analysis + attached follow-up hitting TOKEN_LIMIT
         UUID baseline = completedRun(), comparison = completedRun(targetId(baseline)), matchChat = UUID.randomUUID(), analysisReq = UUID.randomUUID();
@@ -205,11 +205,11 @@ class AssistantIntegrationTest {
 
     @ParameterizedTest
     @CsvSource({
-            "'What is the warm-up and measurement window for a ramp?', 'constant peak plateau', SETUP",
-            "'What is the difference between requested load and requests/s?', 'An iteration can make multiple HTTP requests', SETUP",
-            "'Do repetitions count toward the time budget?', 'startup, run duration including warm-up, shutdown, and configured retries', SETUP",
-            "'Can I reuse finalized inputs with different settings?', 'Earlier runs retain their original inputs', SETUP",
-            "'Can a whole-run summary supply the SLO verdict?', 'A completed run can still have an unevaluated SLO', RUNS"
+            "'What is the warm-up and measurement window for a ramp?', 'holds at its highest level', SETUP",
+            "'What is the difference between requested load and requests/s?', 'One iteration runs the script once and can send several requests', SETUP",
+            "'Do repetitions count toward the time budget?', 'including start, warm-up, stop and retries', SETUP",
+            "'Can I reuse finalized inputs with different settings?', 'Earlier runs keep their original settings', SETUP",
+            "'Can a whole-run summary supply the SLO verdict?', 'A completed run can still have no SLO verdict', RUNS"
     })
     void answersOperationalFaqsLocally(String question, String text, String destination) throws Exception {
         mvc.perform(send(UUID.randomUUID(), new Message(UUID.randomUUID(), 0, question, Task.ASK, null)))
@@ -509,7 +509,7 @@ class AssistantIntegrationTest {
         // Goal mentions /actuator/health/readiness while Request paths has /products -> mismatch 400
         mvc.perform(scriptDraft("GET /actuator/health/readiness and check for HTTP 200.", target, 2000, List.of("/products")))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message", containsString("do not match")));
+                .andExpect(jsonPath("$.message", containsString("not in the list of paths")));
         // Goal mentions traversal path -> 400
         mvc.perform(scriptDraft("GET /health/../secret expecting 200", target, 2000))
                 .andExpect(status().isBadRequest());
@@ -588,7 +588,7 @@ class AssistantIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.turn.reply.text", containsString("completed")))
                 .andExpect(jsonPath("$.turn.reply.links[0].recordId").value(run.toString()));
         mvc.perform(send(id, new Message(UUID.randomUUID(), 1, "Analyze results for " + run, Task.ASK, null)))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.turn.reply.text", containsString("insufficient recorded evidence")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.turn.reply.text", containsString("not enough saved results")))
                 .andExpect(jsonPath("$.turn.reply.links[0].destination").value("RUN_EVIDENCE"));
         mvc.perform(send(id, new Message(UUID.randomUUID(), 2, "Run a test", Task.START, null)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.turn.reply.links[0].destination").value("INPUTS"));

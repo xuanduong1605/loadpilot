@@ -5,9 +5,11 @@ import { useCallback, useEffect, useState } from 'react';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
 import { Button, Notice } from '../../components/form-controls';
 import { Icon } from '../../components/icon';
+import { Skeleton } from '../../components/skeleton';
+import rowLink from '../../components/row-link.module.css';
 import controls from '../../components/form-controls.module.css';
 import { api, mutate } from '../../lib/api';
-import { formatUtcDateTime, humanize } from '../../lib/format';
+import { humanize } from '../../lib/format';
 import { cleanUserMessage } from '../../lib/user-errors';
 import { StopConfirm } from './stop-confirm';
 import { mixedLoads, type SearchMethod } from './adaptive-format';
@@ -64,14 +66,6 @@ type AdaptiveSessionView = {
   trialRunIds?: Record<string, string>;
 };
 
-function tone(state: string): 'neutral' | 'info' | 'success' | 'warning' | 'danger' {
-  if (['COMPLETED', 'PASS', 'BRACKETED_INTERVAL', 'ALL_PASS_LOWER_BOUND'].includes(state)) return 'success';
-  if (['ACTIVE', 'CONTINUE'].includes(state)) return 'info';
-  if (['INSUFFICIENT_DATA', 'BUDGET_EXHAUSTED', 'INCONCLUSIVE_CONTRADICTORY', 'INCONCLUSIVE_INSUFFICIENT_DATA', 'CANCELLED'].includes(state)) return 'warning';
-  if (['FAIL', 'FAILED', 'NO_PASSING_LOAD_IN_RANGE'].includes(state)) return 'danger';
-  return 'neutral';
-}
-
 export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
   const [session, setSession] = useState<AdaptiveSessionView>();
   const [error, setError] = useState('');
@@ -85,7 +79,7 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
       setSession(data);
       setError('');
     } catch (reason) {
-      if (!signal?.aborted) setError(reason instanceof Error ? reason.message : 'Cannot load adaptive session.');
+      if (!signal?.aborted) setError(reason instanceof Error ? reason.message : 'Cannot load this search.');
     }
   }, [sessionId]);
 
@@ -112,7 +106,7 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
       setSession(updated);
       setConfirmStop(false);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not stop adaptive session.');
+      setError(reason instanceof Error ? reason.message : 'Cannot stop the search.');
     } finally {
       setStopping(false);
     }
@@ -125,7 +119,7 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
       const updated = await mutate<AdaptiveSessionView>(`/api/experiments/adaptive/${encodeURIComponent(sessionId)}/advance`, 'POST', {});
       setSession(updated);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not advance adaptive session.');
+      setError(reason instanceof Error ? reason.message : 'Cannot check the search.');
     } finally {
       setAdvancing(false);
     }
@@ -133,36 +127,22 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
 
   const s = session?.summary;
   const cfg = session?.config;
-  const remainingBudget = s && cfg ? Math.max(0, cfg.totalBudgetSeconds - s.elapsedSeconds) : null;
-  const intervalLabel = !s ? '—'
-    : s.highestValidPassRate != null && s.lowestValidFailRate != null
-      ? `[${s.highestValidPassRate}, ${s.lowestValidFailRate}) iter/s`
-      : s.highestValidPassRate != null
-        ? `≥ ${s.highestValidPassRate} iter/s (lower bound)`
-        : s.lowestValidFailRate != null
-          ? `< ${s.lowestValidFailRate} iter/s (no passing load)`
-          : 'Unestablished';
-
+  const passing = s?.highestValidPassRate ?? null;
+  const failing = s?.lowestValidFailRate ?? null;
   const mixed = session ? mixedLoads(session.trials) : null;
+  const headline = passing != null ? `${passing} iter/s` : active ? 'Not known yet' : s?.conclusion === 'NO_PASSING_LOAD_IN_RANGE' ? 'No load passed' : 'Not found';
 
   return (
     <div className={runStyles.resultsStack}>
       <PageHeading
-        title={s?.method === 'FULL_SWEEP' ? 'Full capacity sweep' : s?.method === 'STOPPING_SWEEP' ? 'Stopping capacity sweep' : 'Adaptive capacity'}
-        description={cfg ? `Range ${cfg.minimumRate}–${cfg.maximumRate} iter/s · step ${cfg.precisionStep} iter/s · max ${cfg.maximumTrials} trials` : undefined}
-        breadcrumbs={[
-          { label: 'Experiments', href: '/experiments/' },
-          { label: 'Adaptive monitor' },
-        ]}
+        title={s?.method === 'FULL_SWEEP' ? 'Full load sweep' : s?.method === 'STOPPING_SWEEP' ? 'Load sweep' : 'Load search'}
+        breadcrumbs={[{ label: 'Experiments', href: '/experiments/' }]}
         actions={s && (
           <>
-            <StatusBadge tone={tone(s.status)}>{humanize(s.status)}</StatusBadge>
-            <StatusBadge tone={tone(s.conclusion)}>{humanize(s.conclusion)}</StatusBadge>
+            <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/review/?snapshot=${encodeURIComponent(s.snapshotId)}`}>View snapshot</Link>
             {active && (
               <>
-                <Button variant="secondary" busy={advancing} onClick={() => void advanceNow()}>
-                  <Icon name="refresh" width={14} height={14} />Check &amp; advance
-                </Button>
+                <Button variant="secondary" busy={advancing} onClick={() => void advanceNow()}>Check now</Button>
                 <Button
                   variant="danger"
                   disabled={stopping}
@@ -170,7 +150,7 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
                   aria-controls={confirmStop ? 'stop-adaptive' : undefined}
                   onClick={() => setConfirmStop(value => !value)}
                 >
-                  <Icon name="stop" width={14} height={14} />Stop adaptive session
+                  Stop search
                 </Button>
               </>
             )}
@@ -179,120 +159,91 @@ export function AdaptiveMonitor({ sessionId }: { sessionId: string }) {
       />
 
       {confirmStop && active && (
-        <StopConfirm id="stop-adaptive" title="Stop this adaptive session?" busy={stopping} onCancel={() => setConfirmStop(false)} onConfirm={() => void stopSession()}>
-          Ends the search and stops any trial in progress. Finished trials are kept.
+        <StopConfirm id="stop-adaptive" title="Stop this search?" busy={stopping} onCancel={() => setConfirmStop(false)} onConfirm={() => void stopSession()}>
+          The current run is stopped too. Finished runs are kept.
         </StopConfirm>
       )}
-      {error && <Notice title="Adaptive session error" tone="error">{error}</Notice>}
-      {!session && !error && <p role="status">Loading adaptive capacity session…</p>}
+      {error && <Notice title="Cannot update this search" tone="error">{error}</Notice>}
+      {!session && !error && <Skeleton label="Loading search" rows={2} height={200} />}
 
       {session && s && cfg && (
         <>
           <section className={runStyles.card} aria-labelledby="adaptive-summary-title">
-            <div className={runStyles.cardHead}>
-              <div className={runStyles.cardTitleRow}>
-                <Icon name="activity" width={15} height={15} />
-                <h2 id="adaptive-summary-title">Capacity bounds &amp; budget</h2>
-              </div>
-              <StatusBadge tone={session.replayVerified ? 'success' : 'warning'}>
-                {session.replayVerified ? 'Verified' : 'Check pending'}
-              </StatusBadge>
-            </div>
             <div className={runStyles.cardBody}>
-              <dl className={runStyles.kvGrid3}>
-                <div className={runStyles.kvItem}><dt>Observed interval</dt><dd className={runStyles.kvMono}>{intervalLabel}</dd></div>
-                <div className={runStyles.kvItem}><dt>Current / next rate</dt><dd className={runStyles.kvMono}>{s.nextProposedRate != null ? `${s.nextProposedRate} iter/s` : 'Completed'}</dd></div>
-                <div className={runStyles.kvItem}><dt>Trials used</dt><dd className={runStyles.kvMono}>{s.usedTrials} / {cfg.maximumTrials}</dd></div>
-                <div className={runStyles.kvItem}><dt>Remaining budget</dt><dd className={runStyles.kvMono}>{remainingBudget} s / {cfg.totalBudgetSeconds} s</dd></div>
-                <div className={runStyles.kvItem}><dt>Algorithm</dt><dd className={runStyles.kvMono}>{s.algorithmVersion}</dd></div>
-                <div className={runStyles.kvItem}><dt>Matching results per load</dt><dd className={runStyles.kvMono}>{cfg.repetitions}</dd></div>
-                <div className={runStyles.kvItem}><dt>Updated</dt><dd className={runStyles.kvMono}>{formatUtcDateTime(s.updatedAt)}</dd></div>
+              <div className={runStyles.headline}>
+                <h2 id="adaptive-summary-title">Highest load that passed</h2>
+                <p>{headline}</p>
+              </div>
+              <dl className={runStyles.factLine}>
+                <div><dt>Status</dt><dd>{s.status === 'FAILED' ? <StatusBadge tone="danger">Failed</StatusBadge> : active ? 'Running' : humanize(s.status)}</dd></div>
+                {failing != null && <div><dt>Lowest load that failed</dt><dd>{failing} iter/s</dd></div>}
+                <div><dt>Loads searched</dt><dd>{cfg.minimumRate} to {cfg.maximumRate} iter/s</dd></div>
+                <div><dt>Runs</dt><dd>{s.usedTrials} of {cfg.maximumTrials}</dd></div>
               </dl>
-              {mixed && <p className={runStyles.cardNote}><strong>Mixed results:</strong> {mixed}</p>}
-              {s.stopReason && <p className={runStyles.cardNote}><strong>Stop reason:</strong> {s.stopReason}</p>}
               {s.activeRunId && (
-                <Notice title={`Trial #${s.activeTrialIndex ?? s.usedTrials + 1} is running`}>
-                  Executing bounded single-run trial at {s.nextProposedRate} iter/s.{' '}
-                  <Link href={`/experiments/monitor/?run=${encodeURIComponent(s.activeRunId)}`}>
-                    Open live trial monitor →
-                  </Link>
-                </Notice>
+                <p className={runStyles.cardNote}>
+                  Testing {s.nextProposedRate} iter/s now. <Link href={`/experiments/monitor/?run=${encodeURIComponent(s.activeRunId)}`}>Watch this run</Link>
+                </p>
               )}
+              {!active && passing != null && failing == null && <p className={runStyles.cardNote}>Every tested load passed, so the real limit may be higher.</p>}
+              {mixed && <Notice title="Results differ at the same load" tone="warning">{mixed}</Notice>}
+              {s.stopReason && !active && !['BRACKETED_INTERVAL', 'ALL_PASS_LOWER_BOUND'].includes(s.conclusion) && <p className={runStyles.cardNote}>{cleanUserMessage(s.stopReason)}</p>}
+              {!active && !session.replayVerified && <Notice title="This result could not be verified" tone="warning">The saved runs do not reproduce it.</Notice>}
               {s.waitingReason && (
-                <Notice title={`Waiting to run trial at ${s.nextProposedRate ?? '?'} iter/s`} tone="warning">
-                  <p>{cleanUserMessage(s.waitingDetail, 'Worker readiness check is required before the next trial can start.')}</p>
+                <Notice title={s.nextProposedRate != null ? `Waiting to test ${s.nextProposedRate} iter/s` : 'Waiting for the next run'} tone="warning">
+                  <p>{cleanUserMessage(s.waitingDetail, 'Check the worker before the next run.')}</p>
                   {s.activeTrialSnapshotId && (
-                    <p>
-                      <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/review/?snapshot=${encodeURIComponent(s.activeTrialSnapshotId)}`}>
-                        Check trial readiness
-                      </Link>
-                    </p>
+                    <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/review/?snapshot=${encodeURIComponent(s.activeTrialSnapshotId)}`}>Check worker</Link>
                   )}
                 </Notice>
               )}
             </div>
           </section>
 
-          <section className={runStyles.card} aria-labelledby="adaptive-trials-title">
-            <div className={runStyles.cardHead}>
-              <div className={runStyles.cardTitleRow}>
-                <Icon name="sliders" width={15} height={15} />
-                <h2 id="adaptive-trials-title">Recorded trials</h2>
+          {session.trials.length > 0 && (
+            <section className={runStyles.card} aria-labelledby="adaptive-trials-title">
+              <div className={runStyles.cardHead}>
+                <h2 id="adaptive-trials-title">Runs</h2>
+                <div className={runStyles.aiBarActions}>
+                  <a className={`${controls.button} ${controls.secondary}`} href={`/api/reports/evaluation?table=TRIALS&targetId=${encodeURIComponent(s.targetId)}`}>Export runs</a>
+                  <a className={`${controls.button} ${controls.secondary}`} href={`/api/reports/evaluation?table=SESSIONS&targetId=${encodeURIComponent(s.targetId)}`}>Export searches</a>
+                </div>
               </div>
-              <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/review/?snapshot=${encodeURIComponent(s.snapshotId)}`}>
-                Parent snapshot
-              </Link>
-              <a className={`${controls.button} ${controls.secondary}`} href={`/api/reports/evaluation?table=SESSIONS&targetId=${encodeURIComponent(s.targetId)}`}>
-                Export sessions
-              </a>
-              <a className={`${controls.button} ${controls.secondary}`} href={`/api/reports/evaluation?table=TRIALS&targetId=${encodeURIComponent(s.targetId)}`}>
-                Export trials
-              </a>
-            </div>
-            <div className={runStyles.cardBody}>
-              {session.trials.length === 0 ? (
-                <p role="status">No completed trials recorded yet.</p>
-              ) : (
+              <div className={runStyles.cardBody}>
                 <div className={runStyles.tableWrap}>
                   <table className={runStyles.verdictTable}>
                     <thead>
                       <tr>
-                        <th>Trial</th>
-                        <th>Requested</th>
-                        <th>Achieved</th>
-                        <th>SLO Verdict</th>
-                        <th>Generator</th>
-                        <th>Elapsed</th>
-                        <th>Run evidence</th>
+                        <th>Requested load</th>
+                        <th>Achieved load</th>
+                        <th>SLO</th>
+                        <th>Worker</th>
+                        <th><span className={runStyles.srOnly}>Open</span></th>
                       </tr>
                     </thead>
                     <tbody>
                       {session.trials.map(trial => {
                         const runId = session.trialRunIds?.[String(trial.trialIndex)];
                         return (
-                          <tr key={trial.trialIndex}>
-                            <td className={runStyles.metricCell}>#{trial.trialIndex}</td>
-                            <td className={runStyles.metricCell}>{trial.requestedRate} iter/s</td>
-                            <td className={runStyles.metricCell}>{trial.achievedRate != null ? `${trial.achievedRate.toFixed(2)} iter/s` : 'Unverified'}</td>
-                            <td><StatusBadge tone={tone(trial.outcome)}>{humanize(trial.outcome)}</StatusBadge></td>
-                            <td>{trial.generatorSaturated ? 'Overloaded (inconclusive)' : 'No overload found'}</td>
-                            <td className={runStyles.metricCell}>{trial.elapsedSeconds} s</td>
-                            <td>
-                              {runId ? (
-                                <Link className={runStyles.tableLink} href={`/experiments/monitor/?run=${encodeURIComponent(runId)}`}>
-                                  View run →
-                                </Link>
-                              ) : '—'}
+                          <tr key={trial.trialIndex} className={runId ? rowLink.row : undefined}>
+                            <td className={runStyles.metricCell}>
+                              {runId
+                                ? <Link className={rowLink.link} href={`/experiments/monitor/?run=${encodeURIComponent(runId)}`}>{trial.requestedRate} iter/s</Link>
+                                : `${trial.requestedRate} iter/s`}
                             </td>
+                            <td className={runStyles.metricCell}>{trial.achievedRate != null ? `${trial.achievedRate.toFixed(2)} iter/s` : 'Unavailable'}</td>
+                            <td><span className={runStyles.verdictText} data-outcome={trial.outcome}>{humanize(trial.outcome)}</span></td>
+                            <td>{trial.generatorSaturated ? <StatusBadge tone="warning">Overloaded</StatusBadge> : 'Not overloaded'}</td>
+                            <td className={runStyles.chevronCell}>{runId && <Icon name="chevron" width={16} height={16} className={rowLink.chevron} />}</td>
                           </tr>
                         );
                       })}
                     </tbody>
                   </table>
                 </div>
-              )}
-            </div>
-          </section>
+              </div>
+            </section>
+          )}
         </>
       )}
     </div>

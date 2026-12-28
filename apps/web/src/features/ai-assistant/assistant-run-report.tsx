@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { HelpTip } from '../../components/help-tip';
 import { StatusBadge } from '../../components/console-ui';
 import { formatUtcWindowRange, humanize } from '../../lib/format';
 import { formatConditionSource } from '../experiments/slo-format';
@@ -16,35 +17,24 @@ import { SanitizedMarkdown } from './markdown-view';
 import styles from './assistant.module.css';
 
 const evidenceLabel = {
-  WHOLE_RUN: 'Whole-run k6 summary',
-  PARTIAL_HTTP: 'Partial HTTP window',
-  COMPARISON_WHOLE_RUN: 'Comparison whole-run summary',
-  MEASUREMENT_WINDOW: 'Post-warm-up window',
-  COMPARISON_MEASUREMENT_WINDOW: 'Comparison post-warm-up window',
+  WHOLE_RUN: 'Whole run',
+  PARTIAL_HTTP: 'Last sample',
+  COMPARISON_WHOLE_RUN: 'Candidate, whole run',
+  MEASUREMENT_WINDOW: 'After warm-up',
+  COMPARISON_MEASUREMENT_WINDOW: 'Candidate, after warm-up',
 } satisfies Record<EvidenceId, string>;
 
 const changeDescription = {
-  CAPTURE_POST_WARMUP_WINDOW: 'Plan a stable phase after warm-up and collect its full measurement window.',
-  CHECK_MEASUREMENT_CAPTURE: 'Verify completed-pod log capture and persisted SLO verdict retrieval rather than re-configuring the window.',
-  ISOLATE_FAILING_REQUEST: 'Isolate the failing request in a separate diagnostic script for review.',
-  REPEAT_MATCHED_RUN: 'Repeat with the same approved inputs and record the full measurement window.',
+  CAPTURE_POST_WARMUP_WINDOW: 'Keep the load steady after warm-up and measure all of it.',
+  CHECK_MEASUREMENT_CAPTURE: 'Check why the measurements were not saved. The settings do not need to change.',
+  ISOLATE_FAILING_REQUEST: 'Test the failing request in a separate script.',
+  REPEAT_MATCHED_RUN: 'Run the same experiment again and measure all of it.',
 } satisfies Record<SuggestedRunChange, string>;
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 2 });
 
-function verdictTone(verdict: string): 'neutral' | 'success' | 'warning' | 'danger' {
-  const upper = verdict.toUpperCase();
-  if (upper === 'PASS' || upper === 'PASSED') return 'success';
-  if (upper === 'FAIL' || upper === 'FAILED') return 'danger';
-  if (upper.includes('INSUFFICIENT') || upper.includes('PENDING')) return 'warning';
-  return 'neutral';
-}
-
-function conditionTone(status?: string | null): 'neutral' | 'success' | 'warning' | 'danger' {
-  if (!status) return 'neutral';
-  return verdictTone(status);
-}
+const achieved = (rate: number | null | undefined) => rate != null ? `${number.format(rate)} iter/s` : 'an unknown load';
 
 export function AssistantRunReport({
   id,
@@ -66,21 +56,12 @@ export function AssistantRunReport({
 
   const evidenceAnchor = (scope: EvidenceId) => `evidence-${id}-${scope.toLowerCase()}`;
   const scopeLabel = (scope: EvidenceId) => {
-    if (report.comparison && scope === 'WHOLE_RUN') return 'Baseline whole-run summary (fallback)';
-    if (report.comparison && scope === 'MEASUREMENT_WINDOW') return 'Baseline post-warm-up window';
+    if (report.comparison && scope === 'WHOLE_RUN') return 'Baseline, whole run';
+    if (report.comparison && scope === 'MEASUREMENT_WINDOW') return 'Baseline, after warm-up';
     return evidenceLabel[scope];
   };
   const hasMeasurement = report.observations.some(o => o.id === 'MEASUREMENT_WINDOW' || o.id === 'COMPARISON_MEASUREMENT_WINDOW');
-  const aiBadge = report.status === 'READY'
-    ? { tone: 'success' as const, label: 'AI Advisory' }
-    : report.status === 'PROVIDER_UNAVAILABLE'
-      ? providerIssueBadge(report.providerIssue)
-      : { tone: 'neutral' as const, label: 'Built-in evidence only' };
-
-  const primaryObs = report.observations[0];
-  const evidenceSummaryPreview = primaryObs
-    ? `${number.format(primaryObs.httpRequests)} reqs · p95 ${number.format(primaryObs.p95LatencyMs)} ms · ${percent.format(primaryObs.httpFailureRatio)} err`
-    : `${report.observations.length} recorded`;
+  const aiBadge = report.status === 'PROVIDER_UNAVAILABLE' ? providerIssueBadge(report.providerIssue) : null;
 
   function jumpToEvidence(scope: EvidenceId) {
     const targetId = evidenceAnchor(scope);
@@ -122,13 +103,9 @@ export function AssistantRunReport({
           </dl>
           <p className={styles.runNote}>
             Requested {number.format(report.comparison.requestedIterationsPerSecond)} iter/s.{' '}
-            {report.comparison.achievedLoadVerified
-              && report.comparison.baselineAchievedIterationsPerSecond != null
-              && report.comparison.candidateAchievedIterationsPerSecond != null
-              ? `Verified achieved load: ${number.format(report.comparison.baselineAchievedIterationsPerSecond)} iter/s (baseline) vs ${number.format(report.comparison.candidateAchievedIterationsPerSecond)} iter/s (candidate).`
-              : report.comparison.baselineAchievedIterationsPerSecond != null || report.comparison.candidateAchievedIterationsPerSecond != null
-                ? `Recorded achieved load: ${report.comparison.baselineAchievedIterationsPerSecond != null ? `${number.format(report.comparison.baselineAchievedIterationsPerSecond)} iter/s` : 'unrecorded'} (baseline) vs ${report.comparison.candidateAchievedIterationsPerSecond != null ? `${number.format(report.comparison.candidateAchievedIterationsPerSecond)} iter/s` : 'unrecorded'} (candidate) — window validity unverified.`
-                : 'Achieved iteration rate is unverified (no valid post-warm-up iteration measurement recorded).'}
+            {report.comparison.baselineAchievedIterationsPerSecond == null && report.comparison.candidateAchievedIterationsPerSecond == null
+              ? 'The achieved load was not measured.'
+              : `The baseline reached ${achieved(report.comparison.baselineAchievedIterationsPerSecond)} and the candidate ${achieved(report.comparison.candidateAchievedIterationsPerSecond)}.${report.comparison.achievedLoadVerified ? '' : ' These values are not verified.'}`}
           </p>
         </div>
       )}
@@ -148,18 +125,11 @@ export function AssistantRunReport({
                 <dt>Requests</dt>
                 <dd>{number.format(item.httpRequests)}</dd>
               </div>
+              {([['p90', item.p90LatencyMs], ['p95', item.p95LatencyMs], ['p99', item.p99LatencyMs]] as const).map(([name, value]) => value != null && (
+                <div key={name}><dt>{name} latency</dt><dd>{number.format(value)} ms</dd></div>
+              ))}
               <div>
-                <dt>p90 / p95 / p99</dt>
-                <dd>
-                  {item.p90LatencyMs != null ? number.format(item.p90LatencyMs) : '—'}
-                  {' / '}
-                  {number.format(item.p95LatencyMs)}
-                  {' / '}
-                  {item.p99LatencyMs != null ? number.format(item.p99LatencyMs) : '—'} ms
-                </dd>
-              </div>
-              <div>
-                <dt>{item.id === 'PARTIAL_HTTP' ? 'Error ratio' : 'Failure rate'}</dt>
+                <dt>Error rate</dt>
                 <dd>{percent.format(item.httpFailureRatio)}</dd>
               </div>
               {item.httpRequestsPerSecond != null && (
@@ -167,35 +137,30 @@ export function AssistantRunReport({
                   <dt>Throughput</dt>
                   <dd>
                     {number.format(item.httpRequestsPerSecond)} req/s
-                    {item.k6DurationSeconds != null && (
-                      <span className={styles.metricSub}>
-                        {' '}({number.format(item.k6DurationSeconds)} s{item.podSpanSeconds != null ? `; ${number.format(item.podSpanSeconds)} s pod` : ''})
-                      </span>
-                    )}
                   </dd>
                 </div>
               )}
               {item.cpuUsageMillicores != null && (
                 <div>
-                  <dt>Window max CPU</dt>
+                  <dt>Max CPU</dt>
                   <dd>{number.format(item.cpuUsageMillicores)} mCPU</dd>
                 </div>
               )}
               {item.memoryWorkingSetMiB != null && (
                 <div>
-                  <dt>Window max memory</dt>
+                  <dt>Max memory</dt>
                   <dd>{number.format(item.memoryWorkingSetMiB)} MiB</dd>
                 </div>
               )}
             </dl>
             {formattedSource && (
               <p className={styles.runNote}>
-                Resource provenance:{' '}
+                CPU and memory from{' '}
                 <SanitizedMarkdown
                   inline
                   text={humanizeEvidenceText(
                     formattedSource.detail
-                      ? `${formattedSource.primary} — ${formattedSource.detail}`
+                      ? `${formattedSource.primary}: ${formattedSource.detail}`
                       : formattedSource.primary,
                   )}
                 />
@@ -206,7 +171,7 @@ export function AssistantRunReport({
       })}
 
       {report.sloContext?.resourceConditions && report.sloContext.resourceConditions.length > 0 && (
-        <ul className={styles.resourceConditionList} aria-label="Resource SLO conditions">
+        <ul className={styles.resourceConditionList} aria-label="CPU and memory SLO">
           {report.sloContext.resourceConditions.map((cond, idx) => (
             <li key={`${cond.metric}-${idx}`} className={styles.resourceConditionItem}>
               <span className={styles.resourceConditionLabel}>{cond.label || humanizeEvidenceText(cond.metric)}</span>
@@ -215,7 +180,7 @@ export function AssistantRunReport({
                 {cond.thresholdValue != null ? ` ${cond.operator ?? '<='} ${number.format(cond.thresholdValue)}` : ''}
                 {cond.unit ? ` ${cond.unit}` : ''}
               </span>
-              {cond.status && <StatusBadge tone={conditionTone(cond.status)}>{humanize(cond.status)}</StatusBadge>}
+              {cond.status && <span className={styles.verdict} data-outcome={cond.status}>{humanize(cond.status)}</span>}
             </li>
           ))}
         </ul>
@@ -223,21 +188,21 @@ export function AssistantRunReport({
 
       {report.sloContext && (
         <p className={styles.runNote}>
-          Configured SLO: {report.sloContext.latencyPercentile.toLowerCase()} ≤ {number.format(report.sloContext.latencyThresholdMs)} ms,
-          {' '}error ≤ {percent.format(report.sloContext.maximumErrorRatio)} ({report.sloContext.plannedWarmupSeconds} s warm-up, {report.sloContext.plannedMeasurementSeconds} s window).{' '}
+          SLO: {report.sloContext.latencyPercentile.toLowerCase()} ≤ {number.format(report.sloContext.latencyThresholdMs)} ms,
+          {' '}error ≤ {percent.format(report.sloContext.maximumErrorRatio)}.{' '}
           <SanitizedMarkdown inline text={humanizeEvidenceText(report.sloContext.coverageGapReason)} />
         </p>
       )}
       {report.comparison?.sloContext && (
         <p className={styles.runNote}>
-          Comparison window: <SanitizedMarkdown inline text={humanizeEvidenceText(report.comparison.sloContext.coverageGapReason)} />
+          Candidate: <SanitizedMarkdown inline text={humanizeEvidenceText(report.comparison.sloContext.coverageGapReason)} />
         </p>
       )}
       {!report.sloContext && (
         <p className={styles.runNote}>
           {hasMeasurement
-            ? 'Post-warm-up measurement windows exclude warm-up.'
-            : 'Whole-run summaries include warm-up; SLO verdicts require a validated post-warm-up measurement window.'}
+            ? 'Warm-up is not included.'
+            : 'Warm-up is included, so these values cannot decide the SLO.'}
         </p>
       )}
     </div>
@@ -248,33 +213,33 @@ export function AssistantRunReport({
       <div className={styles.runReportHead}>
         <h2 id={`analysis-${id}`} tabIndex={-1}>{report.comparison ? 'Run comparison' : 'Run analysis'}</h2>
         <div className={styles.runReportBadges}>
-          <StatusBadge tone={aiBadge.tone}>{aiBadge.label}</StatusBadge>
-          <StatusBadge tone="neutral">{humanize(report.runStatus)}</StatusBadge>
-          <StatusBadge tone={verdictTone(report.verdict)}>SLO: {humanize(report.verdict)}</StatusBadge>
+          {aiBadge && <StatusBadge tone={aiBadge.tone}>{aiBadge.label}</StatusBadge>}
+          {!report.comparison && <span>{humanize(report.runStatus)}</span>}
+          {!report.comparison && <span className={styles.verdict} data-outcome={report.verdict}>SLO {humanize(report.verdict).toLowerCase()}</span>}
         </div>
       </div>
 
       {report.status === 'INSUFFICIENT_DATA' && (
-        <p className={styles.runNote}>Insufficient recorded HTTP data for AI findings.</p>
+        <p className={styles.runNote}>There is not enough data for AI findings.</p>
       )}
       {report.status === 'PROVIDER_UNAVAILABLE' && (
         <p className={styles.runNote}>
-          {providerIssueMessage(report.providerIssue)} Saved observations remain available below.
+          {providerIssueMessage(report.providerIssue, false)}
         </p>
       )}
 
       {report.status === 'READY' && (
         <div className={styles.runFindingsBlock}>
           <div className={styles.runSubheadRow}>
-            <h3>AI advisory findings</h3>
-            <span className={styles.advisoryHint}>Does not alter SLO verdict</span>
+            <h3>AI findings</h3>
+            <HelpTip label="AI findings">These are suggestions. They do not change the SLO verdict.</HelpTip>
           </div>
           {report.findings.length ? (
             <ul className={styles.runFindings}>
               {report.findings.map((finding, index) => (
                 <li key={index} className={styles.findingItem}>
                   <p>
-                    <span className={styles.findingLabel}>Hypothesis</span>{' '}
+                    <span className={styles.findingLabel}>Possible cause</span>{' '}
                     <SanitizedMarkdown inline text={finding.hypothesis} />
                   </p>
                   <p>
@@ -305,7 +270,7 @@ export function AssistantRunReport({
               ))}
             </ul>
           ) : (
-            <p className={styles.runNote}>No additional AI findings beyond the recorded observations and official SLO verdict.</p>
+            <p className={styles.runNote}>AI found nothing to add.</p>
           )}
         </div>
       )}
@@ -318,10 +283,7 @@ export function AssistantRunReport({
             onToggle={event => setEvidenceOpen(event.currentTarget.open)}
           >
             <summary className={styles.evidenceDrawerSummary}>
-              <span className={styles.evidenceDrawerTitle}>
-                Recorded evidence ({report.observations.length} {report.observations.length === 1 ? 'window' : 'windows'})
-              </span>
-              <span className={styles.evidenceDrawerPreview}>{evidenceSummaryPreview}</span>
+              <span className={styles.evidenceDrawerTitle}>Results</span>
             </summary>
             <div className={styles.evidenceDrawerBody}>
               {evidenceContent}
@@ -330,8 +292,7 @@ export function AssistantRunReport({
         ) : (
           <div className={styles.evidenceSection}>
             <div className={styles.runSubheadRow}>
-              <h3>Recorded evidence</h3>
-              <span className={styles.advisoryHint}>Authoritative run data</span>
+              <h3>Results</h3>
             </div>
             {evidenceContent}
           </div>
@@ -341,10 +302,10 @@ export function AssistantRunReport({
       {(report.observations.length > 0 || (report.status === 'PROVIDER_UNAVAILABLE' && onRetry)) && (
         <div className={styles.replyActions}>
           {report.observations.length > 0 && (
-            <button type="button" disabled={disabled} onClick={onAsk}>Follow up on this report</button>
+            <button type="button" disabled={disabled} onClick={onAsk}>Ask about this report</button>
           )}
           {report.status === 'PROVIDER_UNAVAILABLE' && onRetry && (
-            <button type="button" disabled={disabled} onClick={onRetry}>Retry analysis</button>
+            <button type="button" disabled={disabled} onClick={onRetry}>Analyze again</button>
           )}
         </div>
       )}

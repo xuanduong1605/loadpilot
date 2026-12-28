@@ -195,17 +195,17 @@ export function classifyUnifiedConnectionStatus(
       status: 'ACTION_REQUIRED',
       label: 'Action required',
       tone: 'danger',
-      summary: 'Connect a Kubernetes cluster on this project or service to monitor workloads and metrics.',
+      summary: 'Connect the cluster to see metrics.',
       inherited: false,
       needsMigration: false,
       primaryAction: action,
       capabilities: [
         {
           id: 'kubernetes',
-          name: 'Kubernetes inspection',
+          name: 'Kubernetes',
           label: 'Not configured',
           tone: 'danger',
-          detail: 'No read-only Kubernetes inspection credential is configured.',
+          detail: 'No cluster token is saved.',
           recoveryAction: action,
         },
       ],
@@ -234,60 +234,60 @@ export function classifyUnifiedConnectionStatus(
   if (kubeHardFailure) {
     kubeDiag = {
       id: 'kubernetes',
-      name: 'Kubernetes inspection',
+      name: 'Kubernetes',
       label: kubeExpired ? 'Token expired' : 'Action required',
       tone: 'danger',
       detail: kubeExpired
-        ? 'Inspection token expired. Re-authorize with a fresh bootstrap token to restore live metrics and automatic renewal.'
-        : (connection?.inspectionRenewalMessage || snapshot?.kubernetes.message || 'Kubernetes inspection requires administrator attention.'),
+        ? 'The cluster token expired. Add a new one to see metrics.'
+        : (connection?.inspectionRenewalMessage || snapshot?.kubernetes.message || 'Kubernetes refused the connection.'),
       expiresAt: connection?.kubernetesTokenExpiresAt,
       autoRenewable,
-      recoveryAction: { kind: 'edit-connection', label: 'Update inspection token' },
+      recoveryAction: { kind: 'edit-connection', label: 'Update cluster token' },
     };
   } else if (kubeRenewing) {
     kubeDiag = {
       id: 'kubernetes',
-      name: 'Kubernetes inspection',
+      name: 'Kubernetes',
       label: 'Renewing',
       tone: 'info',
-      detail: 'Rotating the inspection ServiceAccount token automatically in the background.',
+      detail: 'The cluster token is being renewed.',
       expiresAt: connection?.kubernetesTokenExpiresAt,
       autoRenewable: true,
     };
   } else if (kubeTransient && kubeState !== 'READY') {
     kubeDiag = {
       id: 'kubernetes',
-      name: 'Kubernetes inspection',
+      name: 'Kubernetes',
       label: 'Reconnecting',
       tone: 'warning',
-      detail: connection?.inspectionRenewalMessage || 'Kubernetes API is temporarily unreachable; Loadpilot will retry automatically.',
+      detail: connection?.inspectionRenewalMessage || 'Kubernetes cannot be reached. Loadpilot will keep trying.',
       expiresAt: connection?.kubernetesTokenExpiresAt,
       autoRenewable,
     };
   } else if (kubeRenewalPermissionMissing) {
     kubeDiag = {
       id: 'kubernetes',
-      name: 'Kubernetes inspection',
-      label: 'Renewal RBAC needed',
+      name: 'Kubernetes',
+      label: 'Cannot renew token',
       tone: 'warning',
       detail: connection?.inspectionRenewalMessage
-        || 'Read-only inspection is working, but the ServiceAccount lacks serviceaccounts/token create permission for automatic renewal.',
+        || 'The account needs permission to create its own tokens (serviceaccounts/token create).',
       expiresAt: connection?.kubernetesTokenExpiresAt,
       autoRenewable: false,
-      recoveryAction: { kind: 'verify-inspection', label: 'Re-verify renewal RBAC' },
+      recoveryAction: { kind: 'verify-inspection', label: 'Check permission' },
     };
   } else {
     kubeDiag = {
       id: 'kubernetes',
-      name: 'Kubernetes inspection',
+      name: 'Kubernetes',
       label: 'Ready',
       tone: 'success',
       detail: autoRenewable
-        ? `Automatic renewal active${inherited ? ' (inherited from project)' : ''}.`
-        : `Connected${inherited ? ' (inherited from project)' : ''}. Enable automatic token renewal to avoid manual refreshes.`,
+        ? 'The token renews automatically.'
+        : 'The token does not renew automatically.',
       expiresAt: connection?.kubernetesTokenExpiresAt,
       autoRenewable,
-      recoveryAction: autoRenewable ? undefined : { kind: 'verify-inspection', label: 'Enable automatic renewal' },
+      recoveryAction: autoRenewable ? undefined : { kind: 'verify-inspection', label: 'Turn on automatic renewal' },
     };
   }
   capabilities.push(kubeDiag);
@@ -297,14 +297,14 @@ export function classifyUnifiedConnectionStatus(
   const metricsMissing = Boolean(metricsState && metricsState !== 'READY' && metricsState !== 'NOT_COLLECTED');
   capabilities.push({
     id: 'metrics',
-    name: 'PodMetrics (CPU & memory)',
+    name: 'CPU and memory',
     label: !snapshot ? 'Pending' : metricsState === 'READY' ? 'Ready' : metricsState === 'INCOMPLETE' ? 'Partial' : 'Unavailable',
     tone: !snapshot ? 'neutral' : metricsState === 'READY' ? 'success' : metricsState === 'INCOMPLETE' ? 'warning' : 'danger',
     detail: !snapshot
-      ? 'Waiting for first inspection check.'
+      ? 'Not checked yet.'
       : metricsState === 'READY'
-        ? 'Fresh container CPU and memory samples.'
-        : (snapshot.metrics.message || 'Kubernetes Metrics Server samples are currently unavailable.'),
+        ? 'Samples are current.'
+        : (snapshot.metrics.message || 'Kubernetes Metrics Server returned no samples.'),
   });
 
   // 3. Prometheus monitoring capability
@@ -321,22 +321,22 @@ export function classifyUnifiedConnectionStatus(
   if (!promConfigured) {
     capabilities.push({
       id: 'prometheus',
-      name: 'Prometheus monitoring',
-      label: 'Optional',
+      name: 'Prometheus',
+      label: 'Not set up',
       tone: 'neutral',
-      detail: 'Not configured. Add Prometheus to enable disk, network, and application metrics.',
+      detail: 'Adds disk, network and application metrics.',
       authMode: promAuthMode,
-      recoveryAction: { kind: 'edit-connection', label: 'Configure Prometheus' },
+      recoveryAction: { kind: 'edit-connection', label: 'Set up Prometheus' },
     });
   } else if (promExpired) {
     capabilities.push({
       id: 'prometheus',
-      name: 'Prometheus monitoring',
+      name: 'Prometheus',
       label: 'Token expired',
       tone: 'danger',
       detail: promAuthMode === 'SHARED_KUBERNETES'
-        ? 'Shared Kubernetes proxy credential expired. Refresh the Kubernetes inspection token.'
-        : 'Independent Prometheus token expired. Kubernetes CPU and memory metrics remain available.',
+        ? 'The cluster token expired.'
+        : 'The Prometheus token expired.',
       expiresAt: connection?.prometheusTokenExpiresAt,
       authMode: promAuthMode,
       recoveryAction: promAuthMode === 'SHARED_KUBERNETES'
@@ -347,33 +347,33 @@ export function classifyUnifiedConnectionStatus(
     const promTransient = Boolean(promState && TRANSIENT_STATES.has(promState));
     capabilities.push({
       id: 'prometheus',
-      name: 'Prometheus monitoring',
+      name: 'Prometheus',
       label: promTransient ? 'Reconnecting' : 'Unavailable',
       tone: promTransient ? 'warning' : 'danger',
-      detail: snapshot?.prometheus.message || 'Prometheus endpoint is currently unavailable. Kubernetes metrics continue normally.',
+      detail: snapshot?.prometheus.message || 'Prometheus cannot be reached.',
       expiresAt: connection?.prometheusTokenExpiresAt,
       authMode: promAuthMode,
-      recoveryAction: promTransient ? undefined : { kind: 'edit-connection', label: 'Review Prometheus settings' },
+      recoveryAction: promTransient ? undefined : { kind: 'edit-connection', label: 'Edit Prometheus settings' },
     });
   } else if (promNoCadvisor) {
     capabilities.push({
       id: 'prometheus',
-      name: 'Prometheus monitoring',
+      name: 'Prometheus',
       label: 'Partial',
       tone: 'warning',
-      detail: 'Prometheus is connected, but cAdvisor disk/network series are not yet exposed for these Pods.',
+      detail: 'Disk and network metrics (cAdvisor) are missing for these pods.',
       expiresAt: connection?.prometheusTokenExpiresAt,
       authMode: promAuthMode,
     });
   } else {
     capabilities.push({
       id: 'prometheus',
-      name: 'Prometheus monitoring',
+      name: 'Prometheus',
       label: 'Ready',
       tone: 'success',
       detail: promAuthMode === 'SHARED_KUBERNETES'
-        ? 'Connected via Kubernetes API Service proxy (renews automatically with Kubernetes token).'
-        : 'Connected with independent monitoring settings.',
+        ? 'Uses the cluster token.'
+        : 'Uses its own token.',
       expiresAt: connection?.prometheusTokenExpiresAt,
       authMode: promAuthMode,
     });
@@ -384,19 +384,19 @@ export function classifyUnifiedConnectionStatus(
   if (readiness.backendDestinationPolicyDenied) {
     capabilities.push({
       id: 'api',
-      name: 'Direct API probe',
-      label: 'Worker-only route',
+      name: 'Service URL',
+      label: 'Cluster only',
       tone: 'info',
-      detail: 'Private service is reached from the k6 worker cluster rather than directly from the platform host.',
+      detail: 'Only workers in the cluster can reach this URL. Load tests still work.',
     });
   } else if (snapshot && apiState !== 'NOT_COLLECTED') {
     const apiOk = apiState === 'READY';
     capabilities.push({
       id: 'api',
-      name: 'Direct API probe',
-      label: apiOk ? 'Ready' : apiState && TRANSIENT_STATES.has(apiState) ? 'Unreachable' : 'Attention',
+      name: 'Service URL',
+      label: apiOk ? 'Ready' : apiState && TRANSIENT_STATES.has(apiState) ? 'Unreachable' : 'Not responding',
       tone: apiOk ? 'success' : 'warning',
-      detail: apiOk ? 'Registered API endpoint responded to health probe.' : (snapshot.api.message || 'Direct API probe failed.'),
+      detail: apiOk ? 'The service responded.' : (snapshot.api.message || 'The service did not respond.'),
     });
   }
 
@@ -406,14 +406,14 @@ export function classifyUnifiedConnectionStatus(
   if (worker) {
     capabilities.push({
       id: 'worker',
-      name: 'k6 Worker execution',
-      label: workerExpired ? 'Auth required' : worker.legacy ? 'Legacy token' : 'Ready',
+      name: 'Worker',
+      label: workerExpired ? 'Token expired' : worker.legacy ? 'New token needed' : 'Ready',
       tone: workerExpired ? 'danger' : worker.legacy ? 'warning' : 'success',
       detail: workerExpired
-        ? 'Worker execution credential expired or failed authentication. Monitoring continues unaffected.'
+        ? 'Runs cannot start until the worker token is renewed.'
         : worker.legacy
-          ? 'Worker uses a legacy credential; replace with a scoped ServiceAccount token.'
-          : `Ready in runner namespace ${worker.namespace ?? 'configured'}${worker.inherited ? ' (inherited)' : ''}.`,
+          ? 'Replace the old worker token.'
+          : `Runs start in the ${worker.namespace ?? 'worker'} namespace.`,
       expiresAt: worker.tokenExpiresAt,
       recoveryAction: workerExpired
         ? { kind: worker.legacy ? 'edit-worker' : 'renew-worker', label: worker.legacy ? 'Update worker token' : 'Renew worker token' }
@@ -439,7 +439,7 @@ export function classifyUnifiedConnectionStatus(
       status: 'RENEWING',
       label: 'Renewing',
       tone: 'info',
-      summary: 'Automatic inspection token renewal is in progress. Live metrics remain uninterrupted.',
+      summary: 'The cluster token is being renewed.',
       inherited,
       needsMigration: false,
       capabilities,
@@ -458,16 +458,16 @@ export function classifyUnifiedConnectionStatus(
   }
   if (kubeRenewalPermissionMissing || metricsMissing || promDegraded || promNoCadvisor || workerExpired) {
     const partialReason = promExpired
-      ? 'Prometheus token expired while Kubernetes CPU, memory, and workload metrics remain available.'
+      ? 'The Prometheus token expired. CPU and memory metrics still work.'
       : workerExpired
-        ? 'k6 worker execution authentication needs attention while cluster monitoring remains operational.'
+        ? 'The worker token expired. Runs cannot start until it is renewed.'
         : kubeRenewalPermissionMissing
-          ? 'Cluster inspection is active, but automatic token renewal needs Kubernetes RBAC permission.'
+          ? 'The cluster token cannot renew automatically.'
           : metricsMissing
-            ? 'Kubernetes workload inspection is active, while PodMetrics samples are incomplete or unavailable.'
+            ? 'CPU and memory metrics are missing.'
             : promDegraded
-              ? 'Kubernetes metrics are live while Prometheus monitoring is temporarily unavailable.'
-              : 'Kubernetes metrics are live; some optional telemetry collectors have no data yet.';
+              ? 'Prometheus cannot be reached. CPU and memory metrics still work.'
+              : 'Disk and network metrics are missing.';
     const firstRecovery = capabilities.find(c => c.tone === 'danger' && c.recoveryAction)?.recoveryAction
       ?? capabilities.find(c => c.tone === 'warning' && c.recoveryAction)?.recoveryAction;
     return {
@@ -486,12 +486,10 @@ export function classifyUnifiedConnectionStatus(
     status: 'CONNECTED',
     label: 'Connected',
     tone: 'success',
-    summary: autoRenewable
-      ? `Cluster connected${inherited ? ' via project' : ''} with automatic token renewal active.`
-      : `Cluster connected${inherited ? ' via project' : ''}.`,
+    summary: 'Connected.',
     inherited,
     needsMigration,
     capabilities,
-    primaryAction: needsMigration ? { kind: 'verify-inspection', label: 'Enable automatic renewal' } : undefined,
+    primaryAction: needsMigration ? { kind: 'verify-inspection', label: 'Turn on automatic renewal' } : undefined,
   };
 }

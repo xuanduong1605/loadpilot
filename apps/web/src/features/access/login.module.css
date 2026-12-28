@@ -48,10 +48,9 @@
 .formContainer {
   width: min(100%, 380px);
   padding: 28px 26px;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
   display: grid;
   gap: 20px;
 }

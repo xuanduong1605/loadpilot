@@ -4,7 +4,6 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { PageHeading } from '../../components/console-ui';
-import { Icon } from '../../components/icon';
 import { ExperimentHub, ExperimentRecords } from './experiment-records';
 import controls from '../../components/form-controls.module.css';
 
@@ -53,15 +52,15 @@ export function ExperimentWorkspace({ screen = 'history' }: { screen?: Experimen
 
   const titles: Record<ExperimentScreen, string> = {
     history: 'Experiments',
-    setup: 'Configure experiment',
+    setup: 'New experiment',
     review: 'Snapshots',
     monitor: 'Run monitor',
   };
 
   const breadcrumbs = current === 'review'
-    ? [{ label: 'Experiments', href: '/experiments/' }, { label: 'Snapshots' }]
+    ? [{ label: 'Experiments', href: '/experiments/' }]
     : current === 'monitor'
-      ? [{ label: 'Experiments', href: '/experiments/' }, { label: 'Run monitor' }]
+      ? [{ label: 'Experiments', href: '/experiments/' }]
       : undefined;
 
   return <>
@@ -71,7 +70,7 @@ export function ExperimentWorkspace({ screen = 'history' }: { screen?: Experimen
         breadcrumbs={breadcrumbs}
         actions={
           <Link className={controls.button} href="/experiments/new/">
-            <Icon name="plus" width={15} height={15} />New experiment
+            New experiment
           </Link>
         }
       />

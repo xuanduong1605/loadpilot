@@ -3,7 +3,7 @@ import './styles.css';
 
 export const metadata: Metadata = {
   title: 'Loadpilot',
-  description: 'Plan load tests, understand capacity and compare resource configurations with Loadpilot.',
+  description: 'Run load tests on Kubernetes services and find the load, CPU and replicas they need.',
   icons: { icon: '/icon.svg' },
 };
 

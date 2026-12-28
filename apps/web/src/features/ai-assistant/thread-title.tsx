@@ -5,8 +5,8 @@ export function ThreadTitle({ title }: { title: string }) {
   const split = title.indexOf(' · ');
   return (
     <span className={styles.threadTitle}>
-      <span title={title}>{split > 0 ? title.slice(0, split) : title}</span>
-      {split > 0 && <small title={title}>{title.slice(split + 3)}</small>}
+      <span title={split > 0 ? undefined : title}>{split > 0 ? title.slice(0, split) : title}</span>
+      {split > 0 && <small>{title.slice(split + 3)}</small>}
     </span>
   );
 }

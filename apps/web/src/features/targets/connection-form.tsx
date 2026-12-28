@@ -38,7 +38,7 @@ export function ConnectionForm({ target, connection, policy, onSaved, onCancel }
       const imported = importConnectionBundleFiles(files);
       if (imported.kind === 'worker-inspection-v1') {
         if (imported.namespace !== target.namespace) {
-          throw new Error(`This bootstrap bundle targets namespace "${imported.namespace}", but this service is in "${target.namespace}".`);
+          throw new Error(`These files are for namespace "${imported.namespace}", but this service is in "${target.namespace}".`);
         }
         setValues(imported.connection);
         setPrometheusAuthMode(imported.prometheusAuthMode);
@@ -52,7 +52,7 @@ export function ConnectionForm({ target, connection, policy, onSaved, onCancel }
             throw new Error(`This file is for namespace "${imported.namespace}", but this service is in "${target.namespace}".`);
           }
         } else if (imported.system.namespace !== target.namespace || imported.system.deployment !== target.deployment || imported.system.container !== target.container)
-          throw new Error('This connection file selects a different workload. Choose the file for this service.');
+          throw new Error('This connection file is for a different service.');
         setValues(imported.connection);
         setPrometheusAuthMode(imported.prometheusAuthMode);
         setExpectedServiceAccount(null);
@@ -98,11 +98,11 @@ export function ConnectionForm({ target, connection, policy, onSaved, onCancel }
   const hasDirectToken = connection.hasKubernetesToken && !connection.inherited;
   const hasDirectPromToken = connection.hasPrometheusToken && !connection.inherited;
   return <form className={`${styles.form} ${styles.panel}`} onSubmit={save} aria-busy={pending} autoComplete="off">
-    <h2>{connection.inherited ? 'Override service connection' : connection.revision ? 'Edit connection' : 'Connect this service'}</h2>
+    <h2>{connection.inherited ? 'Separate connection for this service' : connection.revision ? 'Edit connection' : 'Set up connection'}</h2>
     {!secure && <Notice title={transport.warningTitle} tone="error">{transport.warningMessage}</Notice>}
-    {!policy.encryptionAvailable && <Notice title="Connection setup is unavailable" tone="error">Ask the platform operator to configure the connection encryption key.</Notice>}
+    {!policy.encryptionAvailable && <Notice title="Tokens cannot be saved" tone="error">Ask your administrator to turn on credential encryption.</Notice>}
     {error && <Notice title="Connection was not saved" tone="error">{error}</Notice>}
-    <div className={styles.importBox}><label htmlFor="renew-connection-file">Import connection bundle (optional)</label>
+    <div className={styles.importBox}><label htmlFor="renew-connection-file">Fill in from connection files</label>
       <input id="renew-connection-file" type="file" multiple disabled={pending || !secure || !policy.encryptionAvailable} onChange={event => void importFile(event)} />
     </div>
     <ConnectionFields
@@ -120,10 +120,10 @@ export function ConnectionForm({ target, connection, policy, onSaved, onCancel }
       onPrometheusAuthModeChange={setPrometheusAuthMode}
     />
     <label className={styles.confirm}><input type="checkbox" checked={verifyAndEnroll} disabled={pending || !secure || !policy.encryptionAvailable} onChange={event => setVerifyAndEnroll(event.target.checked)} />
-      Verify ServiceAccount identity and enable automatic token renewal on save.</label>
+      Renew the cluster token automatically</label>
     <label className={styles.confirm}><input type="checkbox" checked={acknowledged} required disabled={pending || !secure || !policy.encryptionAvailable} onChange={event => setAcknowledged(event.target.checked)} />
-      Credentials are scoped for read-only inspection of this service (not cluster admin).</label>
-    <details className={styles.hint}><summary>Allowed destinations</summary><p>{policy.allowedOrigins.length ? policy.allowedOrigins.join(', ') : 'No destinations configured.'}</p></details>
+      These tokens can only read this service</label>
+    <details className={styles.hint}><summary>Allowed addresses</summary><p>{policy.allowedOrigins.length ? policy.allowedOrigins.join(', ') : 'None'}</p></details>
     <div className={styles.actions}><Button type="submit" busy={pending} disabled={!secure || !policy.encryptionAvailable || !acknowledged}>Save connection</Button><Button variant="secondary" disabled={pending} onClick={onCancel}>Cancel</Button></div>
   </form>;
 }

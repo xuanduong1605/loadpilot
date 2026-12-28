@@ -13,11 +13,11 @@ import { Icon } from '../../components/icon';
 import styles from './scenarios.module.css';
 
 const k6Completion = completeFromList([
-  { label: 'http', type: 'namespace', info: 'k6/http — import http from \'k6/http\'' },
+  { label: 'http', type: 'namespace', info: 'k6/http: import http from \'k6/http\'' },
   { label: 'check', type: 'function', info: 'k6 check(value, predicates)' },
   { label: 'sleep', type: 'function', info: 'k6 sleep(seconds)' },
   { label: 'group', type: 'function', info: 'k6 group(name, callback)' },
-  { label: '__ENV', type: 'variable', info: 'Execution environment; never embed credential values in source.' },
+  { label: '__ENV', type: 'variable', info: 'Values set for the run, such as the service URL. Never write passwords in a script.' },
 ]);
 
 export default function CodeEditor({
@@ -43,7 +43,7 @@ export default function CodeEditor({
   const editing = useRef(new Compartment());
   const wrapping = useRef(new Compartment());
   const initialValue = useRef(value);
-  const [position, setPosition] = useState({ line: 1, column: 1, lines: 1 });
+  const [position, setPosition] = useState({ line: 1, column: 1 });
   const [wrap, setWrap] = useState(true);
   const [ready, setReady] = useState(false);
   change.current = onChange;
@@ -92,7 +92,7 @@ export default function CodeEditor({
             if (update.docChanged && !external.current) change.current(update.state.doc.toString());
             if (update.docChanged || update.selectionSet) {
               const line = update.state.doc.lineAt(update.state.selection.main.head);
-              setPosition({ line: line.number, column: update.state.selection.main.head - line.from + 1, lines: update.state.doc.lines });
+              setPosition({ line: line.number, column: update.state.selection.main.head - line.from + 1 });
             }
           }),
         ],
@@ -135,7 +135,7 @@ export default function CodeEditor({
         }
       }}
     >
-      {!ready && <p className={styles.loading} role="status">Loading code editor…</p>}
+      {!ready && <div className={styles.loading} role="status" aria-label="Loading editor" />}
       <div className={styles.editorHost} ref={host} />
       {tray}
 
@@ -160,8 +160,8 @@ export default function CodeEditor({
                 <h2>Keyboard shortcuts</h2>
                 <dl>
                   <dt>Save</dt><dd><kbd>Ctrl/Cmd+S</kbd></dd>
-                  <dt>Find / replace</dt><dd><kbd>Ctrl/Cmd+F</kbd></dd>
-                  <dt>Indent / outdent</dt><dd><kbd>Ctrl/Cmd+]</kbd> <kbd>[</kbd></dd>
+                  <dt>Find and replace</dt><dd><kbd>Ctrl/Cmd+F</kbd></dd>
+                  <dt>Indent and outdent</dt><dd><kbd>Ctrl/Cmd+]</kbd> <kbd>[</kbd></dd>
                   <dt>Completions</dt><dd><kbd>Ctrl+Space</kbd></dd>
                   <dt>Undo</dt><dd><kbd>Ctrl/Cmd+Z</kbd></dd>
                   <dt>Move focus</dt><dd><kbd>Tab</kbd></dd>
@@ -169,7 +169,7 @@ export default function CodeEditor({
               </div>
             </details>
           </span>
-          <span>Ln {position.line}, Col {position.column} · {position.lines} {position.lines === 1 ? 'line' : 'lines'}</span>
+          <span>Ln {position.line}, Col {position.column}</span>
         </span>
       </div>
     </div>

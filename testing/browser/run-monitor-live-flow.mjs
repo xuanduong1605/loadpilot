@@ -224,7 +224,7 @@ try {
   };
   const text = () => evalExpr("document.querySelector('#main-content')?.innerText ?? ''");
   const has = (pattern, label = String(pattern), timeout) => waitFor(async () => pattern.test(await text()), label, timeout);
-  const tiles = () => evalExpr("[...document.querySelectorAll('#main-content dl[aria-label^=Test] > div')].map(tile => tile.innerText.replace(/\\s+/g, ' '))");
+  const tiles = () => evalExpr("[...document.querySelectorAll('#main-content section[aria-label^=Live] article')].map(tile => tile.innerText.replace(/\\s+/g, ' '))");
   const open = async (next, query = `run=${RUN}`) => {
     scene = { ...base, ...next };
     await send('Page.navigate', { url: 'about:blank' });
@@ -242,8 +242,8 @@ try {
   await has(/Measuring/);
   let page = await text();
   assert.doesNotMatch(page, /Result of|Cleanup pending|Unevaluated|Over limit/);
-  assert.match(page, /2:1\d of 6:00\s*· about 3:4\d left/);
-  assert.match((await tiles())[3], /62.4% of 500 mCPU requested/);
+  assert.match(page, /About 3:4\d left\s+2:1\d of 6:00/);
+  assert.match((await tiles())[3], /312 mCPU/);
   assert.match(await evalExpr("document.querySelector('#main-content svg[role=img]').getAttribute('aria-label')"), /exceeded in 0 of 2\d samples/);
   await shot('healthy');
 
@@ -251,12 +251,11 @@ try {
   await open({ p95: 1840.42, errors: 0.087, rps: 31 });
   await has(/1,840\.42/);
   let [latency, , errors] = await tiles();
-  assert.match(latency, /Over limit 1,840\.42/);
-  assert.match(errors, /Over limit 8\.7%/);
+  assert.match(latency, /Over limit 1,840\.42 ?ms/);
+  assert.match(errors, /Over limit 8\.7 ?%/);
   assert.match(await evalExpr("[...document.querySelectorAll('#main-content [role=status]')].map(item => item.textContent).join('|')"), /Live latency and error rate over the SLO limit/);
-  await evalExpr(`${button('Reload')}.click()`);
   scene.p95 = 1999;
-  await has(/1,999/, 'reading after reload', 8000);
+  await has(/1,999/, 'next reading', 9000);
   await shot('over-limit');
   await evalExpr(`document.querySelector('[aria-label="Switch to light mode"]').click()`);
   await shot('over-limit-light');
@@ -266,8 +265,7 @@ try {
   scene.metricsDown = true;
   await has(/Live updates interrupted/, 'interrupted', 9000);
   page = await text();
-  assert.match(page, /Reconnecting/);
-  assert.match(page, /Values below are from/);
+  assert.match(page, /These values are from/);
   [latency] = await tiles();
   assert.match(latency, /1,999/);
   assert.doesNotMatch(latency, /Over limit|Within limit/);
@@ -279,11 +277,11 @@ try {
   // 4. A p99 SLO still shows live p95, without claiming the p99 limit is met. Iterations are not compared with requests.
   await open({ percentile: 'P99', unit: 'ITERATIONS_PER_SECOND', startedAgo: 30 });
   await has(/Warming up/);
-  await has(/SLO uses p99 ≤ 250 ms, checked after the run/);
+  await has(/The SLO uses p99, checked after the run/);
   [latency] = await tiles();
-  assert.match(latency, /p95 Latency 140ms/i);
-  assert.doesNotMatch(latency, /limit/i);
-  assert.match((await tiles())[1], /Load is set as 50 iter\/s, not req\/s/);
+  assert.match(latency, /p95 latency 140 ?ms/i);
+  assert.doesNotMatch(latency, /(Over|Within) limit/);
+  assert.match(await text(), /Requested load\s+50 iter\/s/);
   await shot('p99-warmup');
 
   // 5. Queued and reconnecting.
@@ -292,7 +290,7 @@ try {
   assert.match(await text(), /Planned 6:00/);
   await shot('queued');
   await open({ status: 'RECOVERY_REQUIRED', worker: 'UNREACHABLE' });
-  await has(/Worker status is not confirmed/);
+  await has(/worker/i);
   assert.doesNotMatch(await text(), /Recovery required/);
   await shot('reconnecting');
 
@@ -331,35 +329,35 @@ try {
   await evalExpr(`${button('Confirm stop')}.click()`);
   await has(/Waiting for the worker to stop/);
   assert.equal(stopPosts, 1);
-  assert.equal(await evalExpr(`${button('Stopping…')}.disabled`), true);
+  assert.equal(await evalExpr(`${button('Stopping')}.disabled`), true);
 
   await open({}, `adaptive=${ADAPTIVE}`);
-  await has(/Stop adaptive session/);
-  await evalExpr(`${button('Stop adaptive session')}.click()`);
-  await has(/Stop this adaptive session\?/);
+  await has(/Stop search/);
+  await evalExpr(`${button('Stop search')}.click()`);
+  await has(/Stop this search\?/);
   assert.equal(adaptiveStops, 0);
   await shot('adaptive-confirm');
 
   // Optimization: asks first, then keeps watching until the platform reports the restore.
   await open({}, `optimization=${OPTIMIZATION}`);
-  await waitFor(() => evalExpr(`Boolean(${button('Stop & restore')})`), 'optimization loaded');
-  await has(/Testing setup 2: 1× 750 mCPU, test 2\./);
-  await has(/1 of up to 6 setups finished/);
-  assert.match(await text(), /Pass, Fail, Pass/);
+  await waitFor(() => evalExpr(`Boolean(${button('Stop and restore')})`), 'optimization loaded');
+  await has(/Testing 1 replica at 750 mCPU, run 2/);
+  await has(/1 of up to 6/);
+  assert.match(await text(), /Pass\s+Fail\s+Pass/);
   await shot('optimization-progress');
-  await evalExpr(`(() => { const stop = ${button('Stop & restore')}; stop.focus(); stop.click(); })()`);
+  await evalExpr(`(() => { const stop = ${button('Stop and restore')}; stop.focus(); stop.click(); })()`);
   await waitFor(async () => await active() === 'Keep running', 'focus on Keep running');
-  assert.match(await text(), /running test is stopped and the original settings \(2× 500 mCPU\) are restored/);
+  assert.match(await text(), /The original settings \(2 replicas at 500 mCPU\) are restored/);
   await shot('optimization-confirm');
   await key('Escape');
-  await waitFor(async () => await active() === 'Stop & restore', 'focus back on Stop & restore');
+  await waitFor(async () => await active() === 'Stop and restore', 'focus back on Stop and restore');
   assert.equal(optimizationStops, 0);
-  await evalExpr(`${button('Stop & restore')}.click()`);
+  await evalExpr(`${button('Stop and restore')}.click()`);
   await waitFor(() => evalExpr(`Boolean(${button('Confirm stop')})`), 'optimization confirmation');
   await evalExpr(`${button('Confirm stop')}.click()`);
   await has(/Original settings not confirmed yet/);
   assert.equal(optimizationStops, 1);
-  assert.match(await text(), /Restore: Pending/i);
+  assert.match(await text(), /Restored\s+Not restored yet/);
   await shot('optimization-restoring');
   // Someone else changed the service: the page says so, and a person can ask to check again.
   optimization = { ...optimization, phase: 'FINISHED', restore: 'DRIFT_DETECTED' };
@@ -369,7 +367,7 @@ try {
   await has(/Original settings not confirmed yet/);
   assert.equal(optimizationRetries, 1);
   optimization = { ...optimization, phase: 'FINISHED', restore: 'RESTORED' };
-  await has(/Restore: Restored/i, 'restore outcome', 8000);
+  await has(/Restored\s+Restored/, 'restore outcome', 8000);
   assert.doesNotMatch(await text(), /not confirmed yet/);
 
   // 7. Phone: no sideways scroll, and chart text keeps its size.

@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from '../../components/icon';
 import { StatusBadge } from '../../components/console-ui';
+import { Skeleton } from '../../components/skeleton';
 import { BrowserTransportNotice } from '../../components/browser-transport-notice';
 import { api, ApiError, mutate } from '../../lib/api';
 import { formatRelativeTime, humanize } from '../../lib/format';
@@ -45,14 +46,6 @@ function isAbortError(reason: unknown): boolean {
   return reason instanceof DOMException
     ? reason.name === 'AbortError'
     : Boolean(reason && typeof reason === 'object' && 'name' in reason && (reason as { name?: string }).name === 'AbortError');
-}
-
-function runVerdictTone(verdict?: string | null): 'neutral' | 'success' | 'warning' | 'danger' {
-  const upper = (verdict ?? '').toUpperCase();
-  if (upper === 'PASS' || upper === 'PASSED') return 'success';
-  if (upper === 'FAIL' || upper === 'FAILED') return 'danger';
-  if (upper.includes('INSUFFICIENT') || upper.includes('PENDING')) return 'warning';
-  return 'neutral';
 }
 
 export function AssistantChat({
@@ -114,7 +107,7 @@ export function AssistantChat({
   useEffect(() => {
     if (!id || (initial && reload === 0)) return;
     if (!uuid.test(id)) {
-      setLoadError('That conversation link is invalid.');
+      setLoadError('This link does not match a thread.');
       setLoading(false);
       return;
     }
@@ -170,7 +163,7 @@ export function AssistantChat({
     sending.current = false;
     setBusy(false);
     setAnalyzingRunId(null);
-    setStatusNotice('Request cancelled.');
+    setStatusNotice('Stopped.');
     textarea.current?.focus({ preventScroll: true });
   }
 
@@ -207,7 +200,7 @@ export function AssistantChat({
       if (active.current && !isAbortError(reason)) {
         if (overrideText !== undefined) setText(overrideText);
         setSendError({
-          message: reason instanceof Error ? reason.message : 'Could not send the message.',
+          message: reason instanceof Error ? reason.message : 'Cannot send the message.',
           conflict: Boolean(id && reason instanceof ApiError && reason.status === 409),
         });
       }
@@ -246,7 +239,7 @@ export function AssistantChat({
     } catch (reason) {
       if (active.current && !isAbortError(reason)) {
         setSendError({
-          message: reason instanceof Error ? reason.message : 'Could not analyze that run.',
+          message: reason instanceof Error ? reason.message : 'Cannot analyze this run.',
           conflict: Boolean(id && reason instanceof ApiError && reason.status === 409),
         });
       }
@@ -271,14 +264,14 @@ export function AssistantChat({
 
   const composerBlock = full ? (
     <p className={styles.limitNotice} role="status">
-      This thread reached 50 turns. Start a new thread to continue.
+      This thread is full. Start a new thread to continue.
     </p>
   ) : (
     <form onSubmit={event => { event.preventDefault(); void send(); }} aria-label="Write a message">
       {sendError && (
         <div className={styles.sendError}>
           <p className={styles.error} role="alert">{sendError.message}</p>
-          {sendError.conflict && <button type="button" onClick={reloadChat}>Reload</button>}
+          {sendError.conflict && <button type="button" onClick={reloadChat}>Reload thread</button>}
         </div>
       )}
       {statusNotice && !sendError && (
@@ -299,7 +292,7 @@ export function AssistantChat({
                 textarea.current?.focus({ preventScroll: true });
               }}
             >
-              ×
+              <Icon name="close" width={14} height={14} />
             </button>
           </div>
         )}
@@ -316,7 +309,7 @@ export function AssistantChat({
             maxLength={MAX_LENGTH}
             rows={1}
             readOnly={busy}
-            placeholder="Ask about k6 scripts, SLO bounds, or run results…"
+            placeholder="Ask about scripts, SLOs or results"
             onKeyDown={event => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
@@ -333,7 +326,7 @@ export function AssistantChat({
                 type="button"
                 className={styles.stopBtn}
                 aria-label="Stop generating response"
-                title="Stop"
+                title="Stop generating response"
                 onClick={stopRequest}
               >
                 <Icon name="stop" width={14} height={14} />
@@ -343,7 +336,7 @@ export function AssistantChat({
                 type="submit"
                 className={styles.send}
                 aria-label="Send message"
-                title="Send (Enter)"
+                title="Send message"
                 disabled={!text.trim() || sendError?.conflict}
               >
                 <Icon name="send" width={18} height={18} />
@@ -367,13 +360,13 @@ export function AssistantChat({
       {loading || loadError ? (
         <div className={styles.chatState}>
           {loading ? (
-            <p className={styles.loadingText} role="status">Loading conversation…</p>
+            <div className={styles.chatSkeleton}><Skeleton label="Loading thread" rows={3} height={96} /></div>
           ) : (
             <div className={styles.errorState}>
-              <h1>Cannot open conversation</h1>
+              <h1>Cannot open this thread</h1>
               <p role="alert" className={styles.error}>{loadError}</p>
               <div className={styles.errorActions}>
-                {id && uuid.test(id) && <button type="button" onClick={reloadChat}>Retry</button>}
+                {id && uuid.test(id) && <button type="button" onClick={reloadChat}>Try again</button>}
                 <Link href="/assistant/">New thread</Link>
               </div>
             </div>
@@ -383,9 +376,9 @@ export function AssistantChat({
         <div className={styles.welcomeWrap}>
           <div className={styles.welcome}>
             <div className={styles.welcomeHead}>
-              {compact ? <h2>Assistant</h2> : <h1>Assistant</h1>}
+              {!compact && <h1>Assistant</h1>}
               {capabilities?.providerAvailable === false && (
-                <p className={styles.offlineNotice}>AI Assistant is currently offline. Built-in guidance is still available.</p>
+                <p className={styles.offlineNotice}>AI is offline. You still get the built-in answers.</p>
               )}
             </div>
 
@@ -423,17 +416,16 @@ export function AssistantChat({
                       <li key={run.id} className={styles.recentRunRow}>
                         <div className={styles.recentRunMeta}>
                           <span className={styles.recentRunTitle}>
-                            {run.targetName ? `${run.targetName} · ${label}` : label}
+                            {label}
                           </span>
                           <span className={styles.recentRunSub}>
-                            {formatRelativeTime(run.listedAt)}
+                            {run.targetName && <span>{run.targetName}</span>}
+                            <span>{formatRelativeTime(run.listedAt)}</span>
                           </span>
                         </div>
                         <div className={styles.recentRunRight}>
                           {run.verdict && (
-                            <StatusBadge tone={runVerdictTone(run.verdict)}>
-                              {humanize(run.verdict)}
-                            </StatusBadge>
+                            <span className={styles.verdict} data-outcome={run.verdict}>{humanize(run.verdict)}</span>
                           )}
                           <button
                             type="button"
@@ -441,7 +433,7 @@ export function AssistantChat({
                             disabled={busy}
                             onClick={() => void analyzeRun(run.id)}
                           >
-                            {analyzingRunId === run.id ? 'Analyzing…' : 'Analyze'}
+                            {analyzingRunId === run.id ? 'Analyzing' : 'Analyze run'}
                           </button>
                         </div>
                       </li>
@@ -458,14 +450,11 @@ export function AssistantChat({
             <div className={styles.transcript}>
               <header className={styles.transcriptHeader}>
                 {compact
-                  ? <h2 title={conversation?.summary.title}>{conversation?.summary.title ?? 'New thread'}</h2>
-                  : <h1 title={conversation?.summary.title}>{conversation?.summary.title ?? 'New thread'}</h1>}
-                <span className={styles.transcriptMeta}>
-                  {`${turns.length} ${turns.length === 1 ? 'turn' : 'turns'}`}
-                </span>
+                  ? <h2>{conversation?.summary.title.replace(' · ', ', ') ?? 'New thread'}</h2>
+                  : <h1>{conversation?.summary.title.replace(' · ', ', ') ?? 'New thread'}</h1>}
               </header>
 
-              <div ref={exchanges} className={styles.turns} role="log" aria-label="Conversation messages">
+              <div ref={exchanges} className={styles.turns} role="log" aria-label="Messages">
                 {turns.map(turn => (
                   <Exchange
                     key={turn.requestId}
@@ -490,12 +479,11 @@ export function AssistantChat({
                       <Question text={pending.message.text} />
                     ) : (
                       <div className={styles.analysisContextPill}>
-                        <Icon name="sparkles" width={13} height={13} />
-                        <span>Run analysis requested</span>
+                        <span>Analyze run</span>
                       </div>
                     )}
                     <p className={styles.thinking} role="status">
-                      {analyzingRunId ? 'Analyzing saved run evidence…' : 'Thinking…'}
+                      {analyzingRunId ? 'Analyzing the run' : 'Thinking'}
                     </p>
                   </div>
                 )}
@@ -548,8 +536,7 @@ function Exchange({
     <div className={styles.exchange}>
       {isSyntheticAnalysis ? (
         <div className={styles.analysisContextPill}>
-          <Icon name="sparkles" width={13} height={13} />
-          <span>{turn.reply.analysis?.comparison ? 'Run comparison requested' : 'Run analysis requested'}</span>
+          <span>{turn.reply.analysis?.comparison ? 'Compare runs' : 'Analyze run'}</span>
         </div>
       ) : (
         <Question text={turn.text} />
@@ -557,14 +544,16 @@ function Exchange({
       <article className={styles.answer} aria-label="Assistant reply">
         {!turn.reply.analysis && (
           <div className={styles.replyMeta}>
-            <StatusBadge tone={outcome.tone}>{outcome.label}</StatusBadge>
+            {outcome.tone === 'warning' || outcome.tone === 'danger'
+              ? <StatusBadge tone={outcome.tone}>{outcome.label}</StatusBadge>
+              : <span className={styles.replySource}>{outcome.label}</span>}
           </div>
         )}
         {turn.reply.suggestion ? (
           <>
             <SanitizedMarkdown text={turn.reply.suggestion} className={styles.copy} />
             <details className={styles.guidance}>
-              <summary>{hasSavedEvidence ? 'Recorded run facts' : 'Built-in details'}</summary>
+              <summary>{hasSavedEvidence ? 'Run details' : 'More details'}</summary>
               <SanitizedMarkdown text={turn.reply.text} className={styles.copy} />
             </details>
           </>
@@ -589,7 +578,7 @@ function Exchange({
                 !/built-in guidance/i.test(turn.reply.text ?? ''),
               )}
             </p>
-            <button type="button" disabled={disabled} onClick={onRetry}>Retry</button>
+            <button type="button" disabled={disabled} onClick={onRetry}>Try again</button>
           </div>
         )}
         {turn.reply.links.length > 0 && (
@@ -597,10 +586,10 @@ function Exchange({
             {turn.reply.links.map(link => {
               const href = answerHref(link);
               const label = turn.reply.analysis?.status === 'PROVIDER_UNAVAILABLE' && link.destination === 'RUN_EVIDENCE' && link.recordId === turn.recordId
-                ? 'Open run evidence' : link.label;
+                ? 'Open run' : link.label;
               return href && (
                 <li key={href}>
-                  <Link href={href}>{label}<Icon name="arrow" width={12} height={12} /></Link>
+                  <Link href={href}>{label}</Link>
                 </li>
               );
             })}

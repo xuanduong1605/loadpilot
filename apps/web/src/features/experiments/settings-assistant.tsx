@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { Button, Notice } from '../../components/form-controls';
+import { HelpTip } from '../../components/help-tip';
 import controls from '../../components/form-controls.module.css';
 import { mutate } from '../../lib/api';
 import type { LoadProfile, ProfileValues } from './load-profile';
@@ -51,11 +52,11 @@ export function SettingsAssistant({ read, apply, labels, disabled }: {
     try {
       const proposal = await mutate<Proposal>('/api/assistant/settings-draft', 'POST', { goal: goal.trim(), current: snapshot.current });
       if (proposal.errors.length || !proposal.changes.length || (snapshot.current && !proposal.preview)) {
-        setError(proposal.errors.join(' ') || 'Assistant did not return a settings preview.');
+        setError(proposal.errors.join(' ') || 'AI did not return any changes.');
         return;
       }
       const changes = proposal.changes.filter(change => change.value !== currentValue(snapshot, change.field));
-      if (!changes.length && !proposal.loadProfile) setNotice('Proposed values already match the form.');
+      if (!changes.length && !proposal.loadProfile) setNotice('The form already has these values.');
       else {
         const before = snapshot.current?.loadProfile;
         const after = proposal.preview?.loadProfile;
@@ -65,7 +66,7 @@ export function SettingsAssistant({ read, apply, labels, disabled }: {
           warmupSeconds: proposal.changes.find(change => change.field === 'warmupSeconds')?.value });
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Settings suggestions are unavailable.');
+      setError(reason instanceof Error ? reason.message : 'Suggestions are unavailable.');
     } finally {
       setBusy(false);
     }
@@ -75,7 +76,7 @@ export function SettingsAssistant({ read, apply, labels, disabled }: {
     if (!result) return;
     if (read().revision !== result.snapshot.revision) {
       setResult(undefined);
-      setError('The form changed after this preview. Request a new preview.');
+      setError('The form changed. Preview the changes again.');
       return;
     }
     apply(result.changes, result.loadProfile);
@@ -86,29 +87,29 @@ export function SettingsAssistant({ read, apply, labels, disabled }: {
   return (
     <div className={styles.settingsAssistant}>
       <div className={controls.field}>
-        <label htmlFor="settings-goal">Describe your load or SLO goal</label>
+        <div className={controls.labelRow}>
+          <label htmlFor="settings-goal">What do you want to change?</label>
+          <HelpTip id="settings-goal-hint" label="What do you want to change?">AI sees only this text and the numbers in the form.</HelpTip>
+        </div>
         <textarea id="settings-goal" className={controls.input} rows={3} maxLength={2000} value={goal} readOnly={busy || disabled}
-          placeholder="Example: Set max load to 20 iter/s and p99 latency to 175 ms."
+          placeholder="Set max load to 20 iter/s and p99 latency to 175 ms"
           aria-describedby="settings-goal-hint" onChange={event => {
             event.stopPropagation(); setGoal(event.target.value); setResult(undefined); setError(''); setNotice('');
           }} />
-        <span id="settings-goal-hint" className={controls.hint}>
-          AI Assistant · Uses only your goal and current numeric bounds (no credentials or URLs). Not saved to chat history.
-        </span>
       </div>
       <div className={summary.actions}>
         <Button variant="secondary" busy={busy} disabled={disabled || !goal.trim()} onClick={() => void requestPreview()}>
           {busy ? 'Preparing…' : 'Preview changes'}
         </Button>
       </div>
-      {error && <Notice title="Settings preview unavailable" tone="error">{error}</Notice>}
+      {error && <Notice title="No changes suggested" tone="error">{error}</Notice>}
       {notice && <p role="status">{notice}</p>}
       {result && <>
-        {result.stageDuration !== undefined && <p>Steady stage duration will update to {result.stageDuration} s.</p>}
+        {result.stageDuration !== undefined && <p>The steady stage changes to {result.stageDuration} s.</p>}
         {result.loadProfile && <section className={styles.proposedProfile} aria-label="Proposed load profile">
           <h3>Proposed {result.loadProfile.shape.toLowerCase()} profile</h3>
-          <p>Single run starting at {result.loadProfile.startRate} iter/s.</p>
-          {result.snapshot.profile.mode === 'ADAPTIVE_LOAD' && <p>Replaces adaptive trials with a single fixed profile.</p>}
+          <p>Starts at {result.loadProfile.startRate} iter/s</p>
+          {result.snapshot.profile.mode === 'ADAPTIVE_LOAD' && <p>This replaces the load search with a single run.</p>}
           {result.warmupSeconds !== undefined && <ProfilePreview profile={result.loadProfile} warmupSeconds={result.warmupSeconds}
             durationSeconds={result.loadProfile.stages.reduce((total, stage) => total + stage.durationSeconds, 0)} />}
           <ol aria-label="Proposed load stages">{result.loadProfile.stages.map((stage, index) =>
@@ -126,8 +127,8 @@ export function SettingsAssistant({ read, apply, labels, disabled }: {
           </tr>)}</tbody>
         </table>}
         <div className={summary.actions}>
-          <Button disabled={disabled} onClick={applyPreview}>Apply to form</Button>
-          <Button variant="secondary" onClick={() => setResult(undefined)}>Discard</Button>
+          <Button disabled={disabled} onClick={applyPreview}>Apply changes</Button>
+          <Button variant="secondary" onClick={() => setResult(undefined)}>Discard changes</Button>
         </div>
       </>}
     </div>

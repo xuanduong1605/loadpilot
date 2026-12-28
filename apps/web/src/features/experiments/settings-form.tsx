@@ -6,7 +6,8 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useAssistantDock, useAssistantPageBridge } from '../../components/assistant-dock';
 import { Button, Notice, TextField } from '../../components/form-controls';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
-import { Icon, type IconName } from '../../components/icon';
+import { HelpTip } from '../../components/help-tip';
+import { Icon } from '../../components/icon';
 import { useSystemScope } from '../../components/system-scope';
 import { changedScriptLines } from './snapshot-comparison';
 import { api, mutate } from '../../lib/api';
@@ -26,24 +27,24 @@ const fields = [
   ['minimumRate', 'Min load (iter/s)', 1, 10000, 1],
   ['maximumRate', 'Max load (iter/s)', 1, 10000, 1],
   ['durationSeconds', 'Total duration (s)', 1, 3600, 1],
-  ['warmupSeconds', 'Warm-up excluded (s)', 0, 3599, 1],
+  ['warmupSeconds', 'Warm-up (s)', 0, 3599, 1],
   ['p95LatencyMs', 'Max latency (ms)', 1, 600000, 1],
   ['maximumErrorRatio', 'Max error rate (%)', 0, 1, 0.001],
   ['repetitions', 'Repetitions per load', 1, 20, 1],
-  ['maximumRuns', 'Max total attempts', 1, 100, 1],
+  ['maximumRuns', 'Max runs', 1, 100, 1],
   ['totalBudgetSeconds', 'Total time budget (s)', 1, 86400, 1],
 ] as const;
 
 const executionFields = [
   ['precisionIterationsPerSecond', 'Search precision (iter/s)', 1, 10000],
-  ['preAllocatedVUs', 'Preallocated VUs', 1, 1000],
-  ['maximumVUs', 'Max VUs', 1, 1000],
-  ['workerCount', 'Workers (single worker)', 1, 1],
-  ['generatorCpuMillicores', 'Generator CPU limit (mCPU)', 50, 4000],
-  ['generatorMemoryMiB', 'Generator memory limit (MiB)', 64, 4096],
-  ['requestTimeoutMs', 'Per-request timeout (ms)', 1, 120000],
-  ['startupTimeoutSeconds', 'Worker startup timeout (s)', 1, 300],
-  ['gracefulStopSeconds', 'Graceful stop allowance (s)', 0, 60],
+  ['preAllocatedVUs', 'Starting virtual users', 1, 1000],
+  ['maximumVUs', 'Max virtual users', 1, 1000],
+  ['workerCount', 'Workers', 1, 1],
+  ['generatorCpuMillicores', 'Worker CPU limit (mCPU)', 50, 4000],
+  ['generatorMemoryMiB', 'Worker memory limit (MiB)', 64, 4096],
+  ['requestTimeoutMs', 'Request timeout (ms)', 1, 120000],
+  ['startupTimeoutSeconds', 'Worker start timeout (s)', 1, 300],
+  ['gracefulStopSeconds', 'Stop timeout (s)', 0, 60],
   ['maximumAttemptsPerRun', 'Max attempts per run', 1, 3],
 ] as const;
 
@@ -67,8 +68,8 @@ type Preset = {
 const starterPresets: Preset[] = [
   {
     id: 'steady-smoke',
-    label: 'Quick steady check',
-    caption: '5 iter/s · 30 s · p95 ≤ 250 ms',
+    label: 'Steady load',
+    caption: '5 iter/s for 30 s',
     values: {
       minimumRate: '1', maximumRate: '10', durationSeconds: '30', warmupSeconds: '5',
       p95LatencyMs: '250', maximumErrorRatio: '0.01', repetitions: '1', maximumRuns: '3', totalBudgetSeconds: '300',
@@ -83,8 +84,8 @@ const starterPresets: Preset[] = [
   },
   {
     id: 'ramp-profile',
-    label: 'Ramp & hold',
-    caption: '1 → 20 iter/s · 60 s · p95 ≤ 300 ms',
+    label: 'Ramp up',
+    caption: '1 to 20 iter/s over 60 s',
     values: {
       minimumRate: '1', maximumRate: '25', durationSeconds: '60', warmupSeconds: '15',
       p95LatencyMs: '300', maximumErrorRatio: '0.01', repetitions: '1', maximumRuns: '3', totalBudgetSeconds: '600',
@@ -106,8 +107,8 @@ const starterPresets: Preset[] = [
   },
   {
     id: 'adaptive-search',
-    label: 'Adaptive capacity',
-    caption: '5–50 iter/s · step 5 · best of 3',
+    label: 'Load search',
+    caption: 'Finds the highest load that passes, from 5 to 50 iter/s',
     values: {
       minimumRate: '5', maximumRate: '50', durationSeconds: '45', warmupSeconds: '10',
       p95LatencyMs: '250', maximumErrorRatio: '0.01', repetitions: '2', maximumRuns: '20', totalBudgetSeconds: '3600',
@@ -122,8 +123,7 @@ const starterPresets: Preset[] = [
   },
 ];
 
-const stepNames = ['Service & script', 'Load & SLO', 'Review & save'] as const;
-const stepIcons: IconName[] = ['server', 'sliders', 'checkCircle'];
+const stepNames = ['Service and script', 'Load and SLO', 'Review'] as const;
 const defaultPreset = starterPresets[0];
 
 type Review = { valid: boolean; errors: string[]; maximumAttemptSeconds: number; reservedAttemptsPerLoad: number };
@@ -466,7 +466,7 @@ export function ExperimentSettingsForm({
     if (invalid) {
       const section = invalid.closest<HTMLElement>('[data-setup-step]');
       invalid.closest('details')?.setAttribute('open', '');
-      setError('Complete the highlighted field before validating or saving.');
+      setError('Complete the highlighted field.');
       if (section) goToStep(Number(section.dataset.setupStep));
       requestAnimationFrame(() => invalid.reportValidity());
       return;
@@ -488,18 +488,11 @@ export function ExperimentSettingsForm({
         setReview(await mutate<Review>('/api/experiments/settings/validate-effective', 'POST', effective));
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Cannot validate settings.');
+      setError(reason instanceof Error ? reason.message : 'Cannot check these settings.');
     } finally {
       setBusy(false);
     }
   }
-
-  const errorPercentText = values.maximumErrorRatio && Number.isFinite(Number(values.maximumErrorRatio))
-    ? `${Number((Number(values.maximumErrorRatio) * 100).toPrecision(12))}%`
-    : undefined;
-
-  const readyCount = stepDone.slice(0, 2).filter(Boolean).length;
-  const showAside = step < 2 && !dock.visible;
 
   const primaryFieldKeys = profile.mode === 'ADAPTIVE_LOAD'
     ? new Set(['durationSeconds', 'warmupSeconds', 'minimumRate', 'maximumRate'])
@@ -513,15 +506,14 @@ export function ExperimentSettingsForm({
 
   return <>
     <PageHeading
-      title={experimentName.trim() || (draft ? 'Edit experiment draft' : 'Configure experiment')}
-      description={draft && targetName ? targetName : undefined}
+      title={experimentName.trim() || 'New experiment'}
       breadcrumbs={[
         { label: 'Experiments', href: '/experiments/' },
-        { label: draft ? 'Edit draft' : 'Configure experiment' },
       ]}
-      actions={draft && (
-        <StatusBadge tone={dirty ? 'warning' : 'success'}>{dirty ? 'Unsaved edits' : 'Draft saved'}</StatusBadge>
-      )}
+      actions={<>
+        {draft && dirty && <StatusBadge>Unsaved changes</StatusBadge>}
+        {step === 1 && !dock.visible && <Button variant="secondary" disabled={busy || reviewBusy} onClick={() => dock.openPageAction()}>Suggest settings with AI</Button>}
+      </>}
     />
 
     <nav className={styles.stepperBar} aria-label="Setup steps">
@@ -530,26 +522,20 @@ export function ExperimentSettingsForm({
           aria-current={step === index ? 'step' : undefined}
           data-complete={stepDone[index]}
           onClick={() => goToStep(index)}>
-          <span className={styles.stepIndex}>
-            {stepDone[index] && step !== index ? <Icon name="check" width={12} height={12} /> : index + 1}
-          </span>
-          <span className={styles.stepLabel}>{name}</span>
+          {name}{stepDone[index]
+            ? <Icon name="check" width={14} height={14} role="img" aria-hidden={undefined} aria-label="Done" />
+            : <span className={styles.stepMark} />}
         </button>
       ))}
     </nav>
 
-    <div className={showAside ? styles.builderGrid : styles.builderSingle}>
+    <div className={styles.builderSingle}>
       <div className={styles.builderMain}>
         {clonedFromName && !draft && (
-          <Notice title="Starting from saved settings">
-            Loaded values from {clonedFromName} into a new unsaved draft. Historical runs and snapshots will keep their original settings and names.
-          </Notice>
+          <p className={styles.targetCaption}>Copied from {clonedFromName}</p>
         )}
         {step === 1 && (
-          <section className={styles.presetBar} aria-label="Editable starter presets">
-            <div className={styles.presetHeader}>
-              <strong>Starter presets</strong>
-            </div>
+          <section className={styles.presetBar} aria-label="Presets">
             <div className={styles.presetButtons}>
               {starterPresets.map(preset => (
                 <button
@@ -572,13 +558,7 @@ export function ExperimentSettingsForm({
           onSubmit={event => { if (step !== 2) { event.preventDefault(); goToStep(step + 1); } else void submit(event); }}
           onChange={() => { setReview(undefined); setError(''); setSaved(false); setDirty(true); setActivePreset(''); }}>
           {step < 2 && (
-            <div className={styles.stepTitleRow}>
-              <div className={styles.stepTitleLeft}>
-                <Icon name={stepIcons[step]} width={16} height={16} />
-                <h2 ref={stepHeading} tabIndex={-1} className={styles.stepHeading}>{stepNames[step]}</h2>
-              </div>
-              <span className={styles.stepCounter}>Step {step + 1} of {stepNames.length}</span>
-            </div>
+            <h2 ref={stepHeading} tabIndex={-1} className={styles.srOnly}>{stepNames[step]}</h2>
           )}
 
           <div className={styles.formBody}>
@@ -589,10 +569,10 @@ export function ExperimentSettingsForm({
                 <div className={styles.subGroup}>
                   <TextField
                     id="experiment-display-name"
-                    label="Experiment name (optional)"
+                    label="Name"
                     value={experimentName}
                     maxLength={120}
-                    placeholder="e.g. Catalog peak capacity check"
+                    placeholder="Catalog peak load"
                     onChange={event => {
                       setExperimentName(event.target.value);
                       if (draft) setCustomRecordName(draft.id, event.target.value);
@@ -606,56 +586,51 @@ export function ExperimentSettingsForm({
                     <select id="experiment-system" value={targetId} onChange={event => setTargetId(event.target.value)}>
                       <option value="">Choose a service</option>
                       {targetId && !listedTarget && <option value={targetId}>{targetName ?? 'Selected service'}</option>}
-                      {visibleTargets.map(target => <option key={target.id} value={target.id}>{target.name} ({humanize(target.environment)})</option>)}
+                      {visibleTargets.map(target => <option key={target.id} value={target.id}>{target.name}</option>)}
                     </select>
                   </div>
-                  {systemsLoading && visibleTargets.length === 0 && !systemsError && <p role="status">Loading services…</p>}
-                  {systemsError && <>
+                                    {systemsError && <>
                     <Notice title="Cannot load services" tone="error">{systemsError}</Notice>
-                    <div><Button onClick={refreshSystems}>Retry services</Button></div>
+                    <div><Button variant="secondary" onClick={refreshSystems}>Try again</Button></div>
                   </>}
-                  {resolvedTarget && (
+                  {!systemsError && (
                     <p className={styles.targetCaption}>
-                      <code>{resolvedTarget.baseUrl}</code>
-                      <span>·</span>
-                      <code>{resolvedTarget.namespace} / {resolvedTarget.deployment} / {resolvedTarget.container}</code>
+                      <code>{resolvedTarget?.baseUrl ?? '\u00a0'}</code>
                     </p>
                   )}
                 </div>
 
                 <div className={styles.subGroup}>
                   <div className={styles.selectField}>
-                    <label htmlFor="experiment-scenario">k6 script</label>
+                    <label htmlFor="experiment-scenario">Script</label>
                     <select id="experiment-scenario" value={scenarioId} onChange={event => {
                       setScenarioId(event.target.value);
                       setScenarioVersion(String(scenarios?.items.find(item => item.id === event.target.value)?.latestVersion ?? ''));
                     }}>
-                      <option value="">Choose a script (required to finalize)</option>
+                      <option value="">Choose a script</option>
                       {scenarioId && !listedScript && <option value={scenarioId}>{scriptName ?? 'Selected script'}</option>}
-                      {scenarios?.items.map(item => <option key={item.id} value={item.id}>{item.name} · v{item.latestVersion}</option>)}
+                      {scenarios?.items.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
                     </select>
                   </div>
-                  {!scenarios && !scenarioError && <p role="status">Loading scripts…</p>}
                   {scenarioError && <>
                     <Notice title="Cannot load scripts" tone="error">{scenarioError}</Notice>
-                    <div><Button onClick={() => setScenarioRetry(value => value + 1)}>Retry scripts</Button></div>
+                    <div><Button variant="secondary" onClick={() => setScenarioRetry(value => value + 1)}>Try again</Button></div>
                   </>}
                   {scenarios && scenarios.total > 12 && (
                     <div className={styles.pagerRow}>
-                      <Button variant="secondary" disabled={!scenarioOffset} onClick={() => setScenarioOffset(value => Math.max(0, value - 12))}>Previous</Button>
-                      <Button variant="secondary" disabled={scenarioOffset + 12 >= scenarios.total} onClick={() => setScenarioOffset(value => value + 12)}>Next</Button>
+                      <Button variant="secondary" disabled={!scenarioOffset} onClick={() => setScenarioOffset(value => Math.max(0, value - 12))}>Previous scripts</Button>
+                      <Button variant="secondary" disabled={scenarioOffset + 12 >= scenarios.total} onClick={() => setScenarioOffset(value => value + 12)}>Next scripts</Button>
                     </div>
                   )}
                   {scriptError && <Notice title="Cannot load script" tone="error">{scriptError}</Notice>}
                   {script && (
                     <div className={styles.selectionPreview}>
-                      <strong>{script.name} · Pinned v{script.version}</strong>
+                      <span>Version {script.version}</span>
                       {latestApproved && (
                         <div>
-                          Latest approved v{latestApproved.version}
                           {latestApproved.version !== script.version && (
                             <details>
-                              <summary>Review source changes from v{script.version} to v{latestApproved.version}</summary>
+                              <summary>Compare with approved version {latestApproved.version}</summary>
                               <pre className={styles.diffPre}>
                                 {changedScriptLines(script.source, latestApproved.source)}
                               </pre>
@@ -664,9 +639,7 @@ export function ExperimentSettingsForm({
                         </div>
                       )}
                       <div className={styles.previewBadges}>
-                        <StatusBadge tone={script.approved ? 'success' : 'warning'}>
-                          {script.approved ? 'Approved' : 'Needs approval'}
-                        </StatusBadge>
+                        {!script.approved && <StatusBadge tone="warning">Not approved</StatusBadge>}
                         {latestApproved && latestApproved.version !== script.version && (
                           <Button
                             variant="secondary"
@@ -675,11 +648,11 @@ export function ExperimentSettingsForm({
                               setDirty(true); setSaved(false); setReview(undefined);
                             }}
                           >
-                            Use approved v{latestApproved.version}
+                            Use version {latestApproved.version}
                           </Button>
                         )}
                         <Link className={styles.inlineLink} href={`/scenarios/editor/?id=${encodeURIComponent(script.scenarioId)}`}>
-                          Open editor <Icon name="arrow" width={13} height={13} />
+                          Edit script
                         </Link>
                       </div>
                     </div>
@@ -687,7 +660,7 @@ export function ExperimentSettingsForm({
                   {!script && (
                     <div>
                       <Link className={styles.inlineLink} href={scenarioId ? `/scenarios/editor/?id=${encodeURIComponent(scenarioId)}` : '/scenarios/'}>
-                        Create or approve a script <Icon name="arrow" width={13} height={13} />
+                        {scenarioId ? 'Edit script' : 'View scripts'}
                       </Link>
                     </div>
                   )}
@@ -699,13 +672,8 @@ export function ExperimentSettingsForm({
               <fieldset disabled={busy || reviewBusy} className={styles.fields}>
                 <legend>Load profile, SLO, and execution limits</legend>
 
+                <div className={styles.loadColumns}>
                 <div className={styles.subGroup}>
-                  {step === 1 && canPlot && duration !== undefined && warmup !== undefined && (
-                    <div className={styles.livePreviewBox}>
-                      <ProfilePreview profile={encodeProfile(profile, duration)} durationSeconds={duration} warmupSeconds={warmup} />
-                    </div>
-                  )}
-
                   <LoadProfileEditor value={profile}
                     durationSeconds={duration}
                     onSyncDuration={seconds => {
@@ -720,24 +688,7 @@ export function ExperimentSettingsForm({
                         measurementCustomRef.current = expected === undefined || Number(value.measurementSeconds) !== expected;
                       }
                       setProfile(value); setDirty(true); setSaved(false); setReview(undefined);
-                    }} />
-                  {draft && !draft.loadProfile && (
-                    <Notice title="Load profile needed">Choose and save an explicit load profile before reviewing this draft.</Notice>
-                  )}
-
-                  <div className={styles.subGroupHead}>
-                    <h3>Timing{profile.mode === 'ADAPTIVE_LOAD' ? ' & search bounds' : ''}</h3>
-                    {duration !== undefined && warmup !== undefined && measurement !== undefined && (
-                      <span className={styles.mathPill} data-tone={windowOverflow ? 'danger' : unmeasuredTail > 0 ? 'warning' : 'success'}>
-                        {windowOverflow
-                          ? `Warm-up (${warmup} s) + window (${measurement} s) exceeds duration (${duration} s)`
-                          : unmeasuredTail > 0
-                            ? `Measured: ${warmup}–${warmup + measurement} s of ${duration} s · ${unmeasuredTail} s unmeasured tail`
-                            : `Measurement window: ${warmup}–${warmup + measurement} s of ${duration} s`}
-                      </span>
-                    )}
-                  </div>
-                  <div className={styles.boundFields}>
+                    }}>
                     {fields.filter(([key]) => primaryFieldKeys.has(key)).map(([key, label, min, max, fieldStep]) => (
                       <TextField key={key} id={key} name={key} label={label} type="number" required min={min} max={max} step={fieldStep}
                         value={values[key] ?? ''} onChange={event => {
@@ -753,30 +704,44 @@ export function ExperimentSettingsForm({
                         value={executionValues.precisionIterationsPerSecond ?? ''}
                         onChange={event => setExecutionValues(previous => ({ ...previous, precisionIterationsPerSecond: event.target.value }))} />
                     )}
-                  </div>
+                  </LoadProfileEditor>
+                  {draft && !draft.loadProfile && (
+                    <Notice title="Load profile needed">Choose a load profile and save the draft.</Notice>
+                  )}
+
+                  {windowOverflow ? (
+                    <div><StatusBadge tone="danger">Warm-up and measurement are longer than the test</StatusBadge></div>
+                  ) : unmeasuredTail > 0 && (
+                    <div><StatusBadge tone="warning">The last {unmeasuredTail} s are not measured</StatusBadge></div>
+                  )}
                 </div>
 
+                <div className={styles.loadSide}>
+                  {step === 1 && canPlot && duration !== undefined && warmup !== undefined && (
+                    <div className={styles.livePreviewBox}>
+                      <ProfilePreview profile={encodeProfile(profile, duration)} durationSeconds={duration} warmupSeconds={warmup} />
+                    </div>
+                  )}
                 <div className={styles.subGroup}>
                   <SloPolicyEditor value={slo} onChange={value => { setSlo(value); setDirty(true); setSaved(false); setReview(undefined); }}
                     latencyThreshold={values.p95LatencyMs ?? ''} errorRatio={values.maximumErrorRatio ?? ''}
                     onLatency={value => setValues(previous => ({ ...previous, p95LatencyMs: value }))}
                     onError={value => setValues(previous => ({ ...previous, maximumErrorRatio: value }))} />
                   {draft && !draft.sloPolicy && (
-                    <Notice title="SLO review needed">Choose an explicit percentile and throughput condition before reviewing this draft.</Notice>
+                    <Notice title="SLO needed">Choose a percentile and save the draft.</Notice>
                   )}
                   {draft?.sloPolicy && draft.sloPolicy.resourceConditions == null && (
-                    <Notice title="Resource SLO review needed">Choose target resource conditions or leave them unconfigured before reviewing.</Notice>
+                    <Notice title="CPU and memory SLO needed">Choose a limit or None, then save the draft.</Notice>
                   )}
                 </div>
 
                 <details className={styles.inlineDisclosure} open={Boolean(draft && !draft.executionBounds)}>
                   <summary>
-                    Advanced budgets &amp; execution limits
-                    {attemptCeiling !== undefined ? ` · ${attemptCeiling} s ceiling` : ''}
+                    Limits
                   </summary>
                   <div className={styles.disclosureBody}>
                     {draft && !draft.executionBounds && (
-                      <Notice title="Execution limits needed">Complete these limits and save a new revision before reviewing.</Notice>
+                      <Notice title="Limits needed">Fill these in and save the draft.</Notice>
                     )}
                     <div className={styles.boundFields}>
                       {advancedFieldKeys.map(([key, label, min, max, fieldStep]) => (
@@ -785,11 +750,7 @@ export function ExperimentSettingsForm({
                       ))}
                       {advancedExecutionFields.map(([key, label, min, max]) => (
                         key === 'workerCount' ? (
-                          <div key={key} className={styles.readonlyField}>
-                            <span className={styles.readonlyLabel}>Worker topology</span>
-                            <strong className={styles.readonlyValue}>1 worker (single-worker mode)</strong>
-                            <input type="hidden" name="workerCount" value={executionValues[key] || '1'} />
-                          </div>
+                          <input key={key} type="hidden" name="workerCount" value={executionValues[key] || '1'} />
                         ) : (
                           <TextField key={key} id={key} name={key} label={label} type="number" required min={min} max={max} step={1}
                             value={executionValues[key] ?? ''} onChange={event => setExecutionValues(previous => ({ ...previous, [key]: event.target.value }))} />
@@ -798,17 +759,18 @@ export function ExperimentSettingsForm({
                     </div>
                   </div>
                 </details>
+                </div>
+                </div>
               </fieldset>
             </div>
 
             {reviewedPolicy && (
               <div className={summary.stack}>
-                <h2 ref={stepHeading} tabIndex={-1} className={styles.srOnly}>Review &amp; save</h2>
+                <h2 ref={stepHeading} tabIndex={-1} className={styles.srOnly}>Review</h2>
                 <div className={styles.reviewActionBar}>
-                  <strong>Save &amp; validate draft</strong>
                   <div className={summary.actions}>
-                    <Button type="submit" variant="secondary" disabled={busy || reviewBusy}>Validate settings</Button>
-                    <Button type="submit" name="action" value="save" busy={busy} disabled={reviewBusy || !targetId}>Save draft</Button>
+                    <Button type="submit" variant="secondary" disabled={busy || reviewBusy}>Check settings</Button>
+                    <Button type="submit" variant={dirty || !draft ? 'primary' : 'secondary'} name="action" value="save" busy={busy} disabled={reviewBusy || !targetId}>Save draft</Button>
                   </div>
                 </div>
 
@@ -816,44 +778,41 @@ export function ExperimentSettingsForm({
                   <>
                     <SloSummary percentile={slo.latencyPercentile} latency={values.p95LatencyMs} errorRatio={values.maximumErrorRatio}
                       throughputKind={reviewedPolicy.throughputKind} throughput={slo.minimumThroughputRps}
-                      throughputEmpty={slo.throughputChoice === 'NONE' ? 'Not configured' : slo.throughputChoice ? 'Not entered' : 'Not selected'}
-                      resources={reviewedPolicy.resourceConditions} resourceEmpty={slo.resourceChoice === 'NONE' ? 'Not configured' : slo.resourceChoice ? 'Not entered' : 'Not selected'}
-                      httpDefinition edit={<Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(1)}>Edit load &amp; SLO</Button>} />
+                      throughputEmpty={slo.throughputChoice === 'NONE' ? undefined : 'Not entered'}
+                      resources={reviewedPolicy.resourceConditions} resourceEmpty={slo.resourceChoice === 'NONE' ? undefined : 'Not entered'}
+                      edit={<Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(1)}>Edit</Button>} />
 
                     <LoadSummary profile={canPlot ? encodeProfile(profile, duration!) : null} duration={duration} warmup={warmup}
-                      edit={<Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(1)}>Edit load &amp; SLO</Button>} rows={[
-                        ['Test mode', profile.mode === 'SINGLE_RUN' ? 'Single run' : profile.mode === 'ADAPTIVE_LOAD' ? 'Adaptive capacity' : 'Not selected'],
+                      edit={<Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(1)}>Edit</Button>} rows={[
+                        ['Test mode', profile.mode === 'SINGLE_RUN' ? 'Single run' : profile.mode === 'ADAPTIVE_LOAD' ? 'Load search' : 'Not selected'],
                         ['Load shape', profile.shape ? humanize(profile.shape) : 'Not selected'],
-                        ['Starting rate', profile.mode === 'ADAPTIVE_LOAD' ? 'Selected per trial' : profile.startRate ? `${profile.startRate} iter/s` : 'Not entered'],
-                        ['Load bounds', values.minimumRate && values.maximumRate ? `${values.minimumRate}–${values.maximumRate} iter/s` : 'Not entered'],
-                        ['Duration / warm-up', duration !== undefined && warmup !== undefined ? `${duration} s total / ${warmup} s warm-up` : 'Not entered'],
-                        ['Measurement window', measurement !== undefined && warmup !== undefined
-                          ? `${warmup}–${warmup + measurement} s (${measurement} s)${unmeasuredTail > 0 ? ` · ${unmeasuredTail} s unmeasured tail` : ''}`
+                        ...(profile.mode === 'ADAPTIVE_LOAD' ? [] : [[profile.shape === 'STEADY' ? 'Rate' : 'Starting rate', profile.startRate ? `${profile.startRate} iter/s` : 'Not entered'] as [string, string]]),
+                        ...(profile.mode === 'ADAPTIVE_LOAD' ? [['Load range', values.minimumRate && values.maximumRate ? `${values.minimumRate} to ${values.maximumRate} iter/s` : 'Not entered'] as [string, string]] : []),
+                        ['Duration', duration !== undefined ? `${duration} s` : 'Not entered'],
+                        ['Measured', measurement !== undefined && warmup !== undefined
+                          ? `${warmup} to ${warmup + measurement} s`
                           : 'Not entered'],
                       ]} />
 
                     <section className={summary.section} aria-label="Service and script">
                       <div className={summary.sectionHead}>
                         <div className={summary.sectionTitleRow}>
-                          <Icon name="server" width={16} height={16} />
-                          <h3>Service &amp; script</h3>
+                          <h3>Service and script</h3>
                         </div>
-                        <Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(0)}>Edit service &amp; script</Button>
+                        <Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(0)}>Edit</Button>
                       </div>
                       <div className={summary.sectionBody}>
                         <SummaryRows rows={[
                           ['Service', targetName ?? (targetId ? 'Selected service' : 'Not selected')],
                           ['Script', scriptName ?? 'Not selected'],
-                          ['Script approval', script ? script.approved ? 'Approved' : 'Needs approval' : 'Unavailable'],
                         ]} />
                         {(() => {
                           const scriptMax = script ? maxLiteralScriptTimeoutMs(script.source) : null;
                           const bound = Number(executionValues.requestTimeoutMs);
                           if (scriptMax !== null && Number.isFinite(bound) && bound > 0 && scriptMax > bound) {
                             return (
-                              <Notice title="Script timeout exceeds experiment per-request bound" tone="error">
-                                The selected script uses a literal timeout of {scriptMax} ms, which exceeds this experiment&apos;s per-request timeout bound ({bound} ms).
-                                Either edit and approve a new script version with a timeout ≤ {bound} ms, or raise the experiment&apos;s per-request timeout bound under Execution limits before finalizing.
+                              <Notice title="The script waits longer than this experiment allows" tone="error">
+                                The script&apos;s timeout is {scriptMax} ms and the request timeout here is {bound} ms. Raise the request timeout under Limits, or shorten the script&apos;s.
                               </Notice>
                             );
                           }
@@ -863,7 +822,7 @@ export function ExperimentSettingsForm({
                     </section>
 
                     <details className={summary.more}>
-                      <summary>Execution limits &amp; budgets</summary>
+                      <summary>Limits</summary>
                       <div className={summary.moreBody}>
                         <SummaryRows rows={[
                           ...fields.filter(([key]) => ['repetitions', 'maximumRuns', 'totalBudgetSeconds'].includes(key)).map(([key, label]): [string, string | undefined] => [label, values[key] || undefined]),
@@ -879,24 +838,23 @@ export function ExperimentSettingsForm({
               </div>
             )}
 
-            {error && <Notice title="Validation unavailable" tone="error">{error}</Notice>}
-            {saved && <Notice title="Draft saved">Ready to review and finalize below.</Notice>}
+            {error && <Notice title="Settings need attention" tone="error">{error}</Notice>}
             {review && (review.valid
-              ? <Notice title="Settings validated">Attempt ceiling {review.maximumAttemptSeconds} s · {review.reservedAttemptsPerLoad} reserved attempts per load.</Notice>
-              : <Notice title="Review settings" tone="error">{review.errors.join(' ')}</Notice>)}
+              ? <p className={styles.targetCaption} role="status">Settings are valid. Each run takes up to {review.maximumAttemptSeconds} s.</p>
+              : <Notice title="Settings need attention" tone="error">{review.errors.join(' ')}</Notice>)}
           </div>
 
           <div className={styles.stepActions}>
             {step > 0 ? (
               <Button variant="secondary" disabled={busy || reviewBusy} onClick={() => goToStep(step - 1)}>
-                <Icon name="arrowLeft" width={14} height={14} />Back
+                Back
               </Button>
             ) : <span />}
             <div className={styles.stepActionRight}>
-              {draft && <a className={styles.inlineLink} href={`/experiments/new/?draft=${encodeURIComponent(draft.id)}`}>Reload saved draft</a>}
+              {draft && dirty && <a className={styles.inlineLink} href={`/experiments/new/?draft=${encodeURIComponent(draft.id)}`}>Discard changes</a>}
               {step < 2 && (
                 <Button disabled={busy || reviewBusy} onClick={() => goToStep(step + 1)}>
-                  Next: {stepNames[step + 1]} <Icon name="arrow" width={14} height={14} />
+                  {step === 0 ? 'Set load and SLO' : 'Review experiment'}
                 </Button>
               )}
             </div>
@@ -916,72 +874,6 @@ export function ExperimentSettingsForm({
         </div>
       </div>
 
-      {showAside && (
-        <aside className={styles.builderAside} aria-label="Configuration blueprint">
-          <section className={styles.blueprintCard}>
-            <div className={styles.blueprintHead}>
-              <div className={styles.blueprintTitle}>
-                <Icon name="fileText" width={15} height={15} />
-                <h3>Summary</h3>
-              </div>
-              <StatusBadge tone={readyCount === 2 ? 'success' : 'warning'}>{readyCount}/2 ready</StatusBadge>
-            </div>
-            <div className={styles.blueprintList}>
-              <button type="button" className={styles.blueprintItem} onClick={() => goToStep(0)}>
-                <span className={styles.blueprintKey}>Service</span>
-                <span className={styles.blueprintVal}>{targetName ?? <span className={styles.unsetText}>Not selected</span>}</span>
-              </button>
-              <button type="button" className={styles.blueprintItem} onClick={() => goToStep(0)}>
-                <span className={styles.blueprintKey}>Script</span>
-                <span className={styles.blueprintVal}>
-                  {scriptName ?? <span className={styles.unsetText}>Not selected</span>}
-                  {script && <span className={styles.blueprintTag} data-approved={script.approved}>{script.approved ? 'Approved' : 'Needs approval'}</span>}
-                </span>
-              </button>
-              <button type="button" className={styles.blueprintItem} onClick={() => goToStep(1)}>
-                <span className={styles.blueprintKey}>Load profile</span>
-                <span className={styles.blueprintVal}>
-                  {profile.mode && profile.shape
-                    ? `${profile.mode === 'ADAPTIVE_LOAD' ? 'Adaptive' : humanize(profile.shape)}${duration ? ` · ${duration} s` : ''}${profile.mode === 'SINGLE_RUN' && profile.startRate ? ` · ${profile.startRate} iter/s` : values.minimumRate && values.maximumRate ? ` · ${values.minimumRate}–${values.maximumRate} iter/s` : ''}`
-                    : <span className={styles.unsetText}>Not configured</span>}
-                </span>
-              </button>
-              <button type="button" className={styles.blueprintItem} onClick={() => goToStep(1)}>
-                <span className={styles.blueprintKey}>SLO target</span>
-                <span className={styles.blueprintVal}>
-                  {slo.latencyPercentile && values.p95LatencyMs
-                    ? `${slo.latencyPercentile.toLowerCase()} ≤ ${values.p95LatencyMs} ms${errorPercentText ? ` · err ≤ ${errorPercentText}` : ''}`
-                    : <span className={styles.unsetText}>Not configured</span>}
-                </span>
-              </button>
-            </div>
-
-            <div className={styles.blueprintActions}>
-              <Button
-                variant={readyCount === 2 ? 'primary' : 'secondary'}
-                disabled={busy || reviewBusy || !targetId}
-                onClick={() => goToStep(2)}
-              >
-                {readyCount === 2 ? 'Review & create snapshot' : 'Continue to review'}
-              </Button>
-              {!targetId && (
-                <span className={styles.blueprintHint}>Select a service to continue.</span>
-              )}
-              {targetId && !scenarioId && (
-                <span className={styles.blueprintHint}>Choose an approved script before creating a snapshot.</span>
-              )}
-            </div>
-          </section>
-
-          <Button
-            variant="secondary"
-            disabled={busy || reviewBusy}
-            onClick={() => dock.openPageAction()}
-          >
-            <Icon name="sparkles" width={14} height={14} />Suggest settings with AI
-          </Button>
-        </aside>
-      )}
     </div>
   </>;
 }

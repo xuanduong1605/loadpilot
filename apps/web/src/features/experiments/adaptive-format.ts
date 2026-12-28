@@ -12,9 +12,9 @@ export function mixedLoads(trials: { requestedRate: number; outcome: string }[])
 }
 
 export const SEARCH_METHODS = {
-  ADAPTIVE: 'Adaptive search (fewest trials)',
-  STOPPING_SWEEP: 'Sweep up, stop at the first failing load',
-  FULL_SWEEP: 'Full sweep of every load',
+  ADAPTIVE: 'Search (fewest tests)',
+  STOPPING_SWEEP: 'Step up until a load fails',
+  FULL_SWEEP: 'Full sweep (every load)',
 } as const;
 
 export type SearchMethod = keyof typeof SEARCH_METHODS;

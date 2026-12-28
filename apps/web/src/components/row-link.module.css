@@ -1,0 +1,13 @@
+/* The link inside the row covers the whole row; other controls sit above it. */
+.row { position: relative; cursor: pointer; }
+.row:hover { background: var(--surface-hover); }
+
+.link { color: inherit; text-decoration: none; }
+.link::after { content: ''; position: absolute; inset: 0; }
+.link:focus-visible { outline: none; }
+.link:focus-visible::after { outline: 2px solid var(--primary); outline-offset: -2px; }
+
+.control { position: relative; z-index: 1; }
+
+.chevron { display: block; flex-shrink: 0; color: var(--muted); }
+.row:hover .chevron { color: var(--ink); }

@@ -9,8 +9,9 @@ import { formatLoadUnit, formatUtcDateTime, humanize, UUID_PATTERN } from '../..
 import { requestId } from '../../lib/request-id';
 import { cleanUserMessage } from '../../lib/user-errors';
 import { Button, Notice, SelectField } from '../../components/form-controls';
-import { PageHeading, StatusBadge } from '../../components/console-ui';
-import { Icon } from '../../components/icon';
+import { PageHeading } from '../../components/console-ui';
+import { HelpTip } from '../../components/help-tip';
+import { Skeleton } from '../../components/skeleton';
 import controls from '../../components/form-controls.module.css';
 import type { ConnectionPolicy, ConnectionView } from '../targets/connection-types';
 import type { Target } from '../targets/types';
@@ -33,6 +34,7 @@ import {
   verificationFailureDiagnosis,
   type SnapshotRuntimeVerificationStatus,
 } from './runtime-verification';
+import { setupLabel } from './restoration';
 import summary from './experiment-summary.module.css';
 
 export type Draft = { id: string; targetId: string; displayName?: string | null; settings: Record<string, number>; revision: number; updatedAt?: string; scenarioId: string | null; scenarioVersion: number | null; executionBounds: Record<string, number | null> | null; loadProfile: LoadProfile | null; sloPolicy: SloPolicy | null };
@@ -84,15 +86,15 @@ function WorkerRenewal({ target, onRenewed }: { target: Snapshot['inputs']['targ
       api<ConnectionPolicy>('/api/integrations/config', { signal }),
     ]).then(([connection, policy]) => {
       if (!signal.aborted) setDetails({ connection, policy });
-    }).catch(() => { if (!signal.aborted) setError('Cannot read worker settings. Check the service connection.'); });
+    }).catch(() => { if (!signal.aborted) setError('Cannot load the worker settings.'); });
     return () => controller.abort();
   }, [target.id]);
-  if (!details) return <p role="status">{error || 'Reading worker settings…'}</p>;
+  if (!details) return <p role="status">{error || 'Loading worker'}</p>;
   const worker = details.connection.worker;
-  if (!worker?.namespace || worker.inherited || worker.legacy) return <p>Manage this connection in service settings.</p>;
+  if (!worker?.namespace || worker.inherited || worker.legacy) return <p>Change this worker in the service settings.</p>;
   return <ExecutionCredentialForm renewalOnly target={target} connection={details.connection}
     secureTransport={details.policy.secureTransport} encryptionAvailable={details.policy.encryptionAvailable}
-    autoRenewalEnabled={details.policy.workerTokenAutoRenewal} renewBeforeSeconds={details.policy.workerTokenRenewBeforeSeconds}
+    autoRenewalEnabled={details.policy.workerTokenAutoRenewal}
     onSaved={onRenewed} />;
 }
 
@@ -193,7 +195,7 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
       }
     } catch (reason) {
       if (mounted.current) {
-        setVerificationError(reason instanceof Error ? reason.message : 'Could not request automatic runtime verification.');
+        setVerificationError(reason instanceof Error ? reason.message : 'Cannot check the worker.');
       }
     } finally {
       if (mounted.current) setVerificationBusy(false);
@@ -277,10 +279,10 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
       anchor.click();
       anchor.remove();
       window.setTimeout(() => URL.revokeObjectURL(href), 1000);
-      setScopeFeedback(template ? 'Complete the operator template on the signing host before use.' : 'Downloaded probe scope JSON.');
+      setScopeFeedback(template ? 'Template downloaded.' : 'Check file downloaded.');
     } catch (reason) {
       if (mounted.current) {
-        setScopeFeedback(reason instanceof Error ? reason.message : 'Could not download probe scope JSON.');
+        setScopeFeedback(reason instanceof Error ? reason.message : 'Cannot download the file.');
       }
     } finally {
       if (mounted.current) setScopeBusy(false);
@@ -295,7 +297,7 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
       setCopiedScope(true);
       window.setTimeout(() => { if (mounted.current) setCopiedScope(false); }, 2000);
     } catch {
-      if (mounted.current) setScopeFeedback(`Copy unavailable; use ${probeScopePath}`);
+      if (mounted.current) setScopeFeedback(`Cannot copy. The URL is ${probeScopePath}`);
     }
   }
 
@@ -335,7 +337,7 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
       });
       if (!mounted.current) return;
       if (!run.id || run.snapshotId !== snapshot.id || run.requestKey !== requestKey.current) {
-        throw new Error('The platform could not confirm which run was queued. Retry this start request.');
+        throw new Error('Loadpilot cannot confirm the run. Try to start again.');
       }
       setReadiness({ ...fresh, existingRunId: run.id });
       router.push(`/experiments/monitor/?run=${encodeURIComponent(run.id)}`);
@@ -347,7 +349,7 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
         setAcknowledged(false);
         return;
       }
-      setError(reason instanceof Error ? reason.message : 'The platform could not confirm the start. Retry this start request.');
+      setError(reason instanceof Error ? reason.message : 'Loadpilot cannot confirm the run. Try to start again.');
       if (reason instanceof ApiError && (reason.status === 409 || reason.code === 'EXECUTION_UNAVAILABLE')) recheck();
     } finally { pending.current = false; setStarting(false); setStartPhase(null); }
   }
@@ -357,84 +359,49 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
   const autoVerifierControlsRetry = readiness?.gate === 'RUNTIME_EVIDENCE_MISSING'
     && (repeatMode || !readiness.existingRunId)
     && Boolean(verification?.enrolled);
-
-  const badgeTone = !readiness && !checkError
-    ? 'neutral'
-    : !repeatMode && readiness?.existingRunId
-      ? 'info'
-      : startReady
-        ? 'success'
-        : checkError
-          ? 'danger'
-          : 'warning';
-  const badgeLabel = !readiness && !checkError
-    ? 'Checking readiness'
-    : !repeatMode && readiness?.existingRunId
-      ? 'Run recorded'
-      : startReady
-        ? (repeatMode ? 'Ready to run again' : 'Ready to start')
-        : needsReview
-          ? 'Fresh review required'
-          : 'Action needed';
+  const headingRepeatsButton = startReady || (!readiness && !checkError);
 
   return (
     <section className={summary.section} aria-labelledby="start-experiment-title">
-      <div className={summary.sectionHead}>
+      <div className={headingRepeatsButton ? summary.srOnly : summary.sectionHead}>
         <div className={summary.sectionTitleRow}>
-          <Icon name="activity" width={16} height={16} />
-          <h2 id="start-experiment-title">Execution readiness</h2>
-          <StatusBadge tone={badgeTone}>{badgeLabel}</StatusBadge>
+          <h2 id="start-experiment-title">{!repeatMode && readiness?.existingRunId ? 'This experiment has run' : repeatMode ? 'Run again' : 'Start experiment'}</h2>
         </div>
         {((checkError && !needsReview) || (readiness && !startReady && !readiness.existingRunId && !autoVerifierControlsRetry)) && (
           <Button variant="secondary" onClick={recheck}>
-            <Icon name="refresh" width={14} height={14} />Check again
+            Check again
           </Button>
         )}
       </div>
 
       <div className={summary.sectionBody}>
-        {!readiness && !checkError && <p role="status">Checking whether this snapshot can start…</p>}
+        {!readiness && !checkError && <p className={summary.inlineNote} role="status">Checking whether this can start</p>}
 
         {needsResources && (
-          resourceCheck?.state === 'FRESH' ? (
-            <p className={summary.inlineNote}>
-              Resource metrics ready for{' '}
-              <code>
-                {resourceCheck.namespace ?? snapshot.inputs.target.namespace} / {resourceCheck.deployment ?? snapshot.inputs.target.deployment} ({resourceCheck.container ?? snapshot.inputs.target.container})
-              </code>
-              {resourceCheck.sampleAt && <> · Last sample {formatUtcDateTime(resourceCheck.sampleAt)}</>}.
-            </p>
-          ) : (
+          resourceCheck?.state !== 'FRESH' && (readiness || resourceCheck) && (
             <Notice
-              title="Resource metrics need attention"
+              title="CPU and memory metrics are missing"
               tone={resourceCheck ? 'warning' : 'info'}
             >
               {resourceCheck ? (
                 <>
                   <p>
-                    <strong>{humanize(resourceCheck.state)}</strong> for{' '}
-                    <code>
-                      {resourceCheck.namespace ?? snapshot.inputs.target.namespace} / {resourceCheck.deployment ?? snapshot.inputs.target.deployment} ({resourceCheck.container ?? snapshot.inputs.target.container})
-                    </code>
-                    {resourceCheck.sampleAt && <> · Last sample {formatUtcDateTime(resourceCheck.sampleAt)}</>}.
-                  </p>
-                  <p>
                     {cleanUserMessage(
                       resourceCheck.reason,
-                      'Fresh pod metrics are needed to evaluate CPU and memory SLOs. Without them, resource SLOs will report Insufficient data.',
+                      'Without them, the CPU and memory SLO will be Insufficient data.',
                     )}
                   </p>
                   <div className={summary.actions}>
-                    <Button variant="secondary" disabled={starting} onClick={recheck}>Recheck resources</Button>
+                    <Button variant="secondary" disabled={starting} onClick={recheck}>Check metrics again</Button>
                   </div>
                 </>
-              ) : 'Checking target resource metrics…'}
+              ) : 'Checking metrics'}
             </Notice>
           )
         )}
 
         {checkError && (
-          <Notice title={needsReview ? 'Fresh review required' : 'Cannot check execution readiness'} tone="error">
+          <Notice title={needsReview ? 'The service changed' : 'Cannot check this experiment'} tone="error">
             {needsReview && (
               <p>
                 Saved URL: <code>{snapshot.inputs.target.baseUrl}</code>
@@ -442,8 +409,8 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
               </p>
             )}
             <p>
-              {cleanUserMessage(checkError.message, 'Unable to check whether this experiment is ready to start.')}
-              {needsReview && ' Clone this draft to review and finalize with the updated service settings.'}
+              {cleanUserMessage(checkError.message, 'Try again.')}
+              {needsReview && ' Copy the experiment to use the new settings.'}
             </p>
           </Notice>
         )}
@@ -451,7 +418,7 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
         {needsReview && (
           <div className={summary.actions}>
             <Link className={controls.button} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
-              Clone and review updated inputs
+              Copy experiment
             </Link>
           </div>
         )}
@@ -459,13 +426,13 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
         {!repeatMode && readiness?.existingRunId && (
           <div className={summary.actions}>
             <Link className={controls.button} href={`/experiments/monitor/?run=${encodeURIComponent(readiness.existingRunId)}`}>
-              Open run <Icon name="arrow" width={14} height={14} />
+              Open run
             </Link>
             <Button variant="secondary" onClick={enterRepeatMode}>
-              <Icon name="refresh" width={14} height={14} />Run again
+              Run again
             </Button>
             <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
-              Clone as new draft
+              Copy experiment
             </Link>
           </div>
         )}
@@ -474,54 +441,54 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
           const isRuntimeGate = readiness.gate === 'RUNTIME_EVIDENCE_MISSING';
           const hasAutoVerifier = isRuntimeGate && Boolean(verification?.enrolled);
           const req = verification?.request ?? null;
-          const workerLabel = verification?.workerDisplayName || 'Enrolled worker';
+          const workerLabel = verification?.workerDisplayName || 'the worker';
           const diagnosis = hasAutoVerifier ? verificationFailureDiagnosis(req, Boolean(verification?.workerOnline)) : null;
           const startRef = req?.claimedAt ?? req?.createdAt ?? null;
 
           const gateTitle = readiness.gate === 'MONITOR_DISABLED'
-            ? 'Execution monitoring is disabled'
+            ? 'Runs are turned off'
             : readiness.gate === 'WORKER_CONNECTION_NOT_READY'
               ? 'Worker connection needs attention'
               : readiness.gate === 'INVALID_SCRIPT_POLICY'
                 ? 'Script exceeds experiment limits'
                 : readiness.gate === 'INVALID_WORKER_BINDING'
-                  ? 'Worker configuration needs attention'
+                  ? 'Worker needs attention'
                   : readiness.runtimeEvidenceFailureKind === 'TRUST_CONFIG_INVALID'
-                    ? 'Worker verification settings need attention'
+                    ? 'Worker check is not set up'
                     : isRuntimeGate
-                      ? (readiness.runtimeEvidenceFailureKind === 'VERIFICATION_IN_PROGRESS' ? 'Verifying worker readiness'
-                        : readiness.runtimeEvidenceFailureKind === 'EXPIRED' ? 'Worker verification expired'
-                        : readiness.runtimeEvidenceFailureKind === 'VALIDITY_TOO_SHORT' ? 'Worker verification expires too soon'
+                      ? (readiness.runtimeEvidenceFailureKind === 'VERIFICATION_IN_PROGRESS' ? 'Checking the worker'
+                        : readiness.runtimeEvidenceFailureKind === 'EXPIRED' ? 'The worker check expired'
+                        : readiness.runtimeEvidenceFailureKind === 'VALIDITY_TOO_SHORT' ? 'The worker check expires too soon'
                         : readiness.runtimeEvidenceFailureKind === 'ACTIVE_EGRESS_POLICY' ? 'Another worker check is in progress'
-                        : readiness.runtimeEvidenceFailureKind === 'RUNTIME_STATE_CHANGED' ? 'Cluster state changed'
-                        : readiness.runtimeEvidenceFailureKind === 'RUNTIME_UNAVAILABLE' ? 'Cannot reach worker cluster'
-                        : readiness.runtimeEvidenceFailureKind === 'SIGNATURE_INVALID' ? 'Worker verification signature invalid'
-                        : readiness.runtimeEvidenceFailureKind === 'POLICY_MISMATCH' ? 'Cluster configuration changed'
-                        : 'Worker verification required')
-                      : 'Execution is not ready';
+                        : readiness.runtimeEvidenceFailureKind === 'RUNTIME_STATE_CHANGED' ? 'The cluster changed'
+                        : readiness.runtimeEvidenceFailureKind === 'RUNTIME_UNAVAILABLE' ? 'Cannot reach the worker'
+                        : readiness.runtimeEvidenceFailureKind === 'SIGNATURE_INVALID' ? 'The worker check is not trusted'
+                        : readiness.runtimeEvidenceFailureKind === 'POLICY_MISMATCH' ? 'The cluster settings changed'
+                        : 'Check the worker first')
+                      : 'This cannot start yet';
 
           const manualExplanation = readiness.runtimeEvidenceFailureKind === 'VERIFICATION_IN_PROGRESS'
-            ? 'A verification check is currently running on the worker cluster. Wait for it to finish, then check again.'
+            ? 'Wait for the check to finish, then check again.'
             : readiness.runtimeEvidenceFailureKind === 'ACTIVE_EGRESS_POLICY'
-              ? 'Wait for the active verification check on the worker cluster to finish, then click Check again.'
+              ? 'Wait for the other check to finish, then check again.'
               : readiness.runtimeEvidenceFailureKind === 'RUNTIME_STATE_CHANGED'
-                ? 'Cluster state changed since the last verification. Confirm no other checks are active, then verify again.'
+                ? 'Check the worker again.'
                 : readiness.runtimeEvidenceFailureKind === 'RUNTIME_UNAVAILABLE'
-                  ? 'Could not read current cluster state. Check the worker connection, then click Check again.'
+                  ? 'Check the worker connection, then check again.'
                   : readiness.runtimeEvidenceFailureKind === 'VALIDITY_TOO_SHORT'
-                    ? `Current verification expires${readiness.runtimeEvidenceValidUntil ? ` at ${formatUtcDateTime(readiness.runtimeEvidenceValidUntil)}` : ' soon'}, before this run’s deadline${readiness.runtimeRunBudgetDeadline ? ` (${formatUtcDateTime(readiness.runtimeRunBudgetDeadline)})` : ''}. Run a fresh verification to extend it.`
+                    ? `The check expires${readiness.runtimeEvidenceValidUntil ? ` at ${formatUtcDateTime(readiness.runtimeEvidenceValidUntil)}` : ' soon'}, before this run can finish${readiness.runtimeRunBudgetDeadline ? ` (${formatUtcDateTime(readiness.runtimeRunBudgetDeadline)})` : ''}. Check the worker again.`
                     : readiness.runtimeEvidenceFailureKind === 'EXPIRED'
-                      ? `The previous worker verification expired${readiness.runtimeEvidenceValidUntil ? ` on ${formatUtcDateTime(readiness.runtimeEvidenceValidUntil)}` : ''}. Run a fresh verification before starting.`
+                      ? `It expired${readiness.runtimeEvidenceValidUntil ? ` on ${formatUtcDateTime(readiness.runtimeEvidenceValidUntil)}` : ''}. Check the worker again.`
                       : readiness.runtimeEvidenceFailureKind === 'SIGNATURE_INVALID'
-                        ? 'The verification signature does not match the trusted worker key. Check your worker key configuration and verify again.'
+                        ? 'Its signature does not match the trusted key. Correct the key, then check the worker again.'
                         : readiness.runtimeEvidenceFailureKind === 'POLICY_MISMATCH'
-                          ? 'Cluster or target settings changed since the last verification. Run a fresh verification before starting.'
-                          : cleanUserMessage(readiness.message, 'Verify the worker cluster before starting this experiment.');
+                          ? 'Check the worker again.'
+                          : cleanUserMessage(readiness.message, 'Check the worker before you start.');
 
           const autoNoticeTitle = verificationActive
-            ? 'Verifying worker readiness'
+            ? 'Checking the worker'
             : diagnosis
-              ? (req?.status === 'EXPIRED' ? 'Worker verification timed out' : 'Worker verification failed')
+              ? (req?.status === 'EXPIRED' ? 'The worker check timed out' : 'The worker check failed')
               : gateTitle;
 
           const autoNoticeTone: 'info' | 'warning' | 'error' = verificationActive
@@ -545,21 +512,14 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
                     {verificationActive ? (
                       <p>
                         {req?.status === 'VERIFYING'
-                          ? `${workerLabel} is verifying the worker cluster (${formatElapsedSince(startRef, elapsedNow)}). Readiness refreshes automatically when finished.`
-                          : `Waiting for ${workerLabel} to start checking the cluster (${formatElapsedSince(startRef, elapsedNow)}). Readiness refreshes automatically when finished.`}
+                          ? `${workerLabel} has been checking for ${formatElapsedSince(startRef, elapsedNow)}.`
+                          : `Waiting for ${workerLabel} for ${formatElapsedSince(startRef, elapsedNow)}.`}
                       </p>
                     ) : diagnosis ? (
                       <>
-                        <p className={summary.inlineNote}>
-                          Worker: <strong>{workerLabel}</strong>
-                          {' · '}
-                          {verification?.workerLastSeenAt
-                            ? `Last check-in ${formatUtcDateTime(verification.workerLastSeenAt)}`
-                            : 'No check-in recorded yet'}
-                          {verification?.workerOnline === false ? ' (offline)' : ''}
-                        </p>
+                        {verification?.workerOnline === false && <p>{workerLabel} is offline.</p>}
                         <p>
-                          {diagnosis.phaseLabel ? <><strong>{diagnosis.phaseLabel}:</strong> {diagnosis.summary}</> : diagnosis.summary}
+                          {diagnosis.phaseLabel ? <><strong>{diagnosis.phaseLabel}:</strong> {cleanUserMessage(diagnosis.summary)}</> : cleanUserMessage(diagnosis.summary)}
                         </p>
                         <p>{diagnosis.guidance}</p>
                       </>
@@ -575,15 +535,15 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
                       disabled={verificationActive}
                       onClick={() => void triggerAutoVerification(false, true)}
                     >
-                      <Icon name="refresh" width={14} height={14} />
+
                       {verificationActive
-                        ? (req?.status === 'VERIFYING' ? 'Verifying…' : 'Queued…')
+                        ? 'Checking worker'
                         : diagnosis
-                          ? 'Retry verification'
-                          : 'Verify worker'}
+                          ? 'Check worker again'
+                          : 'Check worker'}
                     </Button>
                     <Link className={`${controls.button} ${controls.secondary}`} href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
-                      Worker settings <Icon name="arrow" width={14} height={14} />
+                      Edit worker
                     </Link>
                   </div>
                 </>
@@ -608,17 +568,16 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
                     {readiness.gate === 'INVALID_SCRIPT_POLICY' && (
                       <>
                         <Link className={controls.button} href={`/scenarios/editor/?id=${encodeURIComponent(snapshot.inputs.scenario.script.scenarioId)}`}>
-                          Edit and approve script <Icon name="arrow" width={14} height={14} />
+                          Edit script
                         </Link>
                         <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
-                          Clone draft to adjust limits
+                          Copy experiment to change limits
                         </Link>
                       </>
                     )}
                     {readiness.gate !== 'INVALID_SCRIPT_POLICY' && (
                       <Link className={`${controls.button} ${controls.secondary}`} href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
-                        {readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Renew worker credential' : 'Worker settings'}{' '}
-                        <Icon name="arrow" width={14} height={14} />
+                        {readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Renew worker token' : 'Edit worker'}
                       </Link>
                     )}
                   </div>
@@ -627,24 +586,24 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
 
               {isRuntimeGate && (
                 <details className={summary.disclosure} open={!hasAutoVerifier}>
-                  <summary>{hasAutoVerifier ? 'Manual verification options' : 'Manual verification steps & scope files'}</summary>
+                  <summary>{'Check the worker by hand'}</summary>
                   <div className={`${summary.actions} ${summary.disclosureActions}`}>
                     <Button variant="secondary" busy={scopeBusy} onClick={() => void downloadScope()}>
-                      <Icon name="download" width={14} height={14} />{scopeBusy ? 'Downloading…' : 'Download scope JSON'}
+                      {'Download check file'}
                     </Button>
                     <Button variant="secondary" disabled={scopeBusy} onClick={() => void downloadScope(true)}>
-                      Download operator template
+                      Download template
                     </Button>
                     <Button variant="secondary" onClick={() => void copyScopeUrl()}>
-                      {copiedScope ? 'Copied scope URL' : 'Copy scope URL'}
+                      {copiedScope ? 'Copied' : 'Copy file URL'}
                     </Button>
                   </div>
                   {scopeFeedback && <p className={summary.inlineNote} role="status">{scopeFeedback}</p>}
                   <ol>
-                    <li>Download the scope or operator template and keep its review object unchanged on your signing host.</li>
-                    <li>Fill in your verified cluster nodes, canary target, directories, and signing key details on the signing host.</li>
-                    <li>Run the probe tool to prepare, apply, capture, and clean up the temporary cluster probes.</li>
-                    <li>Publish the signed receipt to the Loadpilot server, then click <strong>Check again</strong>.</li>
+                    <li>Download the template to your signing host. Do not change its <code>review</code> part.</li>
+                    <li>Fill in the nodes, test address, folders and signing key.</li>
+                    <li>Run the probe tool.</li>
+                    <li>Copy the signed receipt to the Loadpilot server, then choose <strong>Check again</strong>.</li>
                   </ol>
                 </details>
               )}
@@ -663,45 +622,20 @@ function StartExperiment({ snapshot, initialRepeat }: { snapshot: Snapshot; init
           <>
             {readiness?.workerTokenExpiringSoon && readiness.workerTokenExpiresAt && (
               <Notice title="Worker token expires soon" tone="warning">
-                The worker token expires at {formatUtcDateTime(readiness.workerTokenExpiresAt)}.{' '}
+                It expires {formatUtcDateTime(readiness.workerTokenExpiresAt)}.{' '}
                 <Link href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
-                  Renew in worker settings
-                </Link>{' '}
-                before starting a longer run.
-              </Notice>
-            )}
-            {(readiness?.workerTokenExpiresAt || readiness?.runtimeEvidenceValidUntil) && (
-              <p className={summary.inlineNote}>
-                {readiness.workerTokenExpiresAt && (
-                  <>
-                    Worker ready · token expires {formatUtcDateTime(readiness.workerTokenExpiresAt)}
-                  </>
-                )}
-                {readiness.runtimeEvidenceValidUntil && (
-                  <>{readiness.workerTokenExpiresAt ? ' · ' : ''}Verified until {formatUtcDateTime(readiness.runtimeEvidenceValidUntil)}</>
-                )}
-                {readiness.runtimeEvidenceVerifiedNodes != null && readiness.runtimeEvidenceVerifiedNodes > 0 && (
-                  <> · {readiness.runtimeEvidenceVerifiedNodes} node{readiness.runtimeEvidenceVerifiedNodes === 1 ? '' : 's'}</>
-                )}
-                {' · '}
-                <Link href={`/targets/detail/?id=${encodeURIComponent(snapshot.inputs.target.id)}&screen=settings`}>
-                  Worker settings
+                  Renew worker token
                 </Link>
-              </p>
-            )}
-            {repeatMode && (
-              <Notice title="Repeat run from immutable snapshot">
-                This creates a new run using the exact finalized service, script, and effective settings without modifying earlier runs.
               </Notice>
             )}
-            {error && <Notice title="Start request could not be confirmed" tone="error">{error}</Notice>}
-            <label className={summary.acknowledge}>
-              <input type="checkbox" checked={acknowledged} disabled={starting} onChange={event => setAcknowledged(event.target.checked)} />
-              <span>I approve running this exact service, script, and effective settings.</span>
-            </label>
-            <div className={summary.actions}>
+            {error && <Notice title="The run may not have started" tone="error">{error}</Notice>}
+            <div className={summary.startRow}>
+              <label className={summary.acknowledge}>
+                <input type="checkbox" checked={acknowledged} disabled={starting} onChange={event => setAcknowledged(event.target.checked)} />
+                <span>I approve this load test on {snapshot.inputs.target.name}</span>
+              </label>
               <Button busy={starting} disabled={!acknowledged || (needsResources && !resourceCheck)} onClick={() => void start()}>
-                {starting ? (startPhase === 'checking' ? 'Checking readiness…' : 'Queuing start…') : error ? 'Retry start' : repeatMode ? 'Start repeat run' : 'Start experiment'}
+                {starting ? (startPhase === 'checking' ? 'Checking' : 'Starting') : error ? 'Try to start again' : repeatMode ? 'Run again' : 'Start experiment'}
               </Button>
             </div>
           </>
@@ -728,81 +662,81 @@ function InputDetails({ inputs, sha256 }: Preview) {
         throughputKind={sloPolicy?.throughputKind}
         throughput={sloPolicy?.minimumThroughputRps}
         throughputOperator={sloPolicy?.throughputOperator === 'GE' ? '≥' : sloPolicy?.throughputOperator ?? '≥'}
-        throughputEmpty={sloPolicy ? 'Not configured' : 'Not recorded'}
+        throughputEmpty={sloPolicy ? undefined : 'Not recorded'}
         resources={sloPolicy?.resourceConditions}
-        resourceEmpty={sloPolicy?.resourceConditions == null ? 'Not recorded' : 'Not configured'}
-        httpDefinition={!!sloPolicy}
+        resourceEmpty={sloPolicy?.resourceConditions == null ? 'Not recorded' : undefined}
       />
 
       <LoadSummary profile={loadProfile} duration={durationSeconds} warmup={warmupSeconds} rows={[
-        ['Test mode', inputs.mode === 'SINGLE_RUN' ? 'Single run' : 'Adaptive capacity'],
+        ['Test mode', inputs.mode === 'SINGLE_RUN' ? 'Single run' : 'Load search'],
         ...(loadProfile ? [
           ['Load shape', humanize(loadProfile.shape)],
-          ['Starting rate', loadProfile.startRate === null ? 'Selected per trial' : `${loadProfile.startRate} ${unit}`],
+          ...(loadProfile.startRate === null ? [] : [[loadProfile.shape === 'STEADY' ? 'Rate' : 'Starting rate', `${loadProfile.startRate} ${unit}`]]),
         ] as [string, string][] : []),
-        ['Load bounds', `${settings.minimumRate}–${settings.maximumRate} ${unit}`],
-        ...(inputs.measurementRate !== undefined ? [['Requested plateau', `${inputs.measurementRate} ${unit}`] as [string, string]] : []),
-        ['Duration / warm-up', `${durationSeconds} s total / ${warmupSeconds} s warm-up`],
+        ...(inputs.mode === 'ADAPTIVE_LOAD' ? [['Load range', `${settings.minimumRate} to ${settings.maximumRate} ${unit}`] as [string, string]] : []),
+        ...(inputs.measurementRate !== undefined && inputs.measurementRate !== loadProfile?.startRate ? [['Measured rate', `${inputs.measurementRate} ${unit}`] as [string, string]] : []),
+        ['Duration', `${durationSeconds} s`],
         ...(Number.isFinite(measurementSeconds) && Number.isFinite(warmupSeconds)
-          ? [['Measurement window', `${warmupSeconds}–${warmupSeconds + measurementSeconds} s (${measurementSeconds} s)`] as [string, string]]
+          ? [['Measured', `${warmupSeconds} to ${warmupSeconds + measurementSeconds} s`] as [string, string]]
           : []),
       ]} />
 
       <section className={summary.section} aria-label="Service and script">
         <div className={summary.sectionHead}>
           <div className={summary.sectionTitleRow}>
-            <Icon name="server" width={16} height={16} />
-            <h3>Service &amp; script</h3>
+            <h3>Service and script</h3>
           </div>
         </div>
         <div className={summary.sectionBody}>
           <SummaryRows rows={[
-            ['Service', `${target.name} · ${humanize(target.environment)}`],
-            ['API base URL', <code>{target.baseUrl}</code>],
-            ['Workload', <code>{`${target.namespace} / ${target.deployment} / ${target.container}`}</code>],
-            ['Approved script', scenario.script.name],
+            ['Service', target.name],
+            ['Service URL', <code>{target.baseUrl}</code>],
+            ['Deployment', <code>{target.deployment}</code>],
+            ['Script', `${scenario.script.name}, version ${scenario.script.version}`],
           ]} />
         </div>
       </section>
 
       <details className={summary.more}>
-        <summary>Execution limits &amp; budgets</summary>
+        <summary>Limits</summary>
         <div className={summary.moreBody}>
           <SummaryRows rows={[
-            ['Executor per load', inputs.executor],
-            [`Repetitions / ${executionBounds ? 'attempt' : 'run'} budget`, `${settings.repetitions} per load / ${settings.maximumRuns} max`],
+            ['Repetitions per load', settings.repetitions],
+            ['Max runs', settings.maximumRuns],
             ['Total time budget', `${settings.totalBudgetSeconds} s`],
             ...(executionBounds ? [
               ...(inputs.mode === 'ADAPTIVE_LOAD' ? [['Search precision', `${executionBounds.precisionIterationsPerSecond} ${unit}`] as [string, string]] : []),
-              ['Generator VUs', `${executionBounds.preAllocatedVUs} preallocated / ${executionBounds.maximumVUs} max`],
-              ['Workers', executionBounds.workerCount],
-              ['Generator resources', `${executionBounds.generatorCpuMillicores} mCPU / ${executionBounds.generatorMemoryMiB} MiB`],
+              ['Starting virtual users', executionBounds.preAllocatedVUs],
+              ['Max virtual users', executionBounds.maximumVUs],
+              ['Worker CPU limit', `${executionBounds.generatorCpuMillicores} mCPU`],
+              ['Worker memory limit', `${executionBounds.generatorMemoryMiB} MiB`],
               ['Request timeout', `${executionBounds.requestTimeoutMs} ms`],
-              ['Startup / graceful stop', `${executionBounds.startupTimeoutSeconds} s / ${executionBounds.gracefulStopSeconds} s`],
+              ['Worker start timeout', `${executionBounds.startupTimeoutSeconds} s`],
+              ['Stop timeout', `${executionBounds.gracefulStopSeconds} s`],
               ['Max attempts per run', executionBounds.maximumAttemptsPerRun],
               ['Max time per attempt', `${inputs.maximumAttemptSeconds} s`],
-              ['Attempt allowance per load', `${inputs.reservedAttemptsPerLoad} (incl. retries)`],
+              ['Max attempts per load', inputs.reservedAttemptsPerLoad],
             ] as [string, ReactNode][] : []),
           ]} />
         </div>
       </details>
 
       <details className={summary.more}>
-        <summary>Exact saved script source &amp; hashes</summary>
+        <summary>Script source</summary>
         <div className={summary.moreBody}>
           <SummaryRows rows={[
-            ['Approved by', `${scenario.approvedBy} · ${formatUtcDateTime(scenario.approvedAt)}`],
-            ['Policy version', scenario.policyVersion],
+            ['Approved by', scenario.approvedBy],
+            ['Approved', formatUtcDateTime(scenario.approvedAt)],
             ['Script SHA-256', <code>{scenario.script.sha256}</code>],
-            ['Input SHA-256', <code>{sha256}</code>],
+            ['Snapshot SHA-256', <code>{sha256}</code>],
           ]} />
           <pre className={styles.source}>{scenario.script.source}</pre>
         </div>
       </details>
 
       {(!loadProfile || !executionBounds || !sloPolicy) && (
-        <Notice title="Legacy input snapshot">
-          Some current profile, limit, or SLO choices were not recorded. Open the draft to review with current options.
+        <Notice title="Some settings were not recorded" tone="warning">
+          Copy the experiment to set them.
         </Notice>
       )}
     </div>
@@ -838,13 +772,13 @@ export function ExperimentReview({
       .then(value => {
         if (!active) return;
         if (value.inputs.draftRevision !== draft.revision) {
-          throw new Error('This draft changed. Reload the saved draft before creating a snapshot.');
+          throw new Error('The draft changed. Reload the page.');
         }
         setPreview(value);
       })
       .catch(reason => {
         if (active && !controller.signal.aborted) {
-          setError(reason instanceof Error ? reason.message : 'Cannot verify saved draft for snapshot.');
+          setError(reason instanceof Error ? reason.message : 'Cannot check the draft.');
         }
       })
       .finally(() => {
@@ -863,9 +797,9 @@ export function ExperimentReview({
     setBusy(true); onBusyChange(true); setError(''); setPreview(undefined);
     try {
       const value = await api<Preview>(`/api/experiments/drafts/${draft.id}/review`);
-      if (value.inputs.draftRevision !== draft.revision) throw new Error('This draft changed. Reload the saved draft before creating a snapshot.');
+      if (value.inputs.draftRevision !== draft.revision) throw new Error('The draft changed. Reload the page.');
       setPreview(value);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Cannot review snapshot inputs.'); }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Cannot check the draft.'); }
     finally { setBusy(false); onBusyChange(false); }
   }
 
@@ -889,39 +823,36 @@ export function ExperimentReview({
     <section className={summary.section} aria-labelledby="review-inputs-title">
       <div className={summary.sectionHead}>
         <div className={summary.sectionTitleRow}>
-          <Icon name="lock" width={16} height={16} />
           <h2 id="review-inputs-title">Create snapshot</h2>
+          <HelpTip label="Create snapshot">A snapshot locks these settings, so runs can be compared. You start the test on the next page.</HelpTip>
         </div>
         {!dirty && draft.scenarioId && (
           <Button variant="secondary" busy={busy && !preview} disabled={busy} onClick={() => void refreshReview()}>
-            <Icon name="refresh" width={14} height={14} />Refresh preview
+            Refresh
           </Button>
         )}
       </div>
       <div className={summary.sectionBody}>
         {dirty && (
           <p className={summary.inlineNote} role="status">
-            Save your draft edits above to lock them into an immutable snapshot.
+            Save the draft first.
           </p>
         )}
         {!dirty && !draft.scenarioId && (
           <p className={summary.inlineNote} role="status">
-            Choose an approved k6 script in Step 1 and save the draft before creating a snapshot.
+            Choose an approved script and save the draft first.
           </p>
         )}
         {busy && !preview && !dirty && draft.scenarioId && (
-          <p className={summary.inlineNote} role="status">Preparing immutable snapshot preview…</p>
+          <p className={summary.inlineNote} role="status">Checking the draft</p>
         )}
-        {error && <Notice title="Snapshot preview unavailable" tone="error">{error}</Notice>}
+        {error && <Notice title="Cannot create a snapshot yet" tone="error">{error}</Notice>}
         {preview && (
           <>
             <InputDetails {...preview} />
-            <p className={summary.inlineNote}>
-              Creating a snapshot locks this service, script version, load profile, and SLO. You will review execution readiness and give final launch approval on the next screen.
-            </p>
             <div className={summary.actions}>
               <Button busy={busy} disabled={dirty} onClick={() => void finalize()}>
-                Create snapshot &amp; continue <Icon name="arrow" width={14} height={14} />
+                Create snapshot
               </Button>
             </div>
           </>
@@ -982,7 +913,7 @@ function StartAdaptiveExperiment({ snapshot }: { snapshot: Snapshot }) {
       });
       router.push(`/experiments/monitor/?adaptive=${encodeURIComponent(created.summary.id)}`);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not start adaptive capacity session.');
+      setError(reason instanceof Error ? reason.message : 'Cannot start the load search.');
     } finally {
       setStarting(false);
     }
@@ -997,39 +928,28 @@ function StartAdaptiveExperiment({ snapshot }: { snapshot: Snapshot }) {
     <section className={summary.section} aria-labelledby="start-adaptive-title">
       <div className={summary.sectionHead}>
         <div className={summary.sectionTitleRow}>
-          <Icon name="activity" width={16} height={16} />
-          <h2 id="start-adaptive-title">Adaptive capacity readiness</h2>
-          <StatusBadge tone={!readiness && !checkError ? 'neutral' : startReady ? 'success' : checkError ? 'danger' : 'warning'}>
-            {!readiness && !checkError ? 'Checking readiness' : startReady ? 'Ready to start adaptive search' : staleInput ? 'Fresh review required' : 'Action needed'}
-          </StatusBadge>
+          <h2 id="start-adaptive-title">Start load search</h2>
         </div>
-        {!startReady && (
+        {(readiness || checkError) && !startReady && (
           <Button variant="secondary" onClick={recheck}>
-            <Icon name="refresh" width={14} height={14} />Check again
+            Check again
           </Button>
         )}
       </div>
 
       <div className={summary.sectionBody}>
-        {!readiness && !checkError && <p role="status">Checking adaptive capacity bounds, script policy, and worker readiness…</p>}
+        {!readiness && !checkError && <p role="status">Checking whether this can start</p>}
         {checkError && (
-          <Notice title={staleInput ? 'Fresh input review required' : 'Cannot check adaptive readiness'} tone="error">
+          <Notice title={staleInput ? 'The service changed' : 'Cannot check this experiment'} tone="error">
             {checkError.message}
           </Notice>
-        )}
-        {readiness && (
-          <SummaryRows rows={[
-            ['Load range', `${readiness.minimumRate}–${readiness.maximumRate} iter/s (step ${readiness.precision} iter/s)`],
-            ['Initial proposed trial', readiness.initialProposedRate != null ? `${readiness.initialProposedRate} iter/s` : '—'],
-            ['Trial & time budget', `Up to ${readiness.maximumRuns} trials · ${readiness.totalBudgetSeconds} s total budget`],
-          ]} />
         )}
         {readiness && !startReady && (
           <>
             <Notice title={readiness.gate === 'INVALID_SCRIPT_POLICY' ? 'Script exceeds experiment limits'
               : readiness.gate === 'WORKER_CONNECTION_NOT_READY' ? 'Worker connection needs attention'
-              : readiness.gate === 'MONITOR_DISABLED' ? 'Execution monitoring is disabled'
-              : 'Adaptive execution blocked'} tone="error">
+              : readiness.gate === 'MONITOR_DISABLED' ? 'Runs are turned off'
+              : 'This cannot start yet'} tone="error">
               <p>{cleanUserMessage(readiness.message)}</p>
               {readiness.scriptFindings && readiness.scriptFindings.length > 0 && (
                 <ul>
@@ -1044,7 +964,7 @@ function StartAdaptiveExperiment({ snapshot }: { snapshot: Snapshot }) {
             {readiness.gate === 'INVALID_SCRIPT_POLICY' && (
               <div className={summary.actions}>
                 <Link className={controls.button} href={`/scenarios/editor/?id=${encodeURIComponent(snapshot.inputs.scenario.script.scenarioId)}`}>
-                  Edit and approve new script version <Icon name="arrow" width={14} height={14} />
+                  Edit script
                 </Link>
               </div>
             )}
@@ -1053,29 +973,28 @@ function StartAdaptiveExperiment({ snapshot }: { snapshot: Snapshot }) {
         {readiness?.existingSessionId && (
           <div className={summary.actions}>
             <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/monitor/?adaptive=${encodeURIComponent(readiness.existingSessionId)}`}>
-              Open latest adaptive session <Icon name="arrow" width={14} height={14} />
+              Open latest search
             </Link>
           </div>
         )}
         {startReady && (
           <>
-            <p className={summary.inlineNote}>{readiness.message}</p>
             <SelectField id="search-method" label="Search method" value={method} disabled={starting} onChange={event => setMethod(event.target.value as SearchMethod)}>
               {Object.entries(SEARCH_METHODS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </SelectField>
             {method === 'FULL_SWEEP' && sweepTrials && sweepTrials.least > readiness.maximumRuns && (
-              <Notice title="Trial budget is too small for a full sweep" tone="warning">
-                It needs {sweepTrials.least} to {sweepTrials.most} trials and stops at {readiness.maximumRuns}.
+              <Notice title="Not enough runs for a full sweep" tone="warning">
+                It needs {sweepTrials.least} to {sweepTrials.most} runs and the limit is {readiness.maximumRuns}.
               </Notice>
             )}
             <label className={summary.acknowledge}>
               <input type="checkbox" disabled={starting} checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} />
-              <span>Authorize bounded steady-load trials on this service within the finalized rate, attempt, and time budgets.</span>
+              <span>I approve up to {readiness.maximumRuns} load tests on {snapshot.inputs.target.name}, up to {readiness.maximumRate} iter/s</span>
             </label>
-            {error && <Notice title="Could not start adaptive session" tone="error">{error}</Notice>}
+            {error && <Notice title="The search did not start" tone="error">{error}</Notice>}
             <div className={summary.actions}>
               <Button busy={starting} disabled={!acknowledged} onClick={() => void startAdaptive()}>
-                {method === 'ADAPTIVE' ? 'Start adaptive session' : 'Start sweep'}
+                {method === 'ADAPTIVE' ? 'Start search' : 'Start full sweep'}
               </Button>
             </div>
           </>
@@ -1123,7 +1042,7 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
     const controller = new AbortController();
     void api<OptimizationReadiness>(`/api/experiments/optimizations/readiness?snapshotId=${encodeURIComponent(snapshot.id)}`, { signal: controller.signal })
       .then(res => { if (!controller.signal.aborted) { setReadiness(res); setError(''); } })
-      .catch(reason => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Cannot check optimization readiness.'); });
+      .catch(reason => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Cannot check this service.'); });
     return () => controller.abort();
   }, [open, snapshot.id]);
 
@@ -1162,7 +1081,7 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
       });
       router.push(`/experiments/monitor/?optimization=${encodeURIComponent(created.summary.id)}`);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not start optimization session.');
+      setError(reason instanceof Error ? reason.message : 'Cannot start the search.');
     } finally {
       setStarting(false);
     }
@@ -1172,27 +1091,25 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
     <section className={summary.section} aria-labelledby="optimization-preflight-title">
       <div className={summary.sectionHead}>
         <div className={summary.sectionTitleRow}>
-          <Icon name="sliders" width={16} height={16} />
-          <h2 id="optimization-preflight-title">CPU &amp; replica optimization</h2>
+          <h2 id="optimization-preflight-title">Find the best CPU and replicas</h2>
         </div>
         <Button variant="secondary" aria-expanded={open} onClick={() => setOpen(v => !v)}>
-          {open ? 'Hide optimization' : 'Plan CPU/replica optimization'}
+          {open ? 'Close' : 'Set up search'}
         </Button>
       </div>
       {open && (
         <div className={summary.sectionBody}>
-          {!readiness && !error && <p role="status">Checking target workload identity and mutation authorization…</p>}
-          {error && <Notice title="Optimization unavailable" tone="error">{error}</Notice>}
+          {!readiness && !error && <p role="status">Checking whether this can start</p>}
+          {error && <Notice title="Cannot search" tone="error">{error}</Notice>}
           {readiness && (
             <>
               <SummaryRows rows={[
-                ['Target workload', `${readiness.namespace} / ${readiness.deployment} (${readiness.container})`],
-                ['Current allocation', readiness.currentReplicas != null && readiness.currentCpuMillicores != null ? `${readiness.currentReplicas}× ${readiness.currentCpuMillicores} mCPU (memory fixed)` : 'Unavailable'],
-                ['Required load', readiness.requiredLoadRate != null ? `${readiness.requiredLoadRate} iter/s` : '—'],
-                ['Cluster tuning permission', readiness.mutationGrantConfigured ? 'Enabled' : 'Not enabled (read-only)'],
+                ['Deployment', <code key="deployment">{readiness.deployment}</code>],
+                ['Current setup', readiness.currentReplicas != null && readiness.currentCpuMillicores != null ? setupLabel(readiness.currentReplicas, readiness.currentCpuMillicores) : 'Unavailable'],
+                ['Required load', readiness.requiredLoadRate != null ? `${readiness.requiredLoadRate} iter/s` : 'Unavailable'],
               ]} />
               {!readiness.ready && (
-                <Notice title={readiness.gate === 'MUTATION_GRANT_REQUIRED' ? 'Cluster tuning permission required' : 'Optimization not ready'} tone="warning">
+                <Notice title={readiness.gate === 'MUTATION_GRANT_REQUIRED' ? 'Permission to change CPU and replicas is needed' : 'This cannot start yet'} tone="warning">
                   {cleanUserMessage(readiness.message)}
                 </Notice>
               )}
@@ -1200,7 +1117,7 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
                 <>
                   <SelectField id="opt-method" label="Method" value={method} disabled={starting} onChange={event => setMethod(event.target.value as 'SEARCH' | 'FULL_GRID')}>
                     <option value="SEARCH">Search (fewer tests)</option>
-                    <option value="FULL_GRID">Full grid of every setup, for comparison</option>
+                    <option value="FULL_GRID">Full grid (every setup)</option>
                   </SelectField>
                   <div className={styles.boundFields3}>
                     <div className={controls.field}>
@@ -1233,13 +1150,13 @@ function OptimizationPreflightSection({ snapshot }: { snapshot: Snapshot }) {
                     </div>
                   </div>
                   {method === 'FULL_GRID' && <p role="status">{gridSetups} setups. {gridTooLarge && 'A full grid can test up to 12. Narrow the bounds or use a larger CPU step.'}</p>}
-                  <p>Each setup is tested two or three times at the same load, with an equal CPU request and limit. No other test can use this service until its original settings are restored.</p>
                   <label className={summary.acknowledge}>
                     <input type="checkbox" disabled={starting} checked={authorized} onChange={e => setAuthorized(e.target.checked)} />
                     <span>
-                      Authorize bounded CPU and replica tests on <strong>{readiness.namespace}/{readiness.deployment}</strong> ({readiness.container}). Memory stays fixed and original settings are restored automatically when finished.
+                      I approve changing the CPU and replicas of <strong>{readiness.namespace}/{readiness.deployment}</strong> during this search
                     </span>
                   </label>
+                  <p className={summary.inlineNote}>Memory does not change. The original settings are restored at the end, and no other test can use the service until then.</p>
                   <div className={summary.actions}>
                     <Button busy={starting} disabled={!authorized || gridTooLarge} onClick={() => void startOptimization()}>
                       {method === 'FULL_GRID' ? 'Start full grid' : 'Start search'}
@@ -1289,17 +1206,14 @@ export function SavedExperimentInputs({ id }: { id: string }) {
   return <>
     <PageHeading
       title={title}
-      description={snapshot ? `${snapshot.inputs.target.name} · ${humanize(snapshot.inputs.target.environment)}` : undefined}
       breadcrumbs={[
         { label: 'Experiments', href: '/experiments/' },
         { label: 'Snapshots', href: '/experiments/review/' },
-        { label: snapshot ? title : 'Snapshot' },
       ]}
       actions={snapshot && (
         <>
-          <StatusBadge tone="success">Snapshot</StatusBadge>
           <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}&clone=1`}>
-            Clone as new draft
+            Copy experiment
           </Link>
           <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/new/?draft=${encodeURIComponent(snapshot.inputs.draftId)}`}>
             Edit draft
@@ -1307,12 +1221,12 @@ export function SavedExperimentInputs({ id }: { id: string }) {
         </>
       )}
     />
-    <section className={summary.stack} aria-label="Finalized experiment snapshot">
-      {!snapshot && !error && <p role="status">Loading input snapshot…</p>}
+    <section className={summary.stack} aria-label="Snapshot">
+      {!snapshot && !error && <Skeleton label="Loading snapshot" rows={3} height={150} />}
       {error && (
         <>
           <Notice title="Cannot load snapshot" tone="error">{error}</Notice>
-          <div><Button onClick={() => setRetry(value => value + 1)}>Try again</Button></div>
+          <div><Button variant="secondary" onClick={() => setRetry(value => value + 1)}>Try again</Button></div>
         </>
       )}
       {snapshot?.id === id && (

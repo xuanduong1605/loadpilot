@@ -5,7 +5,10 @@ import { useEffect, useState } from 'react';
 import { api } from '../../lib/api';
 import { humanize } from '../../lib/format';
 import { StatusBadge } from '../../components/console-ui';
+import { Button, Notice } from '../../components/form-controls';
 import { Icon } from '../../components/icon';
+import rowLink from '../../components/row-link.module.css';
+import { Restoration, setupLabel } from './restoration';
 import runStyles from './run-monitor.module.css';
 
 type AdaptiveSummary = {
@@ -40,15 +43,41 @@ type WorkloadSession = {
   conflictReason: string | null;
 };
 
-function badgeTone(state: string): 'neutral' | 'info' | 'success' | 'warning' | 'danger' {
-  if (['COMPLETED', 'RESTORED', 'BRACKETED_INTERVAL', 'BEST_TESTED_FOUND', 'ALL_PASS_LOWER_BOUND'].includes(state)) return 'success';
-  if (['ACTIVE', 'APPLYING', 'RUNNING', 'CONTINUE'].includes(state)) return 'info';
-  if (['PENDING', 'BUDGET_EXHAUSTED', 'INCONCLUSIVE_CONTRADICTORY', 'INCONCLUSIVE_INSUFFICIENT_DATA', 'STAGNATION_REACHED'].includes(state)) return 'warning';
-  if (['FAILED', 'DRIFT_DETECTED', 'ROLLOUT_FAILED', 'NO_PASSING_LOAD_IN_RANGE'].includes(state)) return 'danger';
-  return 'neutral';
+const ACTIVE = ['PENDING', 'ACTIVE', 'RUNNING', 'STOPPING'];
+
+function adaptiveResult(session: AdaptiveSummary) {
+  if (ACTIVE.includes(session.status)) return 'Running';
+  switch (session.conclusion) {
+    case 'BRACKETED_INTERVAL': return 'Limit found';
+    case 'ALL_PASS_LOWER_BOUND': return 'Every load passed';
+    case 'NO_PASSING_LOAD_IN_RANGE': return 'No load passed';
+    case 'INCONCLUSIVE_CONTRADICTORY': return 'Results disagree';
+    case 'INCONCLUSIVE_INSUFFICIENT_DATA': return 'Insufficient data';
+    case 'BUDGET_EXHAUSTED': return 'Run or time limit reached';
+    case 'CONTINUE': return 'Not finished';
+    default: return humanize(session.conclusion);
+  }
 }
 
+function optimizationResult(session: OptimizationSummary) {
+  if (ACTIVE.includes(session.status)) return 'Running';
+  switch (session.conclusion) {
+    case 'BEST_TESTED_FOUND': return 'Best setup found';
+    case 'NO_FEASIBLE_CANDIDATE': return 'No setup passed';
+    case 'STAGNATION_REACHED': return 'No better setup found';
+    case 'BUDGET_EXHAUSTED': return 'Run or time limit reached';
+    case 'CONTINUE': return 'Not finished';
+    default: return humanize(session.conclusion);
+  }
+}
+
+const LIST_LIMIT = 10;
+
 export function EnginesOverview() {
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [allAdaptive, setAllAdaptive] = useState(false);
+  const [allOptimizations, setAllOptimizations] = useState(false);
   const [adaptive, setAdaptive] = useState<AdaptiveSummary[]>([]);
   const [optimizations, setOptimizations] = useState<OptimizationSummary[]>([]);
   const [workloads, setWorkloads] = useState<WorkloadSession[]>([]);
@@ -58,68 +87,74 @@ export function EnginesOverview() {
     const controller = new AbortController();
     const opts = { signal: controller.signal };
     void Promise.allSettled([
-      api<AdaptiveSummary[]>('/api/experiments/adaptive?limit=10', opts),
-      api<OptimizationSummary[]>('/api/experiments/optimizations?limit=10', opts),
-      api<WorkloadSession[]>('/api/workloads/sessions?limit=10', opts),
+      api<AdaptiveSummary[]>('/api/experiments/adaptive?limit=100', opts),
+      api<OptimizationSummary[]>('/api/experiments/optimizations?limit=100', opts),
+      api<WorkloadSession[]>('/api/workloads/sessions?limit=100', opts),
     ]).then(([a, o, w]) => {
       if (!active) return;
+      setFailed([a, o, w].some(result => result.status === 'rejected'));
       if (a.status === 'fulfilled' && Array.isArray(a.value)) setAdaptive(a.value);
       if (o.status === 'fulfilled' && Array.isArray(o.value)) setOptimizations(o.value);
       if (w.status === 'fulfilled' && Array.isArray(w.value)) setWorkloads(w.value);
     });
     return () => { active = false; controller.abort(); };
-  }, []);
+  }, [retry]);
 
-  if (adaptive.length === 0 && optimizations.length === 0 && workloads.length === 0) {
-    return null;
+  const unrestored = workloads.filter(w => !['RESTORED', 'NOT_REQUIRED'].includes(w.restorationState));
+
+  // A failed request must not look like "nothing to restore".
+  const failure = failed && (
+    <Notice title="Cannot load searches and restore status" tone="error">
+      <Button variant="secondary" onClick={() => setRetry(value => value + 1)}>Try again</Button>
+    </Notice>
+  );
+
+  if (adaptive.length === 0 && optimizations.length === 0 && unrestored.length === 0) {
+    return failure ? <div className={runStyles.belowRecords}>{failure}</div> : null;
   }
 
   return (
-    <div className={runStyles.resultsStack}>
+    <div className={`${runStyles.resultsStack} ${runStyles.belowRecords}`}>
+      {failure}
       {adaptive.length > 0 && (
         <section className={runStyles.card} aria-labelledby="adaptive-sessions-title">
           <div className={runStyles.cardHead}>
-            <div className={runStyles.cardTitleRow}>
-              <Icon name="activity" width={15} height={15} />
-              <h2 id="adaptive-sessions-title">Adaptive capacity intervals</h2>
+            <div>
+              <h2 id="adaptive-sessions-title">Load searches</h2>
             </div>
-            <StatusBadge tone="info">{adaptive.length} recorded</StatusBadge>
           </div>
           <div className={runStyles.cardBody}>
             <div className={runStyles.tableWrap}>
               <table className={runStyles.verdictTable}>
                 <thead>
                   <tr>
-                    <th>Session</th>
-                    <th>Observed interval</th>
-                    <th>Trials</th>
-                    <th>Conclusion</th>
-                    <th>Status</th>
+                    <th>Search</th>
+                    <th>Highest passing load</th>
+                    <th>Lowest failing load</th>
+                    <th>Result</th>
+                    <th><span className={runStyles.srOnly}>Open</span></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {adaptive.map((s, index) => (
-                    <tr key={s.id}>
+                  {(allAdaptive ? adaptive : adaptive.slice(0, LIST_LIMIT)).map((s, index) => (
+                    <tr key={s.id} className={rowLink.row}>
                       <td>
-                        <Link className={runStyles.tableLink} href={`/experiments/monitor/?adaptive=${encodeURIComponent(s.id)}`}>Session #{adaptive.length - index}</Link>
+                        <Link className={rowLink.link} href={`/experiments/monitor/?adaptive=${encodeURIComponent(s.id)}`}>Search {adaptive.length - index}</Link>
                       </td>
                       <td className={runStyles.metricCell}>
-                        {s.highestValidPassRate != null && s.lowestValidFailRate != null
-                          ? `[${s.highestValidPassRate}, ${s.lowestValidFailRate}) iter/s`
-                          : s.highestValidPassRate != null
-                            ? `≥ ${s.highestValidPassRate} iter/s`
-                            : s.lowestValidFailRate != null
-                              ? `< ${s.lowestValidFailRate} iter/s`
-                              : 'Pending'}
+                        {s.highestValidPassRate != null ? `${s.highestValidPassRate} iter/s` : 'None yet'}
                       </td>
-                      <td className={runStyles.metricCell}>{s.usedTrials}</td>
-                      <td><StatusBadge tone={badgeTone(s.conclusion)}>{humanize(s.conclusion)}</StatusBadge></td>
-                      <td><StatusBadge tone={badgeTone(s.status)}>{humanize(s.status)}</StatusBadge></td>
+                      <td className={runStyles.metricCell}>{s.lowestValidFailRate != null ? `${s.lowestValidFailRate} iter/s` : 'None yet'}</td>
+                      <td>{adaptiveResult(s)}</td>
+                      <td className={runStyles.chevronCell}><Icon name="chevron" width={16} height={16} className={rowLink.chevron} /></td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+            {!allAdaptive && adaptive.length > LIST_LIMIT && (
+              <div><Button variant="secondary" onClick={() => setAllAdaptive(true)}>Show more</Button></div>
+            )}
           </div>
         </section>
       )}
@@ -127,80 +162,79 @@ export function EnginesOverview() {
       {optimizations.length > 0 && (
         <section className={runStyles.card} aria-labelledby="optimization-sessions-title">
           <div className={runStyles.cardHead}>
-            <div className={runStyles.cardTitleRow}>
-              <Icon name="sliders" width={15} height={15} />
-              <h2 id="optimization-sessions-title">CPU &amp; replica optimization</h2>
+            <div>
+              <h2 id="optimization-sessions-title">CPU and replica searches</h2>
             </div>
-            <StatusBadge tone="info">{optimizations.length} recorded</StatusBadge>
           </div>
           <div className={runStyles.cardBody}>
             <div className={runStyles.tableWrap}>
               <table className={runStyles.verdictTable}>
                 <thead>
                   <tr>
-                    <th>Session</th>
-                    <th>Best tested candidate</th>
-                    <th>Allocated CPU proxy</th>
-                    <th>Conclusion</th>
-                    <th>Restoration</th>
+                    <th>Search</th>
+                    <th>Best setup</th>
+                    <th>Total CPU</th>
+                    <th>Result</th>
+                    <th>Original settings</th>
+                    <th><span className={runStyles.srOnly}>Open</span></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {optimizations.map((o, index) => (
-                    <tr key={o.id}>
+                  {(allOptimizations ? optimizations : optimizations.slice(0, LIST_LIMIT)).map((o, index) => (
+                    <tr key={o.id} className={rowLink.row}>
                       <td>
-                        <Link className={runStyles.tableLink} href={`/experiments/monitor/?optimization=${encodeURIComponent(o.id)}`}>Session #{optimizations.length - index}</Link>
+                        <Link className={rowLink.link} href={`/experiments/monitor/?optimization=${encodeURIComponent(o.id)}`}>Search {optimizations.length - index}</Link>
                       </td>
                       <td className={runStyles.metricCell}>
                         {o.recommendedReplicas != null && o.recommendedCpuMillicores != null
-                          ? `${o.recommendedReplicas}× ${o.recommendedCpuMillicores} mCPU`
-                          : 'None feasible'}
+                          ? setupLabel(o.recommendedReplicas, o.recommendedCpuMillicores)
+                          : 'None'}
                       </td>
                       <td className={runStyles.metricCell}>
-                        {o.bestAllocatedCpuMillicores != null ? `${o.bestAllocatedCpuMillicores} mCPU` : '—'}
+                        {o.bestAllocatedCpuMillicores != null ? `${o.bestAllocatedCpuMillicores} mCPU` : 'None'}
                       </td>
-                      <td><StatusBadge tone={badgeTone(o.conclusion)}>{humanize(o.conclusion)}</StatusBadge></td>
-                      <td><StatusBadge tone={badgeTone(o.restorationState)}>{humanize(o.restorationState)}</StatusBadge></td>
+                      <td>{optimizationResult(o)}</td>
+                      <td><Restoration state={o.restorationState} /></td>
+                      <td className={runStyles.chevronCell}><Icon name="chevron" width={16} height={16} className={rowLink.chevron} /></td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+            {!allOptimizations && optimizations.length > LIST_LIMIT && (
+              <div><Button variant="secondary" onClick={() => setAllOptimizations(true)}>Show more</Button></div>
+            )}
           </div>
         </section>
       )}
 
-      {workloads.length > 0 && (
+      {unrestored.length > 0 && (
         <section className={runStyles.card} aria-labelledby="workload-restoration-title">
           <div className={runStyles.cardHead}>
-            <div className={runStyles.cardTitleRow}>
-              <Icon name="shield" width={15} height={15} />
-              <h2 id="workload-restoration-title">Workload control &amp; restoration</h2>
+            <div>
+              <h2 id="workload-restoration-title">Original settings not restored</h2>
             </div>
-            <StatusBadge tone="neutral">{workloads.length} sessions</StatusBadge>
           </div>
           <div className={runStyles.cardBody}>
             <div className={runStyles.tableWrap}>
               <table className={runStyles.verdictTable}>
                 <thead>
                   <tr>
-                    <th>Workload</th>
+                    <th>Deployment</th>
                     <th>Original</th>
-                    <th>Last candidate</th>
-                    <th>Mutation</th>
-                    <th>Restoration</th>
+                    <th>Now</th>
+                    <th>Status</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {workloads.map(w => (
+                  {unrestored.map(w => (
                     <tr key={w.id}>
-                      <td className={runStyles.metricCell}>{w.scope.namespace}/{w.scope.deployment}:{w.scope.container}</td>
-                      <td className={runStyles.metricCell}>{w.originalFields.replicas}× {w.originalFields.cpuRequestMillicores} mCPU</td>
+                      <td className={runStyles.metricCell}>{w.scope.deployment}</td>
+                      <td className={runStyles.metricCell}>{setupLabel(w.originalFields.replicas, w.originalFields.cpuRequestMillicores)}</td>
                       <td className={runStyles.metricCell}>
-                        {w.appliedFields ? `${w.appliedFields.replicas}× ${w.appliedFields.cpuRequestMillicores} mCPU` : 'Unchanged'}
+                        {w.appliedFields ? setupLabel(w.appliedFields.replicas, w.appliedFields.cpuRequestMillicores) : 'Unchanged'}
                       </td>
-                      <td><StatusBadge tone={badgeTone(w.mutationState)}>{humanize(w.mutationState)}</StatusBadge></td>
-                      <td><StatusBadge tone={badgeTone(w.restorationState)}>{humanize(w.restorationState)}</StatusBadge></td>
+                      <td><Restoration state={w.restorationState} /></td>
                     </tr>
                   ))}
                 </tbody>

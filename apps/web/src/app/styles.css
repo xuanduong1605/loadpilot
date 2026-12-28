@@ -49,7 +49,7 @@
   --danger-soft: rgba(255, 133, 133, 0.14);
   --danger-border: rgba(255, 133, 133, 0.48);
 
-  --disabled-bg: #161e29;
+  --disabled-bg: #222d3b;
   --disabled-ink: #889ab3;
 
   --syntax-keyword: #79b8ff;
@@ -115,7 +115,7 @@
   --danger-soft: #fce8e6;
   --danger-border: #f28b82;
 
-  --disabled-bg: #f1f5f9;
+  --disabled-bg: #e2e8f0;
   --disabled-ink: #475569;
 
   --syntax-keyword: #0550ae;
@@ -182,6 +182,9 @@ input[type='checkbox'] {
 button, a, input, select, textarea, summary {
   -webkit-tap-highlight-color: transparent;
 }
+
+/* Headings and regions take focus from code; the ring is for controls. */
+:is(h1, h2, h3)[tabindex='-1']:focus-visible { outline: none; }
 
 button, a, input, select, textarea {
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;

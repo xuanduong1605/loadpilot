@@ -1,8 +1,11 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Icon } from '../../components/icon';
+import { useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { BrandLogo } from '../../components/brand-logo';
+import { ChartMark } from '../../components/chart-mark';
+import { Skeleton } from '../../components/skeleton';
+import { useQueryState } from '../../lib/query-state';
 import { StatusBadge } from '../../components/console-ui';
 import { useSystemScope } from '../../components/system-scope';
 import { useConnectionChecks } from '../targets/connection-checks';
@@ -11,6 +14,7 @@ import {
   appendClusterObservation,
   type ResourcePoint,
 } from '../targets/resources';
+import formStyles from '../../components/form-controls.module.css';
 import styles from './cluster-metrics.module.css';
 
 const MAX_AUTO_INSPECT = 6;
@@ -60,38 +64,20 @@ function buildSeriesPaths(
   values: (number | null)[],
   x: (idx: number) => number,
   y: (val: number) => number,
-  bottom: number,
-  includeArea: boolean,
 ) {
   const segments: string[] = [];
-  const areaPaths: string[] = [];
   let currentPath = '';
-  let coords: { x: number; y: number }[] = [];
 
   values.forEach((value, index) => {
     if (value === null) {
       if (currentPath) segments.push(currentPath);
-      if (includeArea && coords.length >= 2) {
-        areaPaths.push(
-          `M${coords[0].x},${bottom} ${coords.map(pt => `L${pt.x},${pt.y}`).join(' ')} L${coords[coords.length - 1].x},${bottom} Z`,
-        );
-      }
       currentPath = '';
-      coords = [];
     } else {
-      const px = x(index);
-      const py = y(value);
-      currentPath += `${currentPath ? ' L' : 'M'}${px},${py}`;
-      coords.push({ x: px, y: py });
+      currentPath += `${currentPath ? ' L' : 'M'}${x(index)},${y(value)}`;
     }
   });
   if (currentPath) segments.push(currentPath);
-  if (includeArea && coords.length >= 2) {
-    areaPaths.push(
-      `M${coords[0].x},${bottom} ${coords.map(pt => `L${pt.x},${pt.y}`).join(' ')} L${coords[coords.length - 1].x},${bottom} Z`,
-    );
-  }
-  return { segments, areaPaths };
+  return segments;
 }
 
 type SecondarySeries = {
@@ -104,7 +90,6 @@ type SecondarySeries = {
 
 function MetricGraph({
   title,
-  icon,
   unit,
   tone,
   history,
@@ -113,13 +98,11 @@ function MetricGraph({
   currentValue,
   secondary,
   requestValue,
-  secondaryMeta,
   divisor = 1,
   emptyTitle,
-  emptyDetail,
+  emptyAction,
 }: {
   title: string;
-  icon: 'chart' | 'memory' | 'server' | 'activity';
   unit: string;
   tone: MetricTone;
   history: ResourcePoint[];
@@ -128,13 +111,11 @@ function MetricGraph({
   currentValue: number | null;
   secondary?: SecondarySeries;
   requestValue?: number | null;
-  secondaryMeta?: string | null;
   divisor?: number;
-  emptyTitle: string;
-  emptyDetail: string;
+  emptyTitle: ReactNode;
+  emptyAction?: ReactNode;
 }) {
   const titleId = useId();
-  const gradId = useId();
   const frame = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(260);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
@@ -194,7 +175,7 @@ function MetricGraph({
   const yTicks = [0, maximum / 2, maximum];
   const maxTickChars = Math.max(...yTicks.map(t => formatTick(t).length));
 
-  const height = 94;
+  const height = 170;
   const left = Math.max(30, maxTickChars * 7 + 10);
   const right = width - 8;
   const top = 12;
@@ -211,10 +192,10 @@ function MetricGraph({
       : left + ((Date.parse(history[index].collectedAt) - first) / (last - first)) * (right - left);
   const y = (value: number) => bottom - (value / maximum) * (bottom - top);
 
-  const primaryPaths = buildSeriesPaths(values, x, y, bottom, true);
+  const primaryPaths = buildSeriesPaths(values, x, y);
   const secondaryPaths = secondary
-    ? buildSeriesPaths(secondaryValues, x, y, bottom, false)
-    : { segments: [], areaPaths: [] };
+    ? buildSeriesPaths(secondaryValues, x, y)
+    : [];
 
   const singleValue = validValues.length === 1 ? validValues[0] : null;
   const singleSecondaryValue = validSecondaryValues.length === 1 ? validSecondaryValues[0] : null;
@@ -223,11 +204,10 @@ function MetricGraph({
     <div className={styles.graphPane}>
       <div className={styles.graphHeader}>
         <div className={styles.graphTitleRow}>
-          {!secondary && hasAnyValid && <span className={styles.graphSwatch} data-tone={tone} aria-hidden="true" />}
           <h3>{title}</h3>
         </div>
         <div className={styles.graphReading}>
-          {secondary ? (
+          {!hasAnyValid ? null : secondary ? (
             <>
               <span className={styles.seriesItem}>
                 {hasAnyValid && <span className={styles.graphSwatch} data-tone={tone} aria-hidden="true" />}
@@ -256,9 +236,7 @@ function MetricGraph({
               {activePoint ? (
                 <span className={styles.graphMeta}>{formatUtcTime(activePoint.at, subSecond)} UTC</span>
               ) : refValue !== null ? (
-                <span className={styles.graphMeta}>/ {formatTick(refValue)} req</span>
-              ) : secondaryMeta ? (
-                <span className={styles.graphMeta}>{secondaryMeta}</span>
+                <span className={styles.graphMeta}>of {formatTick(refValue)} requested</span>
               ) : null}
             </>
           )}
@@ -268,9 +246,8 @@ function MetricGraph({
       <div ref={frame} className={styles.chartFrame}>
         {!hasAnyValid ? (
           <div className={styles.chartEmpty}>
-            <Icon name={icon} width={16} height={16} />
             <strong>{emptyTitle}</strong>
-            <p>{emptyDetail}</p>
+            {emptyAction}
           </div>
         ) : (
           <svg
@@ -284,13 +261,6 @@ function MetricGraph({
                 ? `${title}: ${primaryLabel ?? 'In'} ${displayValue !== null ? formatTick(displayValue) : '—'} ${unit}, ${secondary.label} ${displaySecondaryValue !== null ? formatTick(displaySecondaryValue) : '—'} ${unit}; ${observationCount} observation${observationCount === 1 ? '' : 's'}`
                 : `${title}: ${displayValue !== null ? `${formatTick(displayValue)} ${unit}` : 'no data'}; ${observationCount} observation${observationCount === 1 ? '' : 's'}`}
             </title>
-            <defs>
-              <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">
-                <stop offset="0%" stopColor={strokeVar} stopOpacity={secondary ? '0.16' : '0.24'} />
-                <stop offset="100%" stopColor={strokeVar} stopOpacity="0.01" />
-              </linearGradient>
-            </defs>
-
             {yTicks.map((tick, step) => {
               const py = y(tick);
               return (
@@ -306,9 +276,6 @@ function MetricGraph({
             {refValue !== null && (
               <g>
                 <line x1={left} x2={right} y1={y(refValue)} y2={y(refValue)} className={styles.refLine} />
-                <text x={right - 2} y={y(refValue) - 4} textAnchor="end" className={styles.refLabel}>
-                  Req {formatTick(refValue)}
-                </text>
               </g>
             )}
 
@@ -337,13 +304,10 @@ function MetricGraph({
               />
             )}
 
-            {primaryPaths.areaPaths.map((area, idx) => (
-              <path key={`area-${idx}`} d={area} fill={`url(#${gradId})`} />
-            ))}
-            {primaryPaths.segments.map((seg, idx) => (
+            {primaryPaths.map((seg, idx) => (
               <path key={`line-${idx}`} d={seg} fill="none" stroke={strokeVar} className={styles.chartLine} />
             ))}
-            {secondary && secondaryStrokeVar && secondaryPaths.segments.map((seg, idx) => (
+            {secondary && secondaryStrokeVar && secondaryPaths.map((seg, idx) => (
               <path
                 key={`sec-line-${idx}`}
                 d={seg}
@@ -355,38 +319,30 @@ function MetricGraph({
 
             {values.map((value, idx) =>
               value === null ? null : (
-                <circle
-                  key={`${history[idx].collectedAt}-${idx}`}
-                  cx={x(idx)}
-                  cy={y(value)}
-                  r={hoveredIndex === idx ? 4.5 : values.length > 10 ? 2.25 : 3}
-                  fill={strokeVar}
-                  className={styles.chartDot}
+                <g key={`${history[idx].collectedAt}-${idx}`} className={styles.chartDot}>
+                  <ChartMark x={x(idx)} y={y(value)} size={hoveredIndex === idx ? 8 : 5} fill={strokeVar} />
+                  <rect x={x(idx) - 10} y={y(value) - 10} width={20} height={20} fill="transparent"
                   onMouseEnter={() => setHoveredIndex(idx)}
                 >
                   <title>
                     {secondary
-                      ? `${formatUtcTime(history[idx].collectedAt, subSecond)} UTC — ${primaryLabel ?? 'In'}: ${formatTick(value)} ${unit}${secondaryValues[idx] != null ? `, ${secondary.label}: ${formatTick(secondaryValues[idx]!)} ${unit}` : ''}`
+                      ? `${formatUtcTime(history[idx].collectedAt, subSecond)} UTC, ${primaryLabel ?? 'In'}: ${formatTick(value)} ${unit}${secondaryValues[idx] != null ? `, ${secondary.label}: ${formatTick(secondaryValues[idx]!)} ${unit}` : ''}`
                       : `${formatUtcTime(history[idx].collectedAt, subSecond)} UTC: ${formatTick(value)} ${unit}`}
                   </title>
-                </circle>
+                </rect></g>
               ),
             )}
             {secondary && secondaryStrokeVar && secondaryValues.map((value, idx) =>
               value === null ? null : (
-                <circle
-                  key={`sec-${history[idx].collectedAt}-${idx}`}
-                  cx={x(idx)}
-                  cy={y(value)}
-                  r={hoveredIndex === idx ? 4.5 : secondaryValues.length > 10 ? 2.25 : 3}
-                  fill={secondaryStrokeVar}
-                  className={styles.chartDot}
+                <g key={`sec-${history[idx].collectedAt}-${idx}`} className={styles.chartDot}>
+                  <ChartMark x={x(idx)} y={y(value)} size={hoveredIndex === idx ? 8 : 5} fill={secondaryStrokeVar} />
+                  <rect x={x(idx) - 10} y={y(value) - 10} width={20} height={20} fill="transparent"
                   onMouseEnter={() => setHoveredIndex(idx)}
                 >
                   <title>
-                    {formatUtcTime(history[idx].collectedAt, subSecond)} UTC — {secondary.label}: {formatTick(value)} {unit}{values[idx] != null ? `, ${primaryLabel ?? 'In'}: ${formatTick(values[idx]!)} ${unit}` : ''}
+                    {formatUtcTime(history[idx].collectedAt, subSecond)} UTC, {secondary.label}: {formatTick(value)} {unit}{values[idx] != null ? `, ${primaryLabel ?? 'In'}: ${formatTick(values[idx]!)} ${unit}` : ''}
                   </title>
-                </circle>
+                </rect></g>
               ),
             )}
 
@@ -411,10 +367,10 @@ function MetricGraph({
 }
 
 export function ClusterMetrics() {
-  const { scopedSystems: targets, projects, selectedProject, loading: targetsLoading } = useSystemScope();
+  const { scopedSystems: targets, selectedProject, loading: targetsLoading } = useSystemScope();
   const { checks, inspect } = useConnectionChecks();
 
-  const [selectedServiceId, setSelectedServiceId] = useState<string>('all');
+  const [selectedServiceId, setSelectedServiceId] = useQueryState('service', 'all');
   const [now, setNow] = useState(() => Date.now());
   const [history, setHistory] = useState<ResourcePoint[]>([]);
   const inspectedScopeRef = useRef<string>('');
@@ -425,10 +381,10 @@ export function ClusterMetrics() {
   );
 
   useEffect(() => {
-    if (selectedServiceId !== 'all' && !activeTargets.some(target => target.id === selectedServiceId)) {
+    if (!targetsLoading && selectedServiceId !== 'all' && !activeTargets.some(target => target.id === selectedServiceId)) {
       setSelectedServiceId('all');
     }
-  }, [activeTargets, selectedServiceId]);
+  }, [activeTargets, selectedServiceId, setSelectedServiceId, targetsLoading]);
 
   const monitoredTargets = useMemo(() => {
     if (selectedServiceId !== 'all') {
@@ -471,7 +427,7 @@ export function ClusterMetrics() {
     [monitoredTargets, checks],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!aggregate?.collectedAt) return;
     setHistory(previous => appendClusterObservation(previous, aggregate));
     setNow(Date.now());
@@ -502,65 +458,21 @@ export function ClusterMetrics() {
     };
   }, [monitoredTargets.length, onlyUnconfigured, refreshAll]);
 
-  const anyPending = monitoredTargets.some(target => checks[target.id]?.pending);
+  const anyPending = monitoredTargets.some(target => {
+    const check = checks[target.id];
+    return !check || check.pending || !(check.snapshot || check.unconfigured || check.error);
+  });
   const stale = Boolean(aggregate?.collectedAt && now - Date.parse(aggregate.collectedAt) > STALE_MS);
   const capped = selectedServiceId === 'all' && activeTargets.length > MAX_AUTO_INSPECT;
 
   const hasUnavailable = Boolean(aggregate && aggregate.unavailableServices > 0);
   const hasBusy = Boolean(aggregate && aggregate.busyServices > 0);
 
-  const coverageBadge = (() => {
-    if (activeTargets.length === 0) return null;
-    if (anyPending && !aggregate?.collectedAt) return { tone: 'info' as const, label: 'Sampling…' };
-    if (onlyUnconfigured) return { tone: 'warning' as const, label: 'Not connected' };
-    if (hasBusy && !hasUnavailable) {
-      return {
-        tone: 'warning' as const,
-        label: aggregate?.collectedAt ? 'Platform busy · last sample' : 'Platform busy',
-      };
-    }
-    if (hasUnavailable && aggregate?.cpuMillicores === null) return { tone: 'danger' as const, label: 'Unavailable' };
-    if (stale) return { tone: 'warning' as const, label: 'Stale' };
-    if (aggregate && aggregate.sampledServices > 0) {
-      return {
-        tone: 'success' as const,
-        label: `${aggregate.sampledServices}/${aggregate.connectedServices} live`,
-      };
-    }
-    return { tone: 'neutral' as const, label: 'Not checked' };
-  })();
-
-  const coreEmptyTitle = anyPending
-    ? 'Sampling live cluster metrics…'
-    : onlyUnconfigured
-      ? 'No cluster connection'
-      : hasUnavailable
-        ? 'Metrics unavailable'
-        : 'No observations yet';
-
-  const coreEmptyDetail = anyPending
-    ? 'Reading Kubernetes pod metrics from connected services.'
-    : onlyUnconfigured
-      ? 'Connect a project or service cluster to stream live CPU and memory usage.'
-      : hasUnavailable
-        ? 'One or more connected services could not report valid pod metrics.'
-        : 'Waiting for the next live cluster sample…';
-
-  const telemetryEmptyTitle = anyPending
-    ? 'Sampling Prometheus telemetry…'
-    : onlyUnconfigured || aggregate?.telemetryState === 'NOT_CONFIGURED'
-      ? 'Requires Prometheus'
-      : aggregate?.telemetryState === 'NO_DATA'
-        ? 'No container data yet'
-        : 'Prometheus unavailable';
-
-  const telemetryEmptyDetail = anyPending
-    ? 'Querying container network metrics from Prometheus.'
-    : onlyUnconfigured || aggregate?.telemetryState === 'NOT_CONFIGURED'
-      ? 'Add a Prometheus URL in connection settings to monitor network I/O.'
-      : aggregate?.telemetryState === 'NO_DATA'
-        ? 'Prometheus is connected, but container network metrics are not available for these pods yet.'
-        : 'Check Prometheus connection settings for this service.';
+  const problem = hasUnavailable && aggregate?.cpuMillicores === null ? 'Unavailable' : hasBusy || stale ? 'Out of date' : null;
+  const coreEmptyTitle = onlyUnconfigured ? 'No cluster connection' : hasUnavailable ? 'Metrics are unavailable' : 'No data yet';
+  const noPrometheus = aggregate?.telemetryState === 'NOT_CONFIGURED';
+  const networkEmptyTitle = aggregate?.telemetryState === 'NO_DATA' ? 'No data yet'
+    : <span className={styles.brandStatus}><BrandLogo brand="prometheus" size={16} label /> {noPrometheus ? 'Not connected' : 'Unavailable'}</span>;
 
   const maxNetBytes = Math.max(
     aggregate?.networkRxBytesPerSec ?? 0,
@@ -583,13 +495,6 @@ export function ClusterMetrics() {
       || p.networkTxBytesPerSec != null),
   );
 
-  const addServiceHref = selectedProject
-    ? `/targets/detail/?new=1&project=${encodeURIComponent(selectedProject.namespace)}`
-    : '/targets/detail/?new=1';
-
-  const clusterConnected = selectedProject ? selectedProject.hasClusterConnection : projects.some(project => project.hasClusterConnection);
-  const connectHref = selectedProject ? `/projects/?wizard=1&project=${encodeURIComponent(selectedProject.namespace)}` : '/projects/?wizard=1';
-
   const singleTarget = monitoredTargets.length === 1 ? monitoredTargets[0] : null;
   const settingsHref = singleTarget
     ? `/targets/detail/?id=${encodeURIComponent(singleTarget.id)}&screen=settings`
@@ -598,99 +503,37 @@ export function ClusterMetrics() {
   return (
     <section className={styles.clusterPanel} aria-labelledby="dashboard-cluster-metrics-title">
       <div className={styles.panelHead}>
-        <div className={styles.headLeft}>
-          <Icon name="chart" width={15} height={15} />
-          <h2 id="dashboard-cluster-metrics-title">Cluster metrics</h2>
-          {activeTargets.length > 1 ? (
-            <label className={styles.scopeSelect}>
-              <span className={styles.srOnly}>Select service scope for cluster metrics</span>
-              <select
-                value={selectedServiceId}
-                onChange={event => setSelectedServiceId(event.target.value)}
-                aria-label="Cluster metrics service scope"
-              >
-                <option value="all">
-                  All services ({Math.min(activeTargets.length, MAX_AUTO_INSPECT)}{capped ? ` of ${activeTargets.length}` : ''})
-                </option>
-                {activeTargets.map(target => (
-                  <option key={target.id} value={target.id}>
-                    {target.name} ({target.namespace})
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : singleTarget ? (
-            <Link className={styles.scopeChip} href={`/targets/detail/?id=${encodeURIComponent(singleTarget.id)}`}>
-              <Icon name="server" width={12} height={12} />
-              <span>{singleTarget.name}</span>
-              <span className={styles.scopeNs}>· {singleTarget.namespace}</span>
-            </Link>
-          ) : null}
-        </div>
-
-        {(coverageBadge || aggregate?.totalPods != null || onlyUnconfigured || hasUnavailable) && (
-          <div className={styles.headControls}>
-            {aggregate?.totalPods != null && (
-              <span className={styles.podsPill} title="Ready pods / total pods">
-                Pods <strong>{aggregate.readyPods}/{aggregate.totalPods}</strong>
-              </span>
-            )}
-            {coverageBadge && <StatusBadge tone={coverageBadge.tone}>{coverageBadge.label}</StatusBadge>}
-            {(onlyUnconfigured || hasUnavailable) && (
-              <Link className={styles.headLink} href={settingsHref}>
-                <span>{onlyUnconfigured ? 'Connect' : 'Inspect'}</span>
-                <Icon name="arrow" width={12} height={12} />
-              </Link>
-            )}
-          </div>
+        <h2 id="dashboard-cluster-metrics-title">Cluster metrics</h2>
+        {activeTargets.length > 1 && (
+          <select
+            className={styles.scopeSelect}
+            value={selectedServiceId}
+            onChange={event => setSelectedServiceId(event.target.value)}
+            aria-label="Service"
+          >
+            <option value="all">{capped ? `First ${MAX_AUTO_INSPECT} services` : 'All services'}</option>
+            {activeTargets.map(target => <option key={target.id} value={target.id}>{target.name}</option>)}
+          </select>
         )}
+        {aggregate?.totalPods != null && aggregate.readyPods !== aggregate.totalPods && (
+          <StatusBadge tone="warning">{aggregate.readyPods} of {aggregate.totalPods} pods ready</StatusBadge>
+        )}
+        {problem && hasAnyLiveSample && <StatusBadge tone="warning">{problem}</StatusBadge>}
       </div>
 
-      {targetsLoading && activeTargets.length === 0 ? (
-        <div className={styles.compactStatusRow} role="status">
-          <div className={styles.emptyText}>
-            <strong>Checking cluster telemetry…</strong>
-            <p>Loading services and connection status.</p>
-          </div>
-        </div>
-      ) : activeTargets.length === 0 ? (
-        <div className={styles.emptyPanel}>
-          <div className={styles.emptyText}>
-            <strong>{selectedProject ? `No services in ${selectedProject.name}` : 'No services registered yet'}</strong>
-            <p>{clusterConnected ? 'Add a service to see live container CPU, memory, and network usage.' : 'Connect your cluster to see live container CPU, memory, and network usage.'}</p>
-          </div>
-          <Link className={styles.actionLink} href={clusterConnected ? addServiceHref : connectHref}>
-            <Icon name={clusterConnected ? 'plus' : 'activity'} width={14} height={14} />
-            <span>{clusterConnected ? 'Add service' : 'Connect cluster'}</span>
-          </Link>
-        </div>
+      {!hasAnyLiveSample && (targetsLoading || anyPending || !aggregate) ? (
+        <Skeleton label="Loading metrics" rows={1} height={209} />
       ) : !hasAnyLiveSample ? (
-        <div className={styles.compactStatusRow}>
-          <div className={styles.emptyText}>
-            <strong>{coreEmptyTitle}</strong>
-            <p>{coreEmptyDetail}</p>
-          </div>
-          <div className={styles.compactStatusActions}>
-            <button
-              type="button"
-              className={styles.refreshBtn}
-              disabled={anyPending}
-              onClick={() => void refreshAll()}
-            >
-              <Icon name="refresh" width={13} height={13} />
-              <span>{anyPending ? 'Checking…' : 'Refresh'}</span>
-            </button>
-            <Link className={styles.headLink} href={settingsHref}>
-              <span>{onlyUnconfigured ? 'Connect cluster' : 'Connection settings'}</span>
-              <Icon name="arrow" width={12} height={12} />
-            </Link>
-          </div>
+        <div className={styles.emptyPanel}>
+          <strong>{coreEmptyTitle}</strong>
+          <Link className={`${formStyles.button} ${formStyles.secondary}`} href={settingsHref}>
+            {onlyUnconfigured ? 'Set up connection' : 'Edit connection'}
+          </Link>
         </div>
       ) : (
         <div className={styles.graphsGrid} data-stale={stale ? 'true' : undefined}>
           <MetricGraph
-            title="CPU usage"
-            icon="chart"
+            title="CPU"
             unit="mCPU"
             tone="primary"
             history={history}
@@ -698,11 +541,9 @@ export function ClusterMetrics() {
             currentValue={aggregate?.cpuMillicores ?? null}
             requestValue={aggregate?.cpuRequestMillicores ?? null}
             emptyTitle={coreEmptyTitle}
-            emptyDetail={coreEmptyDetail}
           />
           <MetricGraph
-            title="Memory usage"
-            icon="memory"
+            title="Memory"
             unit="MiB"
             tone="success"
             history={history}
@@ -711,11 +552,9 @@ export function ClusterMetrics() {
             currentValue={aggregate?.memoryBytes ?? null}
             requestValue={aggregate?.memoryRequestBytes ?? null}
             emptyTitle={coreEmptyTitle}
-            emptyDetail={coreEmptyDetail}
           />
           <MetricGraph
-            title="Network I/O"
-            icon="activity"
+            title="Network"
             unit={netUnit}
             tone="network"
             history={history}
@@ -730,8 +569,8 @@ export function ClusterMetrics() {
               dashed: true,
             }}
             divisor={netDivisor}
-            emptyTitle={telemetryEmptyTitle}
-            emptyDetail={telemetryEmptyDetail}
+            emptyTitle={networkEmptyTitle}
+            emptyAction={noPrometheus && <Link href={settingsHref}>Set up Prometheus</Link>}
           />
         </div>
       )}

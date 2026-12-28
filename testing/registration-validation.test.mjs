@@ -36,7 +36,7 @@ test('validates endpoint URLs, TLS, root-path constraint, and allowedOrigins', (
   });
   assert.equal(denied.valid, true);
   assert.equal(denied.allowed, false);
-  assert.match(denied.warning ?? '', /allowedOrigins/);
+  assert.match(denied.warning ?? '', /not an approved address/);
 
   assert.equal(
     validateEndpointUrl('http://127.0.0.1:16443', { requireTls: true, rootPathOnly: true }).valid,

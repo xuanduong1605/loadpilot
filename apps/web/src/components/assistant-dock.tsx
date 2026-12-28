@@ -341,7 +341,7 @@ export function useAssistantPageBridge(bridge: AssistantPageBridge | null) {
       read: () => {
         const current = latestBridgeRef.current;
         if (current?.kind !== 'settings') {
-          throw new Error('Settings assistant bridge is no longer active.');
+          throw new Error('The settings form is closed. Open it and try again.');
         }
         return current.read();
       },

@@ -55,7 +55,7 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
   }
 
   if (!username) return <main className={styles.loading}>
-    {error ? <><Notice title="Cannot check your session" tone="error">{error}</Notice><Button onClick={() => void check()}>Try again</Button></> : <p role="status">Checking your session…</p>}
+    {error ? <><Notice title="Cannot check your session" tone="error">{error}</Notice><Button onClick={() => void check()}>Try again</Button></> : <p role="status">Checking your session</p>}
     <noscript>Enable JavaScript to sign in to Loadpilot.</noscript></main>;
   return <WorkspaceShell account={<AccountMenu username={username} leaving={leaving} onLogout={() => void logout()} />}>
     {error && <Notice title="Sign out failed" tone="error">{error}</Notice>}

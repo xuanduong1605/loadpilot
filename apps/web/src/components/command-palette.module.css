@@ -95,10 +95,8 @@
 
 .groupLabel {
   padding: 4px 10px;
-  font-size: var(--text-micro);
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: var(--text-metadata);
+  font-weight: 500;
   color: var(--muted);
 }
 
@@ -118,17 +116,14 @@
 
 .option[data-selected='true'] {
   background: var(--surface-active);
-  border-color: var(--primary);
 }
 
 .optionIcon {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-subtle);
-  color: var(--primary);
+  width: 20px;
+  height: 20px;
+  color: var(--muted);
   flex-shrink: 0;
 }
 

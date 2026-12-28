@@ -18,7 +18,7 @@ test('LP-08: requires both browser secure context and backend secureTransport fo
   assert.equal(proxiedHttp.canWriteCredentials, false);
   assert.equal(proxiedHttp.browserSecure, true);
   assert.equal(proxiedHttp.apiSecure, false);
-  assert.match(proxiedHttp.warningTitle, /Secure API transport required/i);
+  assert.match(proxiedHttp.warningTitle, /Use a secure connection/);
   assert.match(proxiedHttp.warningMessage, /127\.0\.0\.1:8080/);
 
   // Remote plaintext HTTP -> blocked

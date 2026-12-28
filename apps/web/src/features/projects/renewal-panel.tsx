@@ -30,7 +30,7 @@ export function RenewalPanel({ project, onReplaceAccess, onClose }: {
         `/api/projects/${encodeURIComponent(project.namespace)}/connection/verify`, 'POST', {}));
       window.dispatchEvent(new Event('loadpilot:projects-changed'));
     } catch (reason) {
-      setError(reason instanceof Error ? cleanUserMessage(reason.message) : 'Could not check access.');
+      setError(reason instanceof Error ? cleanUserMessage(reason.message) : 'Cannot check access.');
     } finally {
       setBusy(false);
     }
@@ -50,18 +50,18 @@ export function RenewalPanel({ project, onReplaceAccess, onClose }: {
     <section className={styles.wizard} aria-labelledby="renewal-title">
       <div className={styles.header}>
         <div className={styles.headerTitle}>
-          <h2 id="renewal-title" ref={titleRef} tabIndex={-1}>Automatic renewal · {project.name}</h2>
+          <h2 id="renewal-title" ref={titleRef} tabIndex={-1}>Automatic renewal for {project.name}</h2>
         </div>
         <Button variant="secondary" onClick={onClose}>{outcome?.autoRenewable ? 'Done' : 'Close'}</Button>
       </div>
       <div className={styles.body} aria-busy={busy}>
         <div ref={statusRef} tabIndex={-1} className={styles.focusTarget}>
           {busy && !outcome && !error ? (
-            <p className={styles.plainText} role="status">Checking access for {project.namespace}…</p>
+            <p className={styles.plainText} role="status">Checking access for {project.namespace}</p>
           ) : error ? (
             <Notice title="Access not checked" tone="error">{error}</Notice>
           ) : outcome?.autoRenewable ? (
-            <Notice title="Automatic renewal is on">Loadpilot now renews its access to {project.namespace} before it expires.</Notice>
+            <Notice title="Automatic renewal is on">Loadpilot renews the token before it expires.</Notice>
           ) : missingRule ? (
             <Notice title="One permission is missing" tone="warning">
               <p>Allow <code>{account.name}</code> to renew its own token. It cannot create tokens for any other account.</p>

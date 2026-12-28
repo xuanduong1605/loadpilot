@@ -1,9 +1,7 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
-import { StatusBadge } from '../../components/console-ui';
 import { Button, Notice, TextField } from '../../components/form-controls';
-import { Icon } from '../../components/icon';
 import { ApiError, api, mutate } from '../../lib/api';
 import { formatUtcDateTime } from '../../lib/format';
 import { cleanUserMessage } from '../../lib/user-errors';
@@ -13,8 +11,8 @@ import type { Target } from './types';
 import detail from './system-detail.module.css';
 import styles from './targets.module.css';
 
-export function ExecutionCredentialForm({ target, connection, encryptionAvailable, onSaved, secureTransport, renewalOnly = false, autoRenewalEnabled, renewBeforeSeconds }: {
-  target: Pick<Target, 'id' | 'revision'>; renewalOnly?: boolean; secureTransport?: boolean; autoRenewalEnabled?: boolean; renewBeforeSeconds?: number; connection: ConnectionView; encryptionAvailable: boolean; onSaved: (view: ConnectionView) => void;
+export function ExecutionCredentialForm({ target, connection, encryptionAvailable, onSaved, secureTransport, renewalOnly = false, autoRenewalEnabled }: {
+  target: Pick<Target, 'id' | 'revision'>; renewalOnly?: boolean; secureTransport?: boolean; autoRenewalEnabled?: boolean; connection: ConnectionView; encryptionAvailable: boolean; onSaved: (view: ConnectionView) => void;
 }) {
   const [secure, setSecure] = useState<boolean>();
   const worker = connection.worker;
@@ -73,7 +71,7 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
         setAcknowledged(false);
         setError(SECURE_TRANSPORT_REJECTION_MESSAGE);
       } else {
-        setError(reason instanceof Error ? reason.message : 'Cannot save the execution credential.');
+        setError(reason instanceof Error ? reason.message : 'Cannot save the worker connection.');
       }
     } finally {
       setBusy(false);
@@ -123,30 +121,25 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
     }
   }
 
-  const badgeTone = !worker || worker.legacy ? 'warning' : worker.inherited ? 'info' : 'success';
-  const badgeLabel = !worker ? 'Not configured' : worker.legacy ? 'Renewal required' : worker.inherited ? 'Inherited from project' : 'Configured';
-
   return <section className={detail.settingsCard} aria-labelledby="execution-credential-title">
     <div className={detail.settingsCardHead}>
       <div className={detail.settingsTitleRow}>
-        <Icon name="shield" width={16} height={16} />
-        <h2 id="execution-credential-title">Worker execution credential</h2>
-        <StatusBadge tone={badgeTone}>{badgeLabel}</StatusBadge>
+        <h2 id="execution-credential-title">Worker connection</h2>
       </div>
       {!editing && (
         <div className={detail.settingsCardActions}>
           {worker && (
             <Button variant="secondary" busy={checking} disabled={renewing} onClick={() => void checkConnection()}>
-              Check worker connection
+              Check worker
             </Button>
           )}
           {worker && !worker.legacy && (
             <Button variant="secondary" busy={renewing} disabled={checking || !encryptionAvailable} onClick={() => void renewAutomatically()}>
-              Renew token now
+              Renew token
             </Button>
           )}
           <Button id="edit-worker-token" variant="secondary" disabled={!secure || !encryptionAvailable || checking || renewing} onClick={edit}>
-            {renewalOnly ? 'Renew token for this worker' : worker ? (worker.inherited ? 'Override for service' : 'Edit worker connection') : 'Set up worker connection'}
+            {renewalOnly ? 'Replace worker token' : worker ? (worker.inherited ? 'Use a separate worker' : 'Edit worker') : 'Set up worker'}
           </Button>
         </div>
       )}
@@ -154,18 +147,18 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
 
     <div className={detail.settingsCardBody}>
       {worker?.legacy && (
-        <Notice title="Worker token renewal required" tone="info">
-          This worker uses a migrated connection. Set a scoped worker token to enable renewal during recovery.
+        <Notice title="Replace the old worker token" tone="warning">
+          Runs cannot start until you add a new one.
         </Notice>
       )}
       {saved && <Notice title={saved.renewed ? 'Worker token renewed' : 'Worker connection saved'}>
         {saved.renewed
-          ? 'The updated worker token is active and existing experiments continue without interruption.'
-          : 'Worker connection saved. Verify worker readiness before starting your next experiment.'}
+          ? 'Experiments can keep using it.'
+          : 'Check the worker before you start a run.'}
       </Notice>}
       {renewalResult && (
         <Notice
-          title={renewalResult.renewed ? 'Worker token renewed' : 'Automatic token renewal failed'}
+          title={renewalResult.renewed ? 'Worker token renewed' : 'Worker token was not renewed'}
           tone={renewalResult.renewed ? 'info' : 'error'}
         >
           {cleanUserMessage(renewalResult.message)}
@@ -181,7 +174,7 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
             : 'Worker token expires soon'}
           tone={Date.parse(worker.tokenExpiresAt) <= Date.now() ? 'error' : 'warning'}
         >
-          Worker token {Date.parse(worker.tokenExpiresAt) <= Date.now() ? 'expired' : 'expires'} at {formatUtcDateTime(worker.tokenExpiresAt)}. Click <strong>Renew token now</strong> or update it in worker settings.
+          {formatUtcDateTime(worker.tokenExpiresAt)}
         </Notice>
       )}
       {check && (
@@ -203,29 +196,28 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
       )}
       {secure === false && (
         <Notice title="Use a secure connection" tone="error">
-          Worker tokens can only be updated over HTTPS or a direct local connection (<code>http://127.0.0.1:8080</code>). Open Loadpilot over HTTPS and try again.
+          Open Loadpilot over HTTPS to change worker tokens.
         </Notice>
       )}
-      {!encryptionAvailable && <Notice title="Credential storage unavailable" tone="error">Ask the platform operator to configure connection encryption.</Notice>}
+      {!encryptionAvailable && <Notice title="Tokens cannot be saved" tone="error">Ask your administrator to turn on credential encryption.</Notice>}
 
       {editing ? (
         <form className={styles.form} onSubmit={save} aria-busy={busy} autoComplete="off">
           {error && <Notice title="Worker token was not saved" tone="error">{error}</Notice>}
-          <TextField id="worker-api-url" label="Worker Kubernetes API URL" type="url" maxLength={2048} required
+          <TextField id="worker-api-url" label="Kubernetes URL" type="url" maxLength={2048} required
             disabled={busy || renewalOnly} value={url} onChange={event => setUrl(event.target.value)} />
-          <TextField id="worker-runner-namespace" label="Runner namespace" maxLength={63} required
+          <TextField id="worker-runner-namespace" label="Namespace" maxLength={63} required
             disabled={busy || renewalOnly} value={namespace} onChange={event => setNamespace(event.target.value)} />
           <div>
-            <label htmlFor="worker-api-ca">Worker CA certificate</label>
+            <label htmlFor="worker-api-ca">CA certificate (PEM, only for a private CA)</label>
             <textarea id="worker-api-ca" rows={3} maxLength={16384} value={ca} disabled={busy || renewalOnly}
-              onChange={event => setCa(event.target.value)} aria-describedby="worker-api-ca-hint" />
-            <p id="worker-api-ca-hint" className={styles.hint}>Paste the PEM certificate when the worker cluster uses a private CA.</p>
+              onChange={event => setCa(event.target.value)} />
           </div>
-          <TextField id="worker-execution-token" label="Worker ServiceAccount token" type="password" autoComplete="new-password"
+          <TextField id="worker-execution-token" label="Worker token" type="password" autoComplete="new-password"
             spellCheck={false} maxLength={8192} required disabled={busy} value={token} onChange={event => setToken(event.target.value)}
-            hint="The token is stored encrypted and cannot be read back." />
+            hint="Stored encrypted. It cannot be read back." />
           <label className={styles.confirm}><input type="checkbox" checked={acknowledged} disabled={busy} required
-            onChange={event => setAcknowledged(event.target.checked)} /> This token is scoped to the approved runner namespace and required worker permissions.</label>
+            onChange={event => setAcknowledged(event.target.checked)} /> This token can only start workers in this namespace</label>
           <div className={styles.actions}>
             <Button type="submit" busy={busy} disabled={!secure || !encryptionAvailable || !token.trim() || !url.trim() || !namespace.trim() || !acknowledged}>Verify and save</Button>
             <Button variant="secondary" disabled={busy} onClick={close}>Cancel</Button>
@@ -234,43 +226,33 @@ export function ExecutionCredentialForm({ target, connection, encryptionAvailabl
       ) : worker ? (
         <dl className={detail.kvGrid}>
           <div className={detail.kvItem}>
-            <dt>Worker API URL</dt>
+            <dt>Kubernetes URL</dt>
             <dd className={worker.url ? detail.kvValueMono : detail.kvValueMuted}>{worker.url || 'Not set'}</dd>
           </div>
           <div className={detail.kvItem}>
-            <dt>Runner namespace</dt>
+            <dt>Namespace</dt>
             <dd className={worker.namespace ? detail.kvValueMono : detail.kvValueMuted}>{worker.namespace || 'Not set'}</dd>
           </div>
           <div className={detail.kvItem}>
-            <dt>Worker CA</dt>
-            <dd>{worker.ca ? 'Custom PEM certificate' : 'System trust store'}</dd>
+            <dt>Source</dt>
+            <dd>{worker.inherited ? 'Project' : 'This service'}</dd>
           </div>
-          <div className={detail.kvItem}>
-            <dt>ServiceAccount token</dt>
-            <dd>
-              {worker.legacy ? 'Legacy (renewal required)' : 'Stored (encrypted)'}
-              {worker.tokenExpiresAt && (
-                <>
-                  {' · '}
-                  {Date.parse(worker.tokenExpiresAt) <= Date.now()
-                    ? `Expired ${formatUtcDateTime(worker.tokenExpiresAt)}`
-                    : `Expires ${formatUtcDateTime(worker.tokenExpiresAt)}`}
-                </>
-              )}
-            </dd>
-          </div>
+          {worker.tokenExpiresAt && (
+            <div className={detail.kvItem}>
+              <dt>Worker token</dt>
+              <dd>{Date.parse(worker.tokenExpiresAt) <= Date.now() ? 'Expired' : 'Expires'} {formatUtcDateTime(worker.tokenExpiresAt)}</dd>
+            </div>
+          )}
           {autoRenewalEnabled !== undefined && (
             <div className={detail.kvItem}>
               <dt>Automatic renewal</dt>
-              <dd>{autoRenewalEnabled
-                ? `Enabled (renews ${Math.max(1, Math.round((renewBeforeSeconds ?? 1800) / 60))}m before expiry)`
-                : 'Disabled (manual or on-demand)'}</dd>
+              <dd>{autoRenewalEnabled ? 'On' : 'Off'}</dd>
             </div>
           )}
         </dl>
       ) : (
         <p className={detail.setupCallout}>
-          Optional — only needed to run k6 Jobs.
+          Needed to start load tests.
         </p>
       )}
     </div>

@@ -1,5 +1,3 @@
-/* Minimal full-bleed AI Assistant workspace */
-
 .workspace {
   display: flex;
   flex-direction: column;
@@ -101,10 +99,6 @@
   color: var(--ink);
 }
 
-.historyList a[aria-current='page'] .threadTitle {
-  font-weight: 600;
-}
-
 .threadTitle {
   /* The row is a two-column grid: name and age, then the result across both. */
   display: contents;
@@ -196,8 +190,9 @@
   min-height: 0;
   overflow-y: auto;
   display: grid;
-  place-items: center;
-  padding: 24px clamp(16px, 4vw, 32px) 40px;
+  /* Starts at a fixed height so results that load later do not move the composer. */
+  place-items: start center;
+  padding: clamp(24px, 16vh, 160px) clamp(16px, 4vw, 32px) 40px;
 }
 
 .welcome {
@@ -229,6 +224,7 @@
 }
 
 .chatCompact .welcomeWrap {
+  place-items: center;
   padding: 16px 14px 24px;
 }
 
@@ -281,8 +277,8 @@
 .promptChip {
   min-height: 34px;
   padding: 6px 12px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
   background: var(--surface);
   color: var(--muted);
   font-size: var(--text-metadata);
@@ -301,7 +297,6 @@
 .recentRunsSection {
   margin-top: 4px;
   padding-top: 16px;
-  border-top: 1px solid var(--line-subtle);
   display: grid;
   gap: 8px;
 }
@@ -342,6 +337,7 @@
 }
 
 .recentRunRow {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -382,6 +378,10 @@
   flex-shrink: 0;
 }
 
+/* The button covers the whole row. */
+.recentRunBtn::after { content: ''; position: absolute; inset: 0; }
+.recentRunRow:hover { background: var(--surface-hover); }
+
 .recentRunBtn {
   min-height: 30px;
   padding: 4px 10px;
@@ -402,7 +402,7 @@
 .recentRunBtn:disabled {
   background: var(--disabled-bg);
   color: var(--disabled-ink);
-  border: 1px dashed var(--line-control);
+  border: 1px solid transparent;
   cursor: not-allowed;
 }
 
@@ -427,9 +427,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  padding-bottom: 12px;
-  margin-bottom: 24px;
-  border-bottom: 1px solid var(--line-subtle);
+  margin-bottom: 20px;
 }
 
 .transcriptHeader h1 {
@@ -441,13 +439,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.transcriptMeta {
-  flex-shrink: 0;
-  font-size: var(--text-metadata);
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
 }
 
 .turns {
@@ -463,11 +454,11 @@
 .question {
   position: relative;
   justify-self: end;
-  max-width: min(100%, 54ch);
+  max-width: 85%;
   padding: 9px 14px;
   border-radius: var(--radius-lg);
   background: var(--surface);
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   color: var(--ink);
 }
 
@@ -482,15 +473,9 @@
 .analysisContextPill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  width: fit-content;
-  padding: 3px 10px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
-  background: var(--surface-subtle);
+  justify-self: end;
   color: var(--muted);
   font-size: var(--text-metadata);
-  font-weight: 500;
 }
 
 .answer {
@@ -510,15 +495,16 @@
 }
 
 .guidance summary {
-  display: inline-flex;
-  align-items: center;
-  min-height: 28px;
+  display: list-item;
+  list-style: disclosure-closed inside;
+  line-height: 28px;
   width: fit-content;
   color: var(--muted);
   font-size: var(--text-metadata);
   font-weight: 500;
   cursor: pointer;
 }
+.guidance[open] > summary { list-style-type: disclosure-open; }
 
 .guidance summary:hover {
   color: var(--ink);
@@ -526,8 +512,6 @@
 
 .guidance .copy {
   margin-top: 6px;
-  padding-inline-start: 12px;
-  border-inline-start: 2px solid var(--line-subtle);
 }
 
 .thinking {
@@ -580,7 +564,7 @@
 .replyActions button:disabled {
   background: var(--disabled-bg);
   color: var(--disabled-ink);
-  border: 1px dashed var(--line-control);
+  border: 1px solid transparent;
   cursor: not-allowed;
 }
 
@@ -613,7 +597,6 @@
 .runReport {
   margin-top: 14px;
   padding-top: 14px;
-  border-top: 1px solid var(--line);
   display: grid;
   gap: 16px;
   overflow-wrap: anywhere;
@@ -649,14 +632,13 @@
 
 .evidenceSection {
   padding-top: 12px;
-  border-top: 1px solid var(--line-subtle);
 }
 
 .runSubheadRow {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 4px 12px;
 }
 
@@ -667,13 +649,7 @@
   color: var(--ink);
 }
 
-.advisoryHint {
-  font-size: var(--text-metadata);
-  color: var(--muted);
-}
-
 .evidenceDrawer {
-  border-top: 1px solid var(--line-subtle);
   padding-top: 10px;
 }
 
@@ -692,14 +668,6 @@
 
 .evidenceDrawerTitle {
   color: var(--ink);
-}
-
-.evidenceDrawerPreview {
-  font-size: var(--text-metadata);
-  font-weight: 400;
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
 }
 
 .evidenceDrawerBody {
@@ -743,9 +711,6 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px 16px;
   margin: 0;
-  padding: 10px 0;
-  border-top: 1px solid var(--line-subtle);
-  border-bottom: 1px solid var(--line-subtle);
 }
 
 .chatCompact .runMetrics {
@@ -761,15 +726,8 @@
   margin: 2px 0 0;
   font-size: var(--text-subheading);
   font-weight: 600;
-  font-family: var(--mono);
   color: var(--ink);
   font-variant-numeric: tabular-nums;
-}
-
-.metricSub {
-  font-size: var(--text-metadata);
-  font-weight: 400;
-  color: var(--muted);
 }
 
 .resourceConditionList {
@@ -787,7 +745,6 @@
   justify-content: space-between;
   gap: 6px 10px;
   padding: 6px 0;
-  border-bottom: 1px solid var(--line-subtle);
   font-size: var(--text-metadata);
 }
 
@@ -797,7 +754,6 @@
 }
 
 .resourceConditionValue {
-  font-family: var(--mono);
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
@@ -824,13 +780,11 @@
 }
 
 .findingItem + .findingItem {
-  padding-top: 12px;
-  border-top: 1px solid var(--line-subtle);
+  margin-top: 8px;
 }
 
 .findingItem p {
   margin: 0;
-  max-width: 68ch;
   font-size: var(--text-control);
   line-height: 1.55;
   color: var(--ink);
@@ -838,7 +792,7 @@
 
 .findingLabel {
   display: inline-block;
-  min-width: 78px;
+  min-width: 100px;
   font-size: var(--text-metadata);
   font-weight: 600;
   color: var(--muted);
@@ -856,8 +810,8 @@
   align-items: center;
   min-height: 26px;
   padding: 2px 9px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
   background: var(--surface-subtle);
   color: var(--primary);
   font-size: var(--text-metadata);
@@ -879,16 +833,9 @@
   padding: 32px;
 }
 
-.loadingText {
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--text-control);
-}
-
 .errorState {
   display: grid;
   gap: 10px;
-  max-width: 420px;
 }
 
 .errorState h1 {
@@ -919,7 +866,6 @@
 
 .composerDock {
   flex-shrink: 0;
-  border-top: 1px solid var(--line-subtle);
   background: var(--canvas);
   padding: 12px clamp(16px, 4vw, 32px) 14px;
 }
@@ -990,8 +936,8 @@
   gap: 2px;
   margin-bottom: 4px;
   padding: 2px 4px 2px 10px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
   background: var(--surface-subtle);
   font-size: var(--text-metadata);
 }
@@ -1015,7 +961,7 @@
   min-width: 28px;
   min-height: 28px;
   border: 0;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--muted);
   font-size: var(--text-body);
@@ -1150,7 +1096,7 @@
 .mdInlineCode {
   padding: 1px 5px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--line-subtle);
+  border: 1px solid transparent;
   background: var(--surface-subtle);
   color: var(--ink);
   font-family: var(--mono);
@@ -1169,8 +1115,7 @@
 
 .mdQuote {
   margin: 8px 0;
-  padding: 4px 0 4px 12px;
-  border-inline-start: 2px solid var(--line-strong);
+  padding-inline-start: 16px;
   color: var(--muted);
 }
 
@@ -1187,7 +1132,7 @@
 .mdTableWrap {
   overflow-x: auto;
   margin: 10px 0;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: var(--surface);
 }
@@ -1220,7 +1165,7 @@
 }
 
 .mdCodeBlock {
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: var(--surface-subtle);
   margin: 8px 0;
@@ -1233,7 +1178,6 @@
   justify-content: space-between;
   gap: 8px;
   padding: 5px 10px;
-  border-bottom: 1px solid var(--line-subtle);
   font-size: var(--text-metadata);
   color: var(--muted);
 }
@@ -1293,17 +1237,9 @@
   .mobileBar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     gap: 10px;
     padding: 8px 14px;
-    border-bottom: 1px solid var(--line);
-    background: var(--surface-subtle);
-  }
-
-  .mobileTitle {
-    font-size: var(--text-control);
-    font-weight: 600;
-    color: var(--ink);
   }
 
   .mobileBarActions {
@@ -1353,6 +1289,7 @@
   }
 
   .recentRunRow {
+  position: relative;
     flex-direction: column;
     align-items: flex-start;
   }
@@ -1405,3 +1342,12 @@
     padding: 8px 12px;
   }
 }
+
+.recentRunSub { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.replySource { font-size: var(--text-metadata); color: var(--muted); }
+.verdict { font-size: var(--text-metadata); font-weight: 500; color: var(--muted); }
+.verdict[data-outcome='PASS'], .verdict[data-outcome='PASSED'] { color: var(--success); }
+.verdict[data-outcome='FAIL'], .verdict[data-outcome='FAILED'] { color: var(--danger); }
+.verdict[data-outcome='INSUFFICIENT_DATA'] { color: var(--warning); }
+.runReportBadges { gap: 4px 14px; font-size: var(--text-metadata); color: var(--muted); }
+.chatSkeleton { width: min(100%, 760px); }

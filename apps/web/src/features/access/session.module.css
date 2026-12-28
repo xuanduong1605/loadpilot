@@ -47,7 +47,7 @@
   padding: 8px 10px;
   color: var(--muted);
   font-size: var(--text-metadata);
-  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 

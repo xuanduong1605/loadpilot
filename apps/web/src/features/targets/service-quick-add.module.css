@@ -1,40 +1,17 @@
 .shell {
   display: grid;
   gap: 16px;
-  max-width: 780px;
   min-width: 0;
 }
 
 .card {
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-lg);
   background: var(--surface);
   overflow: hidden;
   min-width: 0;
 }
 
-.cardHead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 14px;
-  padding: 12px 18px;
-  background: var(--surface-subtle);
-  border-bottom: 1px solid var(--line-subtle);
-}
-
-.cardTitle {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.cardTitle svg {
-  color: var(--muted);
-}
-
-.cardHead h2,
 .connectPrompt h2 {
   margin: 0;
   font-size: var(--text-subheading);
@@ -69,8 +46,8 @@
 .selectField select,
 .discoverSelect {
   width: 100%;
-  min-height: 38px;
-  padding: 8px 11px;
+  min-height: 36px;
+  padding: 6px 11px;
   border: 1px solid var(--line-control);
   border-radius: var(--radius-md);
   background: var(--chrome);
@@ -92,12 +69,14 @@
 }
 
 .discoverHead label {
-  font-size: var(--text-metadata);
-  font-weight: 600;
+  font-size: var(--text-control);
+  font-weight: 500;
   color: var(--ink);
 }
 
 .discoverBtn {
+  justify-content: center;
+  min-width: 92px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -129,35 +108,16 @@
 
 .checkRow {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line-subtle);
+  font-size: var(--text-control);
   cursor: pointer;
 }
 
-.checkRow input {
-  margin-top: 2px;
-}
-
-.checkRow strong {
-  display: block;
-  font-size: var(--text-control);
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.checkRow small {
-  display: block;
-  margin-top: 2px;
-  font-size: var(--text-metadata);
-  color: var(--muted);
-  line-height: 1.45;
-}
-
-.inlineDisclosure {
-  border-top: 1px solid var(--line-subtle);
-  padding-top: 10px;
+.checkLine {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .inlineDisclosure summary {
@@ -180,7 +140,7 @@
 
 .originChip {
   padding: 3px 9px;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: var(--surface-subtle);
   color: var(--ink);

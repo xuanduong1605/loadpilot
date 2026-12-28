@@ -73,7 +73,7 @@ function validateCaPem(ca: string): string {
   const stripped = ca.trim();
   if (!stripped) return '';
   if (stripped.length > 16384 || /PRIVATE KEY/i.test(stripped) || !CERT_CHAIN.test(stripped)) {
-    throw new Error('Certificate authority fields must contain only PEM X.509 certificates, never private keys.');
+    throw new Error('Choose a file with only CA certificates in PEM format. Private keys are not accepted.');
   }
   return stripped;
 }
@@ -84,7 +84,7 @@ function fileBasename(name: string): string {
 
 /** Accept our data-only file, never kubeconfig, executable configuration or unknown fields. */
 export function readConnectionFile(text: string): { system: TargetInput; connection: ConnectionValues } {
-  const invalid = () => new Error('Choose a Loadpilot connection file created by the setup helper. Kubernetes kubeconfigs are not supported.');
+  const invalid = () => new Error('Choose a Loadpilot connection file. A kubeconfig file does not work here.');
   if (new TextEncoder().encode(text).length > CONNECTION_FILE_LIMIT) throw invalid();
   let data: unknown;
   try { data = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { throw invalid(); }
@@ -124,14 +124,14 @@ export function readConnectionFile(text: string): { system: TargetInput; connect
  */
 export function readWorkerInspectionBundle(files: BundleInputFile[]): Extract<ImportedConnectionBundle, { kind: 'worker-inspection-v1' }> {
   const invalid = () => new Error(
-    'Choose a valid inspection bundle from scripts/bootstrap-inspection.py (connection.json, inspection-ca.pem, and inspection-token). Kubernetes kubeconfigs are not supported.',
+    'Choose the three connection files together: connection.json, inspection-ca.pem and inspection-token. A kubeconfig file does not work here.',
   );
   if (!files.length || files.length > 6) throw invalid();
 
   const byName = new Map<string, string>();
   for (const file of files) {
     if (new TextEncoder().encode(file.text).length > CONNECTION_FILE_LIMIT) {
-      throw new Error(`Bundle file "${fileBasename(file.name)}" exceeds the 32 KiB limit.`);
+      throw new Error(`File "${fileBasename(file.name)}" is larger than 32 KiB.`);
     }
     byName.set(fileBasename(file.name), file.text);
   }
@@ -192,7 +192,7 @@ export function readWorkerInspectionBundle(files: BundleInputFile[]): Extract<Im
     if (typeof rawPromUrl !== 'string' || !rawPromUrl.trim() || rawPromUrl.length > 2048) throw invalid();
     const parsedProm = parseUrl(rawPromUrl.trim(), true, invalid);
     if (parsedProm.origin !== kubeOrigin.origin || !K8S_SERVICE_PROXY_PATH.test(parsedProm.pathname)) {
-      throw new Error('Shared Kubernetes Prometheus proxy URL in connection.json must match the Kubernetes API origin and /api/v1/namespaces/<ns>/services/<svc>/proxy path.');
+      throw new Error('The Prometheus URL in connection.json must start with the Kubernetes URL, followed by /api/v1/namespaces/<ns>/services/<svc>/proxy.');
     }
     prometheusUrl = rawPromUrl.trim().replace(/\/+$/, '');
     prometheusAuthMode = 'SHARED_KUBERNETES';
@@ -204,7 +204,7 @@ export function readWorkerInspectionBundle(files: BundleInputFile[]): Extract<Im
   const rawToken = byName.get(kubernetesTokenFile);
   if (rawCa === undefined || rawToken === undefined) {
     throw new Error(
-      `Select connection.json together with ${kubernetesCaFile} and ${kubernetesTokenFile} from the bootstrap output directory.`,
+      `Select connection.json together with ${kubernetesCaFile} and ${kubernetesTokenFile}.`,
     );
   }
 
@@ -214,7 +214,7 @@ export function readWorkerInspectionBundle(files: BundleInputFile[]): Extract<Im
   }
   const kubernetesToken = rawToken.trim();
   if (!kubernetesToken || kubernetesToken.length > 8192 || !BEARER_TOKEN.test(kubernetesToken)) {
-    throw new Error(`Token file "${kubernetesTokenFile}" does not contain a valid bearer token.`);
+    throw new Error(`Token file "${kubernetesTokenFile}" does not contain a valid token.`);
   }
 
   return {
@@ -261,7 +261,7 @@ function readAccessFile(root: Record<string, unknown>): Extract<ImportedConnecti
 /** Auto-detects the setup command's file, a bootstrap-inspection.py multi-file bundle or a legacy single-file loadpilot-connection-v1 JSON. */
 export function importConnectionBundleFiles(files: BundleInputFile[]): ImportedConnectionBundle {
   if (!files.length) {
-    throw new Error('Select a Loadpilot connection file or bootstrap inspection bundle.');
+    throw new Error('Choose a Loadpilot connection file. A kubeconfig file does not work here.');
   }
   const jsonFile = files.find(f => fileBasename(f.name) === 'connection.json')
     ?? files.find(f => fileBasename(f.name).toLowerCase().endsWith('.json'))

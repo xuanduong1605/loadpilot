@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { HANDOFF_DRAFT_STORAGE_KEY } from '../../components/assistant-dock';
 import { Icon } from '../../components/icon';
+import { Skeleton } from '../../components/skeleton';
 import { api } from '../../lib/api';
 import { AssistantChat } from './assistant-chat';
 import { ThreadTitle } from './thread-title';
@@ -30,7 +31,6 @@ export function AssistantWorkspace() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [focusTarget, setFocusTarget] = useState<string>();
   const [capabilities, setCapabilities] = useState<Capabilities>();
-  const [threadCount, setThreadCount] = useState<number | null>(null);
 
   useEffect(() => {
     if (queryPrompt) return;
@@ -76,10 +76,9 @@ export function AssistantWorkspace() {
   return (
     <div className={styles.workspace} data-assistant data-transcript={Boolean(id)}>
       <header className={styles.mobileBar}>
-        <span className={styles.mobileTitle}>Assistant</span>
         <div className={styles.mobileBarActions}>
           <button className={styles.mobileBtn} type="button" onClick={newChat}>
-            <Icon name="plus" width={14} height={14} />New
+            New thread
           </button>
           <button
             className={styles.mobileBtn}
@@ -88,13 +87,13 @@ export function AssistantWorkspace() {
             aria-controls="assistant-history"
             onClick={() => setHistoryOpen(open => !open)}
           >
-            Threads{threadCount ? ` (${threadCount})` : ''}
+            {historyOpen ? 'Hide threads' : 'Show threads'}
           </button>
         </div>
       </header>
 
       <div className={styles.body}>
-        <aside className={styles.history} id="assistant-history" data-open={historyOpen} aria-label="Conversation history">
+        <aside className={styles.history} id="assistant-history" data-open={historyOpen} aria-label="Thread list">
           <div className={styles.railTop}>
             <button className={styles.newChat} type="button" onClick={newChat}>
               <Icon name="plus" width={14} height={14} />
@@ -105,7 +104,6 @@ export function AssistantWorkspace() {
           <HistoryList
             key={historyVersion}
             selected={id}
-            onCount={setThreadCount}
             onSelect={next => {
               if (next === id) return;
               setRecent(undefined);
@@ -139,11 +137,9 @@ const HISTORY_SIZE = 20;
 function HistoryList({
   selected,
   onSelect,
-  onCount,
 }: {
   selected: string | null;
   onSelect: (id: string) => void;
-  onCount: (count: number) => void;
 }) {
   const [items, setItems] = useState<Summary[]>([]);
   const [offset, setOffset] = useState(0);
@@ -151,10 +147,6 @@ function HistoryList({
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    onCount(items.length);
-  }, [items.length, onCount]);
 
   useEffect(() => {
     let active = true;
@@ -173,7 +165,7 @@ function HistoryList({
   }, [offset, retry]);
 
   return (
-    <nav aria-label="Conversations" className={styles.historyList}>
+    <nav aria-label="Threads" className={styles.historyList}>
       {items.length > 0 && (
         <ul>
           {items.map(item => (
@@ -197,11 +189,11 @@ function HistoryList({
           ))}
         </ul>
       )}
-      {loading && <p className={styles.historyEmpty} role="status">Loading…</p>}
+      {loading && !items.length && <Skeleton label="Loading threads" rows={5} height={44} />}
       {error && (
         <div className={styles.historyError}>
           <p role="alert" className={styles.error}>{error}</p>
-          <button type="button" onClick={() => setRetry(value => value + 1)}>Retry</button>
+          <button type="button" onClick={() => setRetry(value => value + 1)}>Try again</button>
         </div>
       )}
       {hasMore && !loading && !error && (
@@ -210,7 +202,7 @@ function HistoryList({
         </button>
       )}
       {!items.length && !loading && !error && (
-        <p className={styles.historyEmpty}>No saved threads yet.</p>
+        <p className={styles.historyEmpty}>No threads yet</p>
       )}
     </nav>
   );

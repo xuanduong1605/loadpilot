@@ -2,10 +2,10 @@ import { formatClock, type RunProgress } from './live-view';
 import runStyles from './run-monitor.module.css';
 
 const PHASE: Record<RunProgress['phase'], { label: string; note: string }> = {
-  waiting: { label: 'Waiting for the worker', note: 'The clock starts when the worker is seen running.' },
-  warmup: { label: 'Warming up', note: 'Warm-up is not counted toward the SLO verdict.' },
-  measuring: { label: 'Measuring', note: 'The SLO verdict is evaluated after the run.' },
-  finishing: { label: 'Finishing', note: 'Planned time is over. Waiting for the worker to finish.' },
+  waiting: { label: 'Waiting for the worker', note: 'The clock starts when the worker runs.' },
+  warmup: { label: 'Warming up', note: 'Warm-up does not count toward the SLO.' },
+  measuring: { label: 'Measuring', note: 'The SLO is checked after the run.' },
+  finishing: { label: 'Finishing', note: 'Waiting for the worker to finish.' },
   stopping: { label: 'Stopping', note: 'Waiting for the worker to stop.' },
 };
 
@@ -28,8 +28,8 @@ export function RunTimeline({ progress, warmupSeconds, unconfirmed }: {
       <div className={runStyles.timelineHead}>
         <strong>{PHASE[phase].label}</strong>
         <span className={runStyles.timelineClock}>
+          {running && remainingSeconds != null && <span>About {formatClock(remainingSeconds)} left</span>}
           {clock}
-          {running && remainingSeconds != null && <span> · about {formatClock(remainingSeconds)} left</span>}
         </span>
       </div>
       {totalSeconds != null && (
@@ -46,10 +46,7 @@ export function RunTimeline({ progress, warmupSeconds, unconfirmed }: {
           {warmupSeconds > 0 && <span className={runStyles.timelineMark} style={{ insetInlineStart: `${warmupSeconds / totalSeconds * 100}%` }} />}
         </div>
       )}
-      <p className={runStyles.cardNote}>
-        {unconfirmed ? 'Worker status is not confirmed, so this timing is an estimate.' : PHASE[phase].note}
-        {!unconfirmed && phase === 'measuring' && warmupSeconds > 0 && ` Warm-up ended at ${formatClock(warmupSeconds)}.`}
-      </p>
+      <p className={runStyles.cardNote}>{unconfirmed ? 'The worker is not confirmed, so this time is an estimate.' : PHASE[phase].note}</p>
     </section>
   );
 }

@@ -1,15 +1,15 @@
 'use client';
 
-import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, mutate } from '../../lib/api';
-import { formatUtcDateTime, formatUtcWindowRange, humanize } from '../../lib/format';
+import { formatLoadUnit, formatUtcDateTime, formatUtcWindowRange, humanize } from '../../lib/format';
 import { Button, Notice } from '../../components/form-controls';
-import controls from '../../components/form-controls.module.css';
 import { StatusBadge } from '../../components/console-ui';
-import { Icon } from '../../components/icon';
+import { HelpTip } from '../../components/help-tip';
+import { Skeleton } from '../../components/skeleton';
 import { formatConditionLabel, formatConditionSource, formatGeneratorHealth, formatVerdictSummary, type GeneratorHealth } from './slo-format';
 import runStyles from './run-monitor.module.css';
+import { cleanUserMessage } from '../../lib/user-errors';
 
 export type VerdictCondition = {
   metric: string;
@@ -77,33 +77,35 @@ export type VerdictView = {
 const fmtNum = (value: number | null | undefined, digits = 2) =>
   value == null || !Number.isFinite(value) ? '—' : value.toLocaleString('en', { maximumFractionDigits: digits });
 
-function outcomeTone(outcome?: string): 'neutral' | 'info' | 'success' | 'danger' | 'warning' {
-  if (outcome === 'PASS') return 'success';
-  if (outcome === 'FAIL') return 'danger';
-  if (outcome === 'EVALUATING') return 'info';
-  if (outcome === 'INSUFFICIENT_DATA') return 'warning';
-  return 'neutral';
-}
+const VERDICT_TITLE: Record<VerdictView['outcome'], string> = {
+  PASS: 'SLO pass',
+  FAIL: 'SLO fail',
+  INSUFFICIENT_DATA: 'Insufficient data',
+  EVALUATING: 'Checking the SLO',
+  UNEVALUATED: 'SLO not checked',
+};
+
+/** Few enough that the charts below still start on the first screen. */
+const REQUEST_LIMIT = 5;
 
 export function SloVerdictCard({
+  actions,
   runId,
   refreshKey,
   canEvaluate,
-  snapshotId,
   warmupSeconds,
   measurementSeconds,
-  cleanupVerified,
   initialView,
   initialError,
   onVerdict,
 }: {
+  /** Buttons shown beside the verdict. */
+  actions?: ReactNode;
   runId: string;
   refreshKey: string;
   canEvaluate: boolean;
-  snapshotId?: string;
   warmupSeconds?: number | null;
   measurementSeconds?: number | null;
-  cleanupVerified?: boolean;
   initialView?: VerdictView;
   initialError?: string;
   onVerdict?: (verdict: VerdictView | undefined) => void;
@@ -111,6 +113,7 @@ export function SloVerdictCard({
   const [view, setView] = useState<VerdictView | undefined>(initialView);
   const [loadError, setLoadError] = useState(initialError ?? '');
   const [loadRetry, setLoadRetry] = useState(0);
+  const [allRequests, setAllRequests] = useState(false);
   const [busy, setBusy] = useState(false);
   const [evalError, setEvalError] = useState('');
   const [exporting, setExporting] = useState<'html' | 'json' | 'csv'>();
@@ -151,7 +154,7 @@ export function SloVerdictCard({
       if (mounted.current) setReportRevision(value => value + 1);
     } catch (reason) {
       if (mounted.current) {
-        setExportError(reason instanceof Error ? reason.message : 'Could not export immutable report.');
+        setExportError(reason instanceof Error ? reason.message : 'Cannot export the report.');
       }
     } finally {
       if (mounted.current) setExporting(undefined);
@@ -178,7 +181,7 @@ export function SloVerdictCard({
       .catch(reason => {
         if (active && !controller.signal.aborted) {
           setView(undefined);
-          setLoadError(reason instanceof Error ? reason.message : 'Could not load the SLO verdict details.');
+          setLoadError(reason instanceof Error ? reason.message : 'Cannot load the SLO verdict.');
           onVerdict?.(undefined);
         }
       });
@@ -197,7 +200,7 @@ export function SloVerdictCard({
       }
     } catch (reason) {
       if (mounted.current) {
-        setEvalError(reason instanceof Error ? reason.message : 'Could not evaluate SLO verdict.');
+        setEvalError(reason instanceof Error ? reason.message : 'Cannot check the SLO.');
       }
     } finally {
       if (mounted.current) setBusy(false);
@@ -206,207 +209,78 @@ export function SloVerdictCard({
 
   if (loadError) {
     return (
-      <section className={runStyles.card} aria-labelledby="slo-verdict-title">
-        <div className={runStyles.cardHead}>
-          <div className={runStyles.cardTitleRow}>
-            <Icon name="shield" width={15} height={15} />
-            <h2 id="slo-verdict-title">SLO verdict</h2>
-          </div>
-          <Button variant="secondary" onClick={() => setLoadRetry(n => n + 1)}>
-            <Icon name="refresh" width={14} height={14} />Retry verdict
-          </Button>
-        </div>
-        <div className={runStyles.cardBody}>
-          <Notice title="Cannot load SLO verdict details" tone="error">
-            {loadError} Whole-run evidence remains preserved above.
-          </Notice>
-        </div>
-      </section>
+      <Notice title="Cannot load the SLO verdict" tone="error">
+        <p>{loadError}</p>
+        <Button variant="secondary" onClick={() => setLoadRetry(n => n + 1)}>Try again</Button>
+      </Notice>
     );
   }
 
-  if (!view) {
-    return (
-      <section className={`${runStyles.card} ${runStyles.verdictPlaceholder}`} aria-labelledby="slo-verdict-title" aria-busy="true">
-        <div className={runStyles.cardHead}>
-          <div className={runStyles.cardTitleRow}>
-            <Icon name="shield" width={15} height={15} />
-            <h2 id="slo-verdict-title">SLO verdict</h2>
-          </div>
-          <StatusBadge tone="neutral">Loading</StatusBadge>
-        </div>
-        <div className={runStyles.cardBody}>
-          <p role="status" className={runStyles.cardNote}>Loading SLO verdict details…</p>
-        </div>
-      </section>
-    );
-  }
+  if (!view) return <Skeleton label="Loading SLO verdict" rows={1} height={260} />;
 
   const evalData = view.evaluation;
   const ev = view.evidence;
   const generator = formatGeneratorHealth(ev?.generatorHealth);
   const runReports = reports.filter(item => item.runId === runId);
 
+  const generatorProblem = ev?.generatorHealth && (ev.generatorHealth.state !== 'HEALTHY' || ev.generatorHealth.vuLimitReached);
+  const lostWindow = view.executionStatus === 'COMPLETED' && (measurementSeconds ?? 0) > 0 && (warmupSeconds ?? 0) > 0;
+
   return (
     <section className={runStyles.card} aria-labelledby="slo-verdict-title">
       <div className={runStyles.cardHead}>
-        <div className={runStyles.cardTitleRow}>
-          <Icon name="shield" width={15} height={15} />
-          <h2 id="slo-verdict-title">SLO verdict</h2>
-          <StatusBadge tone={outcomeTone(view.outcome)}>{humanize(view.outcome)}</StatusBadge>
-        </div>
+        <h2 id="slo-verdict-title" className={runStyles.verdictTitle} data-outcome={view.outcome}>{VERDICT_TITLE[view.outcome] ?? humanize(view.outcome)}</h2>
         <div className={runStyles.aiBarActions}>
+          {actions}
           {view.grafanaUrl && (
-            <a className={runStyles.contextLink} href={view.grafanaUrl} target="_blank" rel="noreferrer">
-              Open Grafana
-            </a>
+            <a className={runStyles.contextLink} href={view.grafanaUrl} target="_blank" rel="noreferrer">Open Grafana</a>
           )}
           <div className={runStyles.exportGroup} role="group" aria-label="Export report">
-            <span className={runStyles.exportLabel}>
-              <Icon name="download" width={13} height={13} />Export
-            </span>
-            <button
-              type="button"
-              className={runStyles.exportBtn}
-              disabled={Boolean(exporting)}
-              aria-busy={exporting === 'html' || undefined}
-              onClick={() => void exportReport('html')}
-            >
-              {view.outcome === 'EVALUATING' ? 'Interim HTML' : 'HTML'}
-            </button>
-            <button
-              type="button"
-              className={runStyles.exportBtn}
-              disabled={Boolean(exporting)}
-              aria-busy={exporting === 'json' || undefined}
-              onClick={() => void exportReport('json')}
-            >
-              {view.outcome === 'EVALUATING' ? 'Interim JSON' : 'JSON'}
-            </button>
-            <button
-              type="button"
-              className={runStyles.exportBtn}
-              disabled={Boolean(exporting)}
-              aria-busy={exporting === 'csv' || undefined}
-              onClick={() => void exportReport('csv')}
-            >
-              {view.outcome === 'EVALUATING' ? 'Interim CSV' : 'CSV'}
-            </button>
+            <span className={runStyles.exportLabel}>Export report</span>
+            {(['html', 'json', 'csv'] as const).map(format => (
+              <button key={format} type="button" className={runStyles.exportBtn} disabled={Boolean(exporting)} aria-busy={exporting === format || undefined} onClick={() => void exportReport(format)}>
+                {format.toUpperCase()}
+              </button>
+            ))}
           </div>
         </div>
       </div>
 
       <div className={runStyles.cardBody}>
-        {evalError && <Notice title="SLO evaluation failed" tone="error">{evalError}</Notice>}
-        {exportError && <Notice title="Report export failed" tone="error">{exportError}</Notice>}
+        {evalError && <Notice title="Cannot check the SLO" tone="error">{evalError}</Notice>}
+        {exportError && <Notice title="Cannot export the report" tone="error">{exportError}</Notice>}
 
         {view.outcome === 'EVALUATING' ? (
-          <p className={runStyles.cardNote} role="status">The worker finished. Loadpilot is collecting the measurement window. Reports exported now are interim snapshots.</p>
+          <p className={runStyles.cardNote} role="status">Collecting the last measurements. A report exported now is not final.</p>
         ) : !evalData && view.executionStatus === 'CANCELLED' ? (
-          <p className={runStyles.cardNote}>Unavailable — run cancelled. No final SLO verdict is expected.</p>
+          <p className={runStyles.cardNote}>The run was stopped, so the SLO was not checked.</p>
         ) : !evalData ? (
-          <div className={runStyles.aiBar}>
-            <div className={runStyles.cardNote}>
-              {view.executionStatus === 'COMPLETED' && (measurementSeconds ?? 0) > 0 && (warmupSeconds ?? 0) > 0 ? (
-                <>
-                  <p>
-                    This run configured a <strong>{measurementSeconds} s</strong> post-warm-up measurement window (after{' '}
-                    <strong>{warmupSeconds} s</strong> warm-up), but no post-warm-up worker log evidence was stored
-                    {cleanupVerified ? ' before worker cleanup' : ''}.
-                  </p>
-                  <p>
-                    {canEvaluate
-                      ? 'Re-evaluating from the saved whole-run summary cannot exclude warm-up and will record Insufficient data. Run an exact repeat to capture a fresh post-warm-up measurement window.'
-                      : 'No recoverable worker evidence remains for this historical run. Run an exact repeat to capture fresh measurement-window evidence.'}
-                  </p>
-                </>
-              ) : (
-                <p>
-                  Execution status ({humanize(view.executionStatus)}) is separate from the SLO verdict.
-                  {canEvaluate
-                    ? (warmupSeconds === 0
-                      ? ' Warm-up was 0 s, so deterministic evaluation can validate the saved whole-run summary against configured thresholds.'
-                      : ' Run deterministic evaluation to validate saved evidence against configured thresholds.')
-                    : ' Complete the run with saved evidence to evaluate.'}
-                </p>
-              )}
-            </div>
-            <div className={runStyles.aiBarActions}>
-              {view.executionStatus === 'COMPLETED' && snapshotId && (warmupSeconds ?? 0) > 0 && (
-                <Link className={controls.button} href={`/experiments/review/?snapshot=${encodeURIComponent(snapshotId)}&repeat=1`}>
-                  <Icon name="refresh" width={14} height={14} />Run exact repeat
-                </Link>
-              )}
-              {canEvaluate && (
-                <Button variant="secondary" busy={busy} onClick={() => void runEvaluate()}>
-                  {busy
-                    ? 'Evaluating…'
-                    : (warmupSeconds ?? 0) > 0 && (measurementSeconds ?? 0) > 0
-                      ? 'Record Insufficient data'
-                      : 'Evaluate SLO'}
-                </Button>
-              )}
-            </div>
-          </div>
+          <>
+            <p className={runStyles.cardNote}>
+              {lostWindow ? 'The measurements after warm-up were not saved. Run again to check the SLO.'
+                : canEvaluate ? 'The results are saved and can be checked.' : 'There are no results to check.'}
+            </p>
+            {canEvaluate && (
+              <div>
+                <Button variant="secondary" busy={busy} onClick={() => void runEvaluate()}>{lostWindow ? 'Save as Insufficient data' : 'Check SLO'}</Button>
+              </div>
+            )}
+          </>
         ) : (
           <div className={runStyles.verdictBody}>
-            <div className={runStyles.verdictLead}>
-              <p className={runStyles.verdictSummary}>{formatVerdictSummary(evalData.summary)}</p>
-              {view.evaluatedAt && (
-                <span className={runStyles.verdictTimestamp}>Evaluated {formatUtcDateTime(view.evaluatedAt)}</span>
-              )}
-            </div>
-
-            {!evalData.validity.valid && evalData.validity.reasons.length > 0 && (
-              <Notice title="Evidence validity gate not met" tone="info">
-                {evalData.validity.reasons.join(' ')}
-              </Notice>
+            {view.outcome === 'INSUFFICIENT_DATA' && (
+              <p className={runStyles.verdictSummary}>{evalData.validity.reasons.map(reason => cleanUserMessage(reason)).join(' ') || formatVerdictSummary(evalData.summary)}</p>
             )}
 
-            <dl className={runStyles.scopeStrip} aria-label="Evaluated measurement window">
-              {ev?.windowStartAt && ev?.windowEndAt && (
-                <div className={runStyles.scopeItem}>
-                  <dt>Window</dt>
-                  <dd className={runStyles.kvMono} title={`${ev.windowStartAt} → ${ev.windowEndAt}`}>
-                    {formatUtcWindowRange(ev.windowStartAt, ev.windowEndAt)}
-                    {ev.warmupExcluded ? ' · post-warm-up' : ' · incl. warm-up'}
-                  </dd>
-                </div>
-              )}
-              {ev?.totalRequests != null && (
-                <div className={runStyles.scopeItem}>
-                  <dt>Requests</dt>
-                  <dd className={runStyles.kvMono}>
-                    {fmtNum(ev.totalRequests, 0)}
-                    {ev.failedRequests != null ? ` (${fmtNum(ev.failedRequests, 0)} failed)` : ''}
-                  </dd>
-                </div>
-              )}
-              <div className={runStyles.scopeItem}>
-                <dt>Requested → achieved</dt>
-                <dd className={runStyles.kvMono}>
-                  {ev?.requestedLoadRate != null ? `${fmtNum(ev.requestedLoadRate)} ` : '— '}
-                  → {ev?.achievedLoadRate != null ? `${fmtNum(ev.achievedLoadRate)} ${ev.requestedLoadUnit ?? ''}` : '—'}
-                </dd>
-              </div>
-              <div className={runStyles.scopeItem}>
-                <dt>Load generator</dt>
-                <dd>{generator.label}</dd>
-              </div>
-            </dl>
-            {generator.detail && ev?.generatorHealth && (ev.generatorHealth.state !== 'HEALTHY' || ev.generatorHealth.vuLimitReached) && (
-              <p className={runStyles.cardNote}>Load generator: {generator.detail}</p>
-            )}
-
+            {evalData.conditions.length > 0 && (
             <div className={runStyles.tableWrap}>
-              <table className={runStyles.verdictTable}>
+              <table className={runStyles.verdictTable} aria-label="SLO conditions">
                 <thead>
                   <tr>
                     <th>Condition</th>
-                    <th>Observed</th>
-                    <th>Threshold</th>
-                    <th>Source</th>
-                    <th>Status</th>
+                    <th>Measured</th>
+                    <th>Limit</th>
+                    <th>Result</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -416,28 +290,38 @@ export function SloVerdictCard({
                     return (
                       <tr key={c.metric}>
                         <td>
-                          <span className={runStyles.condLabel}>{label.label}</span>
-                          {label.detail && <span className={runStyles.condSub}>{label.detail}</span>}
+                          <span className={runStyles.condLabel}>
+                            {label.label}
+                            <HelpTip label={label.label}>{[label.detail, `From ${source.primary}${source.detail ? `: ${source.detail}` : ''}`].filter(Boolean).join('. ')}</HelpTip>
+                          </span>
                         </td>
                         <td className={runStyles.metricCell}>
                           {c.unit === 'ratio' && c.actualValue != null
                             ? `${fmtNum(c.actualValue * 100)}%`
                             : c.actualValue != null ? `${fmtNum(c.actualValue)} ${c.unit}` : 'Unavailable'}
                         </td>
-                        <td className={runStyles.thresholdCell}>
+                        <td className={runStyles.metricCell}>
                           {c.operator} {c.unit === 'ratio' ? `${fmtNum(c.thresholdValue * 100)}%` : `${fmtNum(c.thresholdValue)} ${c.unit}`}
                         </td>
-                        <td title={c.source}>
-                          <span className={runStyles.sourcePrimary}>{source.primary}</span>
-                          {source.detail && <span className={runStyles.condSub}>{source.detail}</span>}
-                        </td>
-                        <td><StatusBadge tone={outcomeTone(c.status)}>{humanize(c.status)}</StatusBadge></td>
+                        <td><span className={runStyles.verdictText} data-outcome={c.status}>{humanize(c.status)}</span></td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
             </div>
+            )}
+
+            <dl className={runStyles.factLine} aria-label="Measured period">
+              {ev?.windowStartAt && ev?.windowEndAt && (
+                <div><dt>{ev.warmupExcluded ? 'Measured after warm-up' : 'Measured with warm-up'}</dt><dd>{formatUtcWindowRange(ev.windowStartAt, ev.windowEndAt)}</dd></div>
+              )}
+              {ev?.totalRequests != null && (
+                <div><dt>Requests</dt><dd>{fmtNum(ev.totalRequests, 0)}{ev.failedRequests ? `, ${fmtNum(ev.failedRequests, 0)} failed` : ''}</dd></div>
+              )}
+              <div><dt>Achieved load</dt><dd>{ev?.achievedLoadRate != null ? `${fmtNum(ev.achievedLoadRate)} ${formatLoadUnit(ev.requestedLoadUnit)}` : 'Unavailable'}</dd></div>
+            </dl>
+            {generatorProblem && <Notice title={`Worker: ${generator.label.toLowerCase()}`} tone="warning">{generator.detail}</Notice>}
 
             {ev?.endpoints && ev.endpoints.length > 0 && (
               <div className={runStyles.tableWrap}>
@@ -454,7 +338,7 @@ export function SloVerdictCard({
                     </tr>
                   </thead>
                   <tbody>
-                    {ev.endpoints.map(endpoint => (
+                    {(allRequests ? ev.endpoints : ev.endpoints.slice(0, REQUEST_LIMIT)).map(endpoint => (
                       <tr key={endpoint.name}>
                         <td><span className={runStyles.condLabel}>{endpoint.name}</span></td>
                         <td className={runStyles.metricCell}>{fmtNum(endpoint.requests, 0)}</td>
@@ -468,55 +352,27 @@ export function SloVerdictCard({
                 </table>
               </div>
             )}
+            {!allRequests && (ev?.endpoints?.length ?? 0) > REQUEST_LIMIT && (
+              <div><Button variant="secondary" onClick={() => setAllRequests(true)}>Show more</Button></div>
+            )}
 
             <details className={runStyles.cardDisclosure}>
-              <summary className={runStyles.cardDisclosureSummary}>
-                <span>Evaluation diagnostics</span>
-                <span className={runStyles.disclosureMeta}>
-                  {view.algorithmVersion}
-                  {evalData.validity.coverageRatio != null ? ` · ${fmtNum(evalData.validity.coverageRatio * 100, 1)}% coverage` : ''}
-                  {evalData.validity.freshnessSeconds != null ? ` · ${evalData.validity.freshnessSeconds} s lag` : ''}
-                </span>
-              </summary>
+              <summary className={runStyles.cardDisclosureSummary}><span>Measurement details</span></summary>
               <div className={runStyles.cardDisclosureBody}>
-                {ev?.captureNote && <p className={runStyles.cardNote}>{ev.captureNote}</p>}
+                {ev?.captureNote && <p className={runStyles.cardNote}>{cleanUserMessage(ev.captureNote)}</p>}
                 <dl className={runStyles.kvGrid3}>
-                  <div className={runStyles.kvItem}>
-                    <dt>Total / successful throughput</dt>
-                    <dd className={runStyles.kvMono}>{fmtNum(evalData.totalThroughputRps)} / {fmtNum(evalData.successfulThroughputRps)} req/s</dd>
-                  </div>
-                  <div className={runStyles.kvItem}>
-                    <dt>Coverage &amp; freshness</dt>
-                    <dd className={runStyles.kvMono}>
-                      {evalData.validity.coverageRatio != null ? `${fmtNum(evalData.validity.coverageRatio * 100, 1)}%` : '—'}
-                      {' · '}
-                      {evalData.validity.freshnessSeconds != null ? `${evalData.validity.freshnessSeconds} s` : '—'}
-                    </dd>
-                  </div>
-                  <div className={runStyles.kvItem}>
-                    <dt>Algorithm &amp; warm-up</dt>
-                    <dd>{view.algorithmVersion} · {ev?.warmupExcluded ? 'Warm-up excluded' : 'Includes warm-up'}</dd>
-                  </div>
-                  <div className={runStyles.kvItem}>
-                    <dt>Iterations / dropped</dt>
-                    <dd className={runStyles.kvMono}>
-                      {ev?.iterations != null ? fmtNum(ev.iterations, 0) : 'Not reported'}
-                      {' / '}
-                      {ev?.droppedIterations != null ? fmtNum(ev.droppedIterations, 0) : 'Not reported'}
-                    </dd>
-                  </div>
-                  <div className={runStyles.kvItem}>
-                    <dt>Load generator</dt>
-                    <dd>{generator.detail ?? generator.label}</dd>
-                  </div>
+                  <Item name="Throughput">{fmtNum(evalData.totalThroughputRps)} req/s</Item>
+                  <Item name="Successful throughput">{fmtNum(evalData.successfulThroughputRps)} req/s</Item>
+                  {evalData.validity.coverageRatio != null && <Item name="Period with data">{fmtNum(evalData.validity.coverageRatio * 100, 1)}%</Item>}
+                  {evalData.validity.freshnessSeconds != null && <Item name="Age of last sample">{evalData.validity.freshnessSeconds} s</Item>}
+                  {ev?.iterations != null && <Item name="Iterations">{fmtNum(ev.iterations, 0)}</Item>}
+                  {ev?.droppedIterations != null && <Item name="Dropped iterations">{fmtNum(ev.droppedIterations, 0)}</Item>}
+                  {!generatorProblem && <Item name="Worker">{generator.detail ?? generator.label}</Item>}
                   {(ev?.checksPassed != null || ev?.checksFailed != null) && (
-                    <div className={runStyles.kvItem}>
-                      <dt>Fixture checks</dt>
-                      <dd className={runStyles.kvMono}>
-                        {fmtNum(ev.checksPassed ?? 0, 0)} passed / {fmtNum(ev.checksFailed ?? 0, 0)} failed
-                      </dd>
-                    </div>
+                    <Item name="Script checks">{fmtNum(ev.checksPassed ?? 0, 0)} passed, {fmtNum(ev.checksFailed ?? 0, 0)} failed</Item>
                   )}
+                  {view.evaluatedAt && <Item name="SLO checked">{formatUtcDateTime(view.evaluatedAt)}</Item>}
+                  <Item name="Rules version">{view.algorithmVersion}</Item>
                 </dl>
               </div>
             </details>
@@ -525,29 +381,24 @@ export function SloVerdictCard({
 
         {reportError && (
           <div>
-            <Button variant="secondary" onClick={() => setReportRevision(value => value + 1)}>Retry report history</Button>
+            <Button variant="secondary" onClick={() => setReportRevision(value => value + 1)}>Load saved reports again</Button>
           </div>
         )}
         {runReports.length > 0 && (
-          <details className={runStyles.cardDisclosure} open={runReports.some(item => item.captureState === 'INTERIM')}>
-            <summary className={runStyles.cardDisclosureSummary}>
-              <span>Saved reports ({runReports.length})</span>
-              <span className={runStyles.disclosureMeta}>Immutable export snapshots</span>
-            </summary>
+          <details className={runStyles.cardDisclosure}>
+            <summary className={runStyles.cardDisclosureSummary}><span>Saved reports</span></summary>
             <ul className={runStyles.reportList}>
               {runReports.map(item => (
                 <li key={item.id} className={runStyles.reportRow}>
                   <span className={runStyles.reportMeta}>
-                    <StatusBadge tone={item.captureState === 'FINAL' ? 'success' : 'warning'}>
-                      {humanize(item.captureState)}
-                    </StatusBadge>
-                    <span className={runStyles.kvMono}>{formatUtcDateTime(item.createdAt)}</span>
-                    <span>{humanize(item.executionStatus)} · {humanize(item.sloVerdict)}</span>
+                    <span>{formatUtcDateTime(item.createdAt)}</span>
+                    <span>{humanize(item.sloVerdict)}</span>
+                    {item.captureState !== 'FINAL' && <StatusBadge tone="warning">Not final</StatusBadge>}
                   </span>
                   <span className={runStyles.reportLinks}>
-                    <a className={runStyles.reportLink} href={`/api/reports/${encodeURIComponent(item.id)}/export?format=html`}>HTML</a>
-                    <a className={runStyles.reportLink} href={`/api/reports/${encodeURIComponent(item.id)}/export?format=json`}>JSON</a>
-                    <a className={runStyles.reportLink} href={`/api/reports/${encodeURIComponent(item.id)}/export?format=csv`}>CSV</a>
+                    {['html', 'json', 'csv'].map(format => (
+                      <a key={format} className={runStyles.reportLink} href={`/api/reports/${encodeURIComponent(item.id)}/export?format=${format}`}>{format.toUpperCase()}</a>
+                    ))}
                   </span>
                 </li>
               ))}
@@ -557,4 +408,8 @@ export function SloVerdictCard({
       </div>
     </section>
   );
+}
+
+function Item({ name, children }: { name: string; children: ReactNode }) {
+  return <div className={runStyles.kvItem}><dt>{name}</dt><dd>{children}</dd></div>;
 }

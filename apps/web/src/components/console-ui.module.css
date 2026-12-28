@@ -4,9 +4,7 @@
   align-items: flex-end;
   justify-content: space-between;
   gap: 12px 24px;
-  padding-bottom: 16px;
-  margin-bottom: 20px;
-  border-bottom: 1px solid var(--line-subtle);
+  margin-bottom: var(--heading-gap, 24px);
 }
 
 .headingLead {
@@ -64,7 +62,7 @@
 }
 
 .heading h1 {
-  margin: 0 0 3px;
+  margin: 0;
 }
 
 .heading h1:last-child {
@@ -75,7 +73,6 @@
   color: var(--muted);
   font-size: var(--text-body);
   margin: 0;
-  max-width: 72ch;
 }
 
 .headingActions {
@@ -92,46 +89,29 @@
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  border: 1px solid var(--line-control);
-  border-radius: var(--radius-pill);
-  padding: 2px 9px;
-  background: var(--surface-subtle);
   color: var(--muted);
   font: 500 var(--text-metadata)/1.4 var(--font-sans);
   white-space: nowrap;
 }
 
-.badge::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
+/* Only an exception gets a filled badge; normal states read as plain text. */
+.badge:is([data-tone='warning'], [data-tone='danger']) {
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
 }
 
 .badge[data-tone='success'] {
-  background: var(--success-soft);
-  border-color: var(--success-border);
   color: var(--success);
 }
 
 .badge[data-tone='warning'] {
   background: var(--warning-soft);
-  border-color: var(--warning-border);
   color: var(--warning);
 }
 
 .badge[data-tone='danger'] {
   background: var(--danger-soft);
-  border-color: var(--danger-border);
   color: var(--danger);
-}
-
-.badge[data-tone='info'] {
-  background: var(--primary-soft);
-  border-color: var(--primary);
-  color: var(--info-ink);
 }
 
 .chart { margin: 0; padding: 14px 16px; }
@@ -152,10 +132,10 @@
 .legend[data-series='requested']::before { border-top: 2px dashed var(--muted); }
 .legend[data-series='limit']::before { border-top: 2px dashed var(--danger); }
 
-.plot { width: 100%; display: block; margin-top: 12px; height: 190px; }
+.plot { width: 100%; display: block; margin-top: 4px; height: 132px; }
 
-.axisText { fill: var(--muted); font: 11px var(--mono); }
-.actualLine { fill: none; stroke: var(--primary); stroke-width: 2; stroke-linejoin: round; }
+.axisText { fill: var(--muted); font: 11px var(--font-sans); }
+.actualLine { fill: none; stroke: var(--primary); stroke-width: 2; stroke-linejoin: miter; }
 .requestedLine { fill: none; stroke: var(--muted); stroke-width: 1.75; stroke-dasharray: 5 4; }
 .limitLine { stroke: var(--danger); stroke-width: 1.5; stroke-dasharray: 5 4; }
 .actualPoint { fill: var(--primary); }

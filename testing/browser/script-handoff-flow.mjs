@@ -208,12 +208,12 @@ try {
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: linkRect.x, y: linkRect.y, button: 'left', clickCount: 1 });
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: linkRect.x, y: linkRect.y, button: 'left', clickCount: 1 });
 
-  await waitFor(() => evalExpr(`location.pathname === '/experiments/new/' && document.body.innerText.includes('Pinned v1')`),
+  await waitFor(() => evalExpr(`location.pathname === '/experiments/new/' && document.body.innerText.includes('Version 1')`),
     'pointer-click navigation to Pinned v1');
   const afterPointer = await evalExpr(`({ search: location.search, text: document.body.innerText })`);
   assert.equal(afterPointer.search, `?scenario=${SCENARIO_ID}&version=1`);
-  assert.match(afterPointer.text, /Catalog readiness handoff · Pinned v1/);
-  assert.match(afterPointer.text, /Approved/);
+  assert.match(afterPointer.text, /Catalog readiness handoff\s+Version 1/);
+  assert.doesNotMatch(afterPointer.text, /Not approved/);
 
   // 3. Browser Back returns cleanly to the script editor.
   await evalExpr(`history.back()`);
@@ -224,7 +224,7 @@ try {
   await evalExpr(`document.querySelector('a[href*="/experiments/new/?scenario="]').focus()`);
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-  await waitFor(() => evalExpr(`location.pathname === '/experiments/new/' && document.body.innerText.includes('Pinned v1')`),
+  await waitFor(() => evalExpr(`location.pathname === '/experiments/new/' && document.body.innerText.includes('Version 1')`),
     'keyboard Enter navigation to Pinned v1');
 
   // 5. Pinned version differs from latest approved version (viewing v1 while latest approved is v2).
@@ -243,7 +243,7 @@ try {
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pinnedLink.x, y: pinnedLink.y, button: 'left', clickCount: 1 });
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pinnedLink.x, y: pinnedLink.y, button: 'left', clickCount: 1 });
 
-  await waitFor(() => evalExpr(`location.pathname === '/experiments/new/' && document.body.innerText.includes('Pinned v1') && document.body.innerText.includes('Latest approved v2')`),
+  await waitFor(() => evalExpr(`location.pathname === '/experiments/new/' && document.body.innerText.includes('Version 1') && document.body.innerText.includes('Use version 2')`),
     'pinned v1 with Latest approved v2 shown');
 
   await evalExpr(`history.back()`);

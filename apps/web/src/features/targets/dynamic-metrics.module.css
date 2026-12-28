@@ -1,6 +1,6 @@
 .panel {
   background: var(--surface);
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-lg);
   padding: 18px 20px;
   display: grid;
@@ -16,36 +16,11 @@
   gap: 10px 16px;
 }
 
-.titleBlock {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-
-.titleRow {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.titleRow h2 {
+.header h2 {
   margin: 0;
   font-size: var(--text-subheading);
   font-weight: 600;
   color: var(--ink);
-}
-
-.metaSummary {
-  font-size: var(--text-metadata);
-  color: var(--muted);
-}
-
-.headerControls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
 }
 
 .podSelect {
@@ -56,7 +31,6 @@
   background: var(--chrome);
   color: var(--ink);
   font-size: var(--text-control);
-  font-family: var(--mono);
 }
 
 .podSelect:focus-visible {
@@ -103,18 +77,6 @@
 .tab[aria-pressed='true'] {
   color: var(--ink);
   border-bottom-color: var(--primary);
-  font-weight: 600;
-}
-
-.tabCount {
-  font-family: var(--mono);
-  font-size: 12px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.tab[aria-pressed='true'] .tabCount {
-  color: var(--primary);
 }
 
 .searchWrap {
@@ -183,13 +145,6 @@
   gap: 8px;
 }
 
-.loadingNote {
-  margin: 0;
-  padding: 12px 0;
-  font-size: var(--text-metadata);
-  color: var(--muted);
-}
-
 /* Master-detail workspace */
 .workspace {
   display: grid;
@@ -248,7 +203,6 @@
 
 .metricRow[data-selected='true'] {
   background: var(--surface-active);
-  border-color: var(--primary);
 }
 
 .metricRow[data-unavailable='true'] {
@@ -270,23 +224,6 @@
   text-overflow: ellipsis;
 }
 
-.rowMeta {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--muted);
-  min-width: 0;
-}
-
-.rowMeta > span:first-child {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-
 .rowStatusTag {
   font-size: 12px;
   font-weight: 500;
@@ -303,7 +240,7 @@
 
 .rowValue {
   flex-shrink: 0;
-  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   font-size: var(--text-control);
   font-weight: 600;
   color: var(--ink);
@@ -323,17 +260,13 @@
 }
 
 .unavailableDisclosure {
-  border-top: 1px solid var(--line-subtle);
-  padding-top: 8px;
   min-width: 0;
 }
 
 .unavailableDisclosure summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 36px;
+  display: list-item;
+  list-style: disclosure-closed inside;
+  line-height: 36px;
   padding: 4px 8px;
   border-radius: var(--radius-md);
   font-size: var(--text-metadata);
@@ -341,15 +274,11 @@
   color: var(--muted);
   cursor: pointer;
 }
+.unavailableDisclosure[open] > summary { list-style-type: disclosure-open; }
 
 .unavailableDisclosure summary:hover {
   color: var(--ink);
   background: var(--surface-subtle);
-}
-
-.unavailableHint {
-  color: var(--warning);
-  font-size: 12px;
 }
 
 /* Sticky detail + chart pane */
@@ -427,12 +356,6 @@
   border-color: var(--line-strong);
 }
 
-.detailMeta {
-  margin: 0;
-  font-size: var(--text-metadata);
-  color: var(--muted);
-}
-
 .detailSummaryRight {
   display: grid;
   justify-items: end;
@@ -440,7 +363,7 @@
 }
 
 .detailValue {
-  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   font-size: var(--text-metric);
   font-weight: 600;
   color: var(--ink);
@@ -468,7 +391,7 @@
   border-radius: var(--radius-sm);
   background: var(--chrome);
   color: var(--muted);
-  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   font-size: var(--text-metadata);
   cursor: pointer;
 }
@@ -479,10 +402,8 @@
 }
 
 .rangeBtn[aria-pressed='true'] {
-  background: var(--action);
-  border-color: var(--action);
-  color: var(--action-ink);
-  font-weight: 600;
+  background: var(--surface-active);
+  color: var(--ink);
 }
 
 .chartFrame {
@@ -503,32 +424,33 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px 12px;
-  min-height: 24px;
+  height: 24px;
   font-size: var(--text-metadata);
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 
 .chartReadout strong {
-  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   color: var(--ink);
   font-weight: 600;
 }
 
 .chartReadout time {
-  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   color: var(--ink);
-}
-
-.chartHint {
-  font-size: 12px;
-  color: var(--muted);
 }
 
 .chartFrame svg {
   display: block;
   width: 100%;
   height: auto;
+}
+
+.chartLoading {
+  aspect-ratio: 560 / 240;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
 }
 
 .chartGrid {
@@ -545,21 +467,18 @@
 
 .chartLabel {
   fill: var(--muted);
-  font: 12px var(--mono);
+  font: 12px var(--font-sans);
 }
 
 .chartLine {
   stroke: var(--primary);
   stroke-width: 2;
   fill: none;
-  stroke-linejoin: round;
-  stroke-linecap: round;
+  stroke-linejoin: miter;
 }
 
 .chartDot {
   fill: var(--primary);
-  stroke: var(--surface);
-  stroke-width: 1.5;
   pointer-events: none;
 }
 
@@ -568,13 +487,7 @@
   cursor: crosshair;
 }
 
-.guidanceBox {
-  padding: 14px 16px;
-  border-radius: var(--radius-md);
-  background: var(--surface-subtle);
-  display: grid;
-  gap: 6px;
-}
+.guidanceBox { display: grid; gap: 10px; justify-items: start; color: var(--muted); }
 
 .guidanceBox strong {
   font-size: var(--text-control);
@@ -648,9 +561,6 @@
 @media (max-width: 600px) {
   .panel {
     padding: 16px;
-  }
-  .headerControls button {
-    min-height: 44px;
   }
   .searchWrap {
     width: 100%;

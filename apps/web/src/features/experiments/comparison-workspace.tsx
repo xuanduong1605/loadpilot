@@ -3,10 +3,10 @@
 import Link from 'next/link';
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '../../lib/api';
+import { useQueryState } from '../../lib/query-state';
 import { formatLoadUnit, formatUtcDateTime, humanize, UUID_PATTERN } from '../../lib/format';
 import { Button, Notice } from '../../components/form-controls';
-import { PageHeading, StatusBadge } from '../../components/console-ui';
-import { Icon } from '../../components/icon';
+import { PageHeading } from '../../components/console-ui';
 import { useSystemScope } from '../../components/system-scope';
 import controls from '../../components/form-controls.module.css';
 import { resolveExperimentName, useExperimentNames } from './experiment-names';
@@ -46,18 +46,18 @@ function formatErrorRateTitle(snapshot: Snapshot): string | undefined {
 
 function formatResourceSlos(snapshot: Snapshot): string {
   const list = snapshot.inputs.sloPolicy?.resourceConditions;
-  if (!list || list.length === 0) return 'Not configured';
+  if (!list || list.length === 0) return 'No limit';
   return list
     .map(c => (c.metric === 'CPU_USAGE_MILLICORES'
       ? `CPU ≤ ${c.threshold.toLocaleString('en')} mCPU`
       : `Memory ≤ ${c.threshold.toLocaleString('en')} MiB`))
     .sort()
-    .join(' · ');
+    .join(', ');
 }
 
 function formatThroughputSlo(snapshot: Snapshot): string {
   const slo = snapshot.inputs.sloPolicy;
-  if (!slo?.throughputKind || slo.minimumThroughputRps == null) return 'Not configured';
+  if (!slo?.throughputKind || slo.minimumThroughputRps == null) return 'No limit';
   return `${humanize(slo.throughputKind)} ≥ ${slo.minimumThroughputRps.toLocaleString('en')} req/s`;
 }
 
@@ -65,13 +65,11 @@ function formatLoadStages(snapshot: Snapshot): string {
   const stages = snapshot.inputs.loadProfile?.stages;
   if (!stages || stages.length === 0) return '—';
   const unit = formatLoadUnit(snapshot.inputs.loadUnit);
-  return stages.map(s => `${s.durationSeconds} s → ${s.targetRate} ${unit}`).join(', ');
+  return stages.map(s => `${s.targetRate} ${unit} for ${s.durationSeconds} s`).join(', ');
 }
 
 function optionDisplay(entry: Entry, names: Record<string, string>): string {
-  const title = resolveExperimentName(entry, names);
-  const version = entry.scriptVersion != null ? ` · v${entry.scriptVersion}` : '';
-  return `${title}${version} (${compactUtcOptionTime(entry.listedAt)})`;
+  return `${resolveExperimentName(entry, names)}, ${compactUtcOptionTime(entry.listedAt)}`;
 }
 
 function snapshotDisplay(snapshot: Snapshot, names: Record<string, string>): string {
@@ -94,7 +92,7 @@ export function ComparisonWorkspace() {
   const [userTouched, setUserTouched] = useState(false);
   const [snapshots, setSnapshots] = useState<[Snapshot | null, Snapshot | null]>([null, null]);
   const [slotErrors, setSlotErrors] = useState<[string, string]>(['', '']);
-  const [onlyDiffs, setOnlyDiffs] = useState(false);
+  const [settingsShown, setSettingsShown] = useQueryState('settings', 'changed');
   const [provenanceOpen, setProvenanceOpen] = useState(false);
   const [allProjects, setAllProjects] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -200,7 +198,7 @@ export function ComparisonWorkspace() {
       if (hit) return hit;
       const value = await api<Snapshot>(`/api/experiments/snapshots/${encodeURIComponent(id)}`, { signal: controller.signal });
       if (value.id !== id || !/^[a-f0-9]{64}$/.test(value.sha256)) {
-        throw new Error('Could not verify the selected snapshot.');
+        throw new Error('Cannot load this snapshot.');
       }
       cacheRef.current.set(id, value);
       return value;
@@ -215,10 +213,10 @@ export function ComparisonWorkspace() {
         ]);
         setSlotErrors([
           leftRes.status === 'rejected'
-            ? (leftRes.reason instanceof Error ? leftRes.reason.message : 'Cannot open baseline snapshot.')
+            ? (leftRes.reason instanceof Error ? leftRes.reason.message : 'Cannot load the baseline.')
             : '',
           rightRes.status === 'rejected'
-            ? (rightRes.reason instanceof Error ? rightRes.reason.message : 'Cannot open candidate snapshot.')
+            ? (rightRes.reason instanceof Error ? rightRes.reason.message : 'Cannot load the candidate.')
             : '',
         ]);
       })
@@ -239,7 +237,7 @@ export function ComparisonWorkspace() {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [snapshots, onlyDiffs]);
+  }, [snapshots, settingsShown]);
 
   const groupedOptions = useMemo(() => {
     const groups = new Map<string, Entry[]>();
@@ -260,14 +258,7 @@ export function ComparisonWorkspace() {
     setIds(([left, right]) => [right, left]);
     setSnapshots(([left, right]) => [right, left]);
     setSlotErrors(([left, right]) => [right, left]);
-    setAnnouncement('Swapped baseline and candidate snapshots.');
-  }
-
-  function clearSelection() {
-    setUserTouched(true);
-    setIds(['', '']);
-    setOnlyDiffs(false);
-    setAnnouncement('Cleared snapshot selection.');
+    setAnnouncement('Baseline and candidate swapped.');
   }
 
   function retryFailed() {
@@ -297,9 +288,8 @@ export function ComparisonWorkspace() {
   // Determine which target-identity fields are identical and belong in the 1-line shared context strip
   const targetMetaRows = useMemo<ComparisonRow[]>(() => [
     ['Service', item => item.inputs.target.name],
-    ['Environment', item => humanize(item.inputs.target.environment)],
-    ['Workload', item => `${item.inputs.target.namespace} / ${item.inputs.target.deployment} / ${item.inputs.target.container}`, { mono: true }],
-    ['Endpoint', item => item.inputs.target.baseUrl, { mono: true }],
+    ['Deployment', item => item.inputs.target.deployment, { mono: true }],
+    ['Service URL', item => item.inputs.target.baseUrl, { mono: true }],
   ], []);
 
   const evaluatedTargetMeta = useMemo(() => evaluateRows(targetMetaRows, snapshots), [targetMetaRows, snapshots]);
@@ -308,60 +298,59 @@ export function ComparisonWorkspace() {
 
   const primaryGroups = useMemo<RowGroup[]>(() => {
     const scriptRows: ComparisonRow[] = [
-      ['Script', item => `${item.inputs.scenario.script.name} · v${item.inputs.scenario.script.version}`],
-      ['Target revision', item => String(item.inputs.target.revision), { mono: true }],
+      ['Script', item => `${item.inputs.scenario.script.name}, version ${item.inputs.scenario.script.version}`],
+      ['Service settings version', item => String(item.inputs.target.revision)],
     ];
 
     const loadRows: ComparisonRow[] = [
-      ['Mode & shape', item => item.inputs.loadProfile
-        ? `${item.inputs.loadProfile.mode === 'ADAPTIVE_LOAD' ? 'Adaptive' : 'Single run'} · ${humanize(item.inputs.loadProfile.shape)}`
-        : (item.inputs.mode ? humanize(item.inputs.mode) : '—')],
-      ['Load bounds', item => `${item.inputs.settings.minimumRate}–${item.inputs.settings.maximumRate} ${formatLoadUnit(item.inputs.loadUnit)}`, { mono: true }],
-      ['Start rate', item => formatNumberWithUnit(item.inputs.loadProfile?.startRate, formatLoadUnit(item.inputs.loadUnit)), { mono: true }],
-      ['Measurement rate', item => formatNumberWithUnit(item.inputs.measurementRate, formatLoadUnit(item.inputs.loadUnit)), { mono: true }],
-      ['Load stages', formatLoadStages, { mono: true }],
-      ['Duration / warm-up', item => `${item.inputs.settings.durationSeconds} s / ${item.inputs.settings.warmupSeconds} s`, { mono: true }],
-      ['Measurement window', item => formatNumberWithUnit(item.inputs.measurementSeconds, 's'), { mono: true }],
+      ['Test mode', item => (item.inputs.loadProfile?.mode ?? item.inputs.mode) === 'ADAPTIVE_LOAD' ? 'Load search' : 'Single run'],
+      ['Load shape', item => item.inputs.loadProfile ? humanize(item.inputs.loadProfile.shape) : '—'],
+      ['Load range', item => `${item.inputs.settings.minimumRate} to ${item.inputs.settings.maximumRate} ${formatLoadUnit(item.inputs.loadUnit)}`],
+      ['Starting rate', item => formatNumberWithUnit(item.inputs.loadProfile?.startRate, formatLoadUnit(item.inputs.loadUnit))],
+      ['Measured rate', item => formatNumberWithUnit(item.inputs.measurementRate, formatLoadUnit(item.inputs.loadUnit))],
+      ['Load stages', formatLoadStages],
+      ['Duration', item => `${item.inputs.settings.durationSeconds} s`],
+      ['Warm-up', item => `${item.inputs.settings.warmupSeconds} s`],
+      ['Measured time', item => formatNumberWithUnit(item.inputs.measurementSeconds, 's')],
     ];
 
     const sloRows: ComparisonRow[] = [
-      ['Latency SLO', item => item.inputs.sloPolicy
+      ['Latency', item => item.inputs.sloPolicy
         ? `${item.inputs.sloPolicy.latencyPercentile.toLowerCase()} ≤ ${item.inputs.sloPolicy.latencyThresholdMs} ms`
-        : `p95 ≤ ${item.inputs.settings.p95LatencyMs} ms`, { mono: true }],
-      ['Max error rate', formatErrorRate, { mono: true, title: formatErrorRateTitle }],
-      ['Throughput SLO', formatThroughputSlo, { mono: true }],
-      ['Resource SLOs', formatResourceSlos, { mono: true }],
+        : `p95 ≤ ${item.inputs.settings.p95LatencyMs} ms`],
+      ['Max error rate', formatErrorRate, { title: formatErrorRateTitle }],
+      ['Throughput', formatThroughputSlo],
+      ['CPU and memory', formatResourceSlos],
     ];
 
     const evalScript = [...differingTargetMeta, ...evaluateRows(scriptRows, snapshots)];
     const evalLoad = evaluateRows(loadRows, snapshots).filter(r => r.changed || r.left !== '—' || r.right !== '—');
     const evalSlo = evaluateRows(sloRows, snapshots).filter(
-      r => r.changed || (r.left !== 'Not configured' && r.left !== '—') || (r.right !== 'Not configured' && r.right !== '—') || r.label === 'Latency SLO' || r.label === 'Max error rate',
+      r => r.changed || (r.left !== 'No limit' && r.left !== '—') || (r.right !== 'No limit' && r.right !== '—') || r.label === 'Latency' || r.label === 'Max error rate',
     );
 
     return [
-      { id: 'target-script', title: 'Script & target', rows: evalScript },
-      { id: 'load-profile', title: 'Load profile', rows: evalLoad },
-      { id: 'slo-targets', title: 'SLO targets', rows: evalSlo },
+      { id: 'target-script', title: 'Service and script', rows: evalScript },
+      { id: 'load-profile', title: 'Load', rows: evalLoad },
+      { id: 'slo-targets', title: 'SLO', rows: evalSlo },
     ].filter(group => group.rows.length > 0);
   }, [differingTargetMeta, snapshots]);
 
   const secondaryRows = useMemo<EvaluatedRow[]>(() => {
     const rows: ComparisonRow[] = [
-      ['Executor', item => item.inputs.executor ?? '—', { mono: true }],
-      ['Workers', item => item.inputs.executionBounds?.workerCount != null ? String(item.inputs.executionBounds.workerCount) : '—', { mono: true }],
-      ['Generator VUs', item => item.inputs.executionBounds?.maximumVUs != null
-        ? `${item.inputs.executionBounds.preAllocatedVUs ?? '—'} pre / ${item.inputs.executionBounds.maximumVUs} max` : '—', { mono: true }],
-      ['Generator CPU', item => formatNumberWithUnit(item.inputs.executionBounds?.generatorCpuMillicores, 'mCPU'), { mono: true }],
-      ['Generator memory', item => formatNumberWithUnit(item.inputs.executionBounds?.generatorMemoryMiB, 'MiB'), { mono: true }],
-      ['Repetitions', item => item.inputs.settings.repetitions != null ? String(item.inputs.settings.repetitions) : '—', { mono: true }],
-      ['Maximum runs', item => item.inputs.settings.maximumRuns != null ? String(item.inputs.settings.maximumRuns) : '—', { mono: true }],
-      ['Total budget', item => formatNumberWithUnit(item.inputs.settings.totalBudgetSeconds, 's'), { mono: true }],
-      ['Search precision', item => formatNumberWithUnit(item.inputs.executionBounds?.precisionIterationsPerSecond, formatLoadUnit(item.inputs.loadUnit)), { mono: true }],
-      ['Request timeout', item => formatNumberWithUnit(item.inputs.executionBounds?.requestTimeoutMs, 'ms'), { mono: true }],
-      ['Startup timeout', item => formatNumberWithUnit(item.inputs.executionBounds?.startupTimeoutSeconds, 's'), { mono: true }],
-      ['Graceful stop', item => formatNumberWithUnit(item.inputs.executionBounds?.gracefulStopSeconds, 's'), { mono: true }],
-      ['Maximum attempts', item => item.inputs.executionBounds?.maximumAttemptsPerRun != null ? String(item.inputs.executionBounds.maximumAttemptsPerRun) : '—', { mono: true }],
+      ['Workers', item => item.inputs.executionBounds?.workerCount != null ? String(item.inputs.executionBounds.workerCount) : '—'],
+      ['Starting virtual users', item => item.inputs.executionBounds?.preAllocatedVUs != null ? String(item.inputs.executionBounds.preAllocatedVUs) : '—'],
+      ['Max virtual users', item => item.inputs.executionBounds?.maximumVUs != null ? String(item.inputs.executionBounds.maximumVUs) : '—'],
+      ['Worker CPU limit', item => formatNumberWithUnit(item.inputs.executionBounds?.generatorCpuMillicores, 'mCPU')],
+      ['Worker memory limit', item => formatNumberWithUnit(item.inputs.executionBounds?.generatorMemoryMiB, 'MiB')],
+      ['Repetitions per load', item => item.inputs.settings.repetitions != null ? String(item.inputs.settings.repetitions) : '—'],
+      ['Max runs', item => item.inputs.settings.maximumRuns != null ? String(item.inputs.settings.maximumRuns) : '—'],
+      ['Total time budget', item => formatNumberWithUnit(item.inputs.settings.totalBudgetSeconds, 's')],
+      ['Search precision', item => formatNumberWithUnit(item.inputs.executionBounds?.precisionIterationsPerSecond, formatLoadUnit(item.inputs.loadUnit))],
+      ['Request timeout', item => formatNumberWithUnit(item.inputs.executionBounds?.requestTimeoutMs, 'ms')],
+      ['Worker start timeout', item => formatNumberWithUnit(item.inputs.executionBounds?.startupTimeoutSeconds, 's')],
+      ['Stop timeout', item => formatNumberWithUnit(item.inputs.executionBounds?.gracefulStopSeconds, 's')],
+      ['Max attempts per run', item => item.inputs.executionBounds?.maximumAttemptsPerRun != null ? String(item.inputs.executionBounds.maximumAttemptsPerRun) : '—'],
       ['Service ID', item => item.inputs.target.id, { mono: true }],
       ['Script ID', item => item.inputs.scenario.script.scenarioId, { mono: true }],
       ['Script SHA-256', item => item.inputs.scenario.script.sha256, { mono: true }],
@@ -378,13 +367,12 @@ export function ComparisonWorkspace() {
     [secondaryRows],
   );
   const totalDiffCount = sameSnapshot ? 0 : primaryDiffCount + secondaryDiffCount;
+  const onlyDiffs = bothLoaded && totalDiffCount > 0 && settingsShown !== 'all';
 
-  // Auto-open Execution bounds & provenance when Differences only is enabled and secondary diffs exist
+  // Open the last group only when nothing else differs.
   useEffect(() => {
-    if (onlyDiffs && secondaryDiffCount > 0) {
-      setProvenanceOpen(true);
-    }
-  }, [onlyDiffs, secondaryDiffCount]);
+    if (onlyDiffs && secondaryDiffCount > 0 && primaryDiffCount === 0) setProvenanceOpen(true);
+  }, [onlyDiffs, primaryDiffCount, secondaryDiffCount]);
 
   const visibleGroups = useMemo(() => {
     if (!onlyDiffs) return primaryGroups;
@@ -411,16 +399,16 @@ export function ComparisonWorkspace() {
   }, [bothLoaded, sameSnapshot, snapshots]);
 
   function renderCell(value: string, mono: boolean): ReactNode {
-    if (mono && value !== '—' && value !== 'Not configured') return <code>{value}</code>;
+    if (mono && value !== '—' && value !== 'No limit') return <code>{value}</code>;
     return value;
   }
 
-  function handleDiffToggle(checked: boolean) {
-    setOnlyDiffs(checked);
+  function handleSettingsToggle(showAll: boolean) {
+    setSettingsShown(showAll ? 'all' : 'changed');
     setAnnouncement(
-      checked
+      !showAll
         ? `Showing ${totalDiffCount} ${totalDiffCount === 1 ? 'difference' : 'differences'} only.`
-        : 'Showing all comparison parameters.',
+        : 'Showing all settings.',
     );
   }
 
@@ -429,13 +417,7 @@ export function ComparisonWorkspace() {
   return (
     <div className={styles.stack}>
       <PageHeading
-        title="Compare & Export"
-        description="Compare finalized experiment inputs and export reproducible JSON."
-        actions={
-          <Link className={`${controls.button} ${controls.secondary}`} href="/experiments/">
-            Measured runs <Icon name="arrow" width={14} height={14} />
-          </Link>
-        }
+        title="Compare"
       />
 
       <section className={styles.selectorBar} aria-label="Select snapshots to compare">
@@ -448,7 +430,7 @@ export function ComparisonWorkspace() {
               <Fragment key={index}>
                 <div className={styles.field}>
                   <label htmlFor={`comparison-input-${index}`}>
-                    {index === 0 ? 'Baseline snapshot' : 'Candidate snapshot'}
+                    {index === 0 ? 'Baseline' : 'Candidate'}
                   </label>
                   <select
                     id={`comparison-input-${index}`}
@@ -460,13 +442,13 @@ export function ComparisonWorkspace() {
                       setIds(previous => (index === 0 ? [next, previous[1]] : [previous[0], next]));
                     }}
                   >
-                    <option value="">Choose finalized snapshot</option>
+                    <option value="">Choose a snapshot</option>
                     {outsideScope && (
-                      <optgroup label="Selected outside current view">
+                      <optgroup label="Another project">
                         <option value={id}>
                           {loaded
-                            ? `${snapshotDisplay(loaded, names)} · v${loaded.inputs.scenario.script.version} (${compactUtcOptionTime(loaded.createdAt)})`
-                            : `Selected snapshot (${id.slice(0, 8)})`}
+                            ? `${snapshotDisplay(loaded, names)}, ${compactUtcOptionTime(loaded.createdAt)}`
+                            : 'Loading snapshot'}
                         </option>
                       </optgroup>
                     )}
@@ -487,7 +469,7 @@ export function ComparisonWorkspace() {
                       onClick={swap}
                       aria-label="Swap baseline and candidate snapshots"
                     >
-                      <Icon name="swap" width={14} height={14} />Swap
+                      Swap
                     </Button>
                   </div>
                 )}
@@ -496,22 +478,9 @@ export function ComparisonWorkspace() {
           })}
         </div>
 
-        <div className={styles.selectorMeta}>
+        {(emptyProjectFallback || (records.hasMore && !records.error) || hasOutOfProjectRecords) && <div className={styles.selectorMeta}>
           <div className={styles.selectorMetaLeft}>
-            {selectedProject && !allProjects && hasInProjectRecords && hasOutOfProjectRecords && (
-              <StatusBadge tone="info">{selectedProject.name}</StatusBadge>
-            )}
-            {emptyProjectFallback && selectedProject && (
-              <span>No snapshots in {selectedProject.name} yet — showing all projects.</span>
-            )}
-            {(busy || records.loading) && (
-              <span role="status">{busy ? 'Loading selected inputs…' : 'Loading snapshots…'}</span>
-            )}
-            {!records.loading && !records.error && availableRecords.length > 0 && (
-              <span>
-                Showing {availableRecords.length} {availableRecords.length === 1 ? 'snapshot' : 'snapshots'}
-              </span>
-            )}
+            {emptyProjectFallback && selectedProject && <span>{selectedProject.name} has no snapshots, so all projects are listed.</span>}
             {records.hasMore && !records.error && (
               <button
                 type="button"
@@ -519,7 +488,7 @@ export function ComparisonWorkspace() {
                 disabled={records.loading}
                 onClick={records.more}
               >
-                {records.loading ? 'Loading…' : 'Load older'}
+                {records.loading ? 'Loading' : 'Show older snapshots'}
               </button>
             )}
           </div>
@@ -535,13 +504,8 @@ export function ComparisonWorkspace() {
                 <span>Show all projects</span>
               </label>
             )}
-            {(ids[0] || ids[1]) && (
-              <button type="button" className={styles.inlineActionBtn} onClick={clearSelection}>
-                Clear
-              </button>
-            )}
           </div>
-        </div>
+        </div>}
 
         {records.error && (
           <div className={styles.selectorError}>
@@ -552,7 +516,7 @@ export function ComparisonWorkspace() {
       </section>
 
       {anySlotError && (
-        <Notice title="Cannot open snapshot" tone="error">
+        <Notice title="Cannot load a snapshot" tone="error">
           <p>{[slotErrors[0], slotErrors[1]].filter(Boolean).join(' ')}</p>
           <div>
             <Button variant="secondary" onClick={retryFailed}>Try again</Button>
@@ -561,14 +525,14 @@ export function ComparisonWorkspace() {
       )}
 
       {sameSnapshot && (
-        <Notice title="Same snapshot selected">
-          Baseline and Candidate point to the same snapshot. Choose a second snapshot to compare differences.
+        <Notice title="Both sides are the same snapshot">
+          Choose another candidate.
         </Notice>
       )}
 
       {differentTargets && (
         <Notice title="Different services" tone="warning">
-          These snapshots target different workloads. Compare parameters with that difference in mind.
+          The results may differ because the services differ.
         </Notice>
       )}
 
@@ -576,12 +540,12 @@ export function ComparisonWorkspace() {
         <div className={styles.emptyGuide}>
           <p>
             {records.items.length
-              ? 'Select one snapshot to export JSON, or two to compare.'
-              : 'No finalized snapshots yet.'}
+              ? 'Choose two snapshots to compare.'
+              : 'No snapshots yet. A snapshot is created when you finish an experiment.'}
           </p>
           {!records.items.length && (
             <Link className={controls.button} href="/experiments/new/">
-              <Icon name="plus" width={15} height={15} />Configure experiment
+              Create experiment
             </Link>
           )}
         </div>
@@ -591,46 +555,36 @@ export function ComparisonWorkspace() {
         <section className={styles.panel} aria-labelledby="candidate-matrix-title">
           <div className={styles.panelHead}>
             <div className={styles.panelTitleRow}>
-              <Icon name="compare" width={16} height={16} />
-              <h2 id="candidate-matrix-title">Input comparison</h2>
-              {bothLoaded && (
-                sameSnapshot ? (
-                  <StatusBadge tone="neutral">Same snapshot</StatusBadge>
-                ) : (
-                  <StatusBadge tone={totalDiffCount > 0 ? 'info' : 'success'}>
-                    {totalDiffCount === 0
-                      ? 'Identical inputs'
-                      : `${totalDiffCount} ${totalDiffCount === 1 ? 'difference' : 'differences'}`}
-                  </StatusBadge>
-                )
-              )}
+              <h2 id="candidate-matrix-title" role="status">
+                {!bothLoaded ? 'Settings' : totalDiffCount === 0 ? 'No differences' : `${totalDiffCount} ${totalDiffCount === 1 ? 'difference' : 'differences'}`}
+              </h2>
             </div>
             <div className={styles.headActions}>
               {bothLoaded && !sameSnapshot && totalDiffCount > 0 && (
                 <label className={styles.diffToggle}>
                   <input
                     type="checkbox"
-                    checked={onlyDiffs}
-                    onChange={event => handleDiffToggle(event.target.checked)}
+                    checked={!onlyDiffs}
+                    onChange={event => handleSettingsToggle(event.target.checked)}
                   />
-                  <span>Differences only</span>
+                  <span>Show unchanged settings</span>
                 </label>
               )}
               {snapshots[0] && (
                 <button type="button" className={styles.exportBtn} onClick={() => download(0)}>
-                  <Icon name="download" width={13} height={13} />Baseline JSON
+                  Export baseline
                 </button>
               )}
               {snapshots[1] && (
                 <button type="button" className={styles.exportBtn} onClick={() => download(1)}>
-                  <Icon name="download" width={13} height={13} />Candidate JSON
+                  Export candidate
                 </button>
               )}
             </div>
           </div>
 
-          {singleSnapshot && sharedTargetMeta.length > 0 && (
-            <dl className={styles.sharedStrip} aria-label="Shared target configuration">
+          {(!onlyDiffs || !bothLoaded) && singleSnapshot && sharedTargetMeta.length > 0 && (
+            <dl className={styles.sharedStrip} aria-label="Same on both sides">
               {sharedTargetMeta.map(item => (
                 <div key={item.label} className={styles.sharedItem}>
                   <dt>{item.label}</dt>
@@ -644,10 +598,7 @@ export function ComparisonWorkspace() {
 
           {onlyDiffs && visibleGroups.length === 0 ? (
             <div className={styles.noPrimaryDiffs}>
-              No differences in Script, Load profile, or SLO targets.{' '}
-              {secondaryDiffCount > 0 && (
-                <>Showing {secondaryDiffCount} {secondaryDiffCount === 1 ? 'change' : 'changes'} in Execution bounds &amp; provenance below.</>
-              )}
+              Only limits or IDs differ.
             </div>
           ) : (
             <div
@@ -665,7 +616,7 @@ export function ComparisonWorkspace() {
                 </colgroup>
                 <thead>
                   <tr>
-                    <th scope="col">Parameter</th>
+                    <th scope="col">Setting</th>
                     <th scope="col">
                       <span className={styles.colHeadTop}>
                         <span>Baseline</span>
@@ -674,15 +625,10 @@ export function ComparisonWorkspace() {
                             className={styles.colReviewLink}
                             href={`/experiments/review/?snapshot=${encodeURIComponent(snapshots[0].id)}`}
                           >
-                            Review <Icon name="arrow" width={12} height={12} />
+                            View snapshot
                           </Link>
                         )}
                       </span>
-                      {snapshots[0] && (
-                        <span className={styles.colHeadSub}>
-                          {snapshotDisplay(snapshots[0], names)} · <time dateTime={snapshots[0].createdAt}>{formatUtcDateTime(snapshots[0].createdAt)}</time>
-                        </span>
-                      )}
                     </th>
                     <th scope="col">
                       <span className={styles.colHeadTop}>
@@ -692,15 +638,10 @@ export function ComparisonWorkspace() {
                             className={styles.colReviewLink}
                             href={`/experiments/review/?snapshot=${encodeURIComponent(snapshots[1].id)}`}
                           >
-                            Review <Icon name="arrow" width={12} height={12} />
+                            View snapshot
                           </Link>
                         )}
                       </span>
-                      {snapshots[1] && (
-                        <span className={styles.colHeadSub}>
-                          {snapshotDisplay(snapshots[1], names)} · <time dateTime={snapshots[1].createdAt}>{formatUtcDateTime(snapshots[1].createdAt)}</time>
-                        </span>
-                      )}
                     </th>
                   </tr>
                 </thead>
@@ -711,11 +652,11 @@ export function ComparisonWorkspace() {
                         <th scope="colgroup" colSpan={3}>{group.title}</th>
                       </tr>
                       {group.rows.map(({ label, left, right, leftTitle, rightTitle, changed, mono }) => (
-                        <tr key={label} className={changed ? styles.changedRow : undefined}>
+                        <tr key={label} className={changed && !onlyDiffs ? styles.changedRow : undefined}>
                           <th scope="row">
                             <span className={styles.paramCell}>
                               <span>{label}</span>
-                              {changed && <span className={styles.diffTag}>Changed</span>}
+                              {changed && <span className={styles.srOnly}>Changed</span>}
                             </span>
                           </th>
                           <td data-label="Baseline" title={leftTitle}>{renderCell(left, mono)}</td>
@@ -732,10 +673,7 @@ export function ComparisonWorkspace() {
           {scriptDiffLines && (
             <details className={styles.disclosure}>
               <summary className={styles.disclosureSummary}>
-                <span className={styles.disclosureTitle}>Script source diff</span>
-                <span className={styles.disclosureMeta}>
-                  {scriptDiffLines.length} changed {scriptDiffLines.length === 1 ? 'line' : 'lines'}
-                </span>
+                <span className={styles.disclosureTitle}>Script changes</span>
               </summary>
               <div className={styles.scriptDiffBody}>
                 <pre className={styles.diffPre}>
@@ -766,13 +704,9 @@ export function ComparisonWorkspace() {
               onToggle={event => setProvenanceOpen(event.currentTarget.open)}
             >
               <summary className={styles.disclosureSummary}>
-                <span className={styles.disclosureTitle}>Execution bounds &amp; provenance</span>
-                <span className={styles.disclosureMeta}>
-                  {visibleSecondaryRows.length} {visibleSecondaryRows.length === 1 ? 'field' : 'fields'}
-                  {secondaryDiffCount > 0 ? ` · ${secondaryDiffCount} changed` : ''}
-                </span>
+                <span className={styles.disclosureTitle}>Limits and IDs</span>
               </summary>
-              <div className={styles.disclosureTableWrap}>
+              <div>
                 <table className={styles.table}>
                   <colgroup>
                     <col className={styles.colParam} />
@@ -781,18 +715,18 @@ export function ComparisonWorkspace() {
                   </colgroup>
                   <thead className={styles.srOnly}>
                     <tr>
-                      <th scope="col">Parameter</th>
+                      <th scope="col">Setting</th>
                       <th scope="col">Baseline</th>
                       <th scope="col">Candidate</th>
                     </tr>
                   </thead>
                   <tbody>
                     {visibleSecondaryRows.map(({ label, left, right, leftTitle, rightTitle, changed, mono }) => (
-                      <tr key={label} className={changed ? styles.changedRow : undefined}>
+                      <tr key={label} className={changed && !onlyDiffs ? styles.changedRow : undefined}>
                         <th scope="row">
                           <span className={styles.paramCell}>
                             <span>{label}</span>
-                            {changed && <span className={styles.diffTag}>Changed</span>}
+                            {changed && <span className={styles.srOnly}>Changed</span>}
                           </span>
                         </th>
                         <td data-label="Baseline" title={leftTitle}>{renderCell(left, mono)}</td>

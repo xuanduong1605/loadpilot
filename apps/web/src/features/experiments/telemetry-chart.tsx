@@ -1,25 +1,28 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { ChartMark } from '../../components/chart-mark';
 import styles from '../../components/console-ui.module.css';
 import { axisTicks } from './live-view';
 
 export type TelemetryPoint = { at: string; requested: number | null; actual: number | null };
 
-const HEIGHT = 190;
+const HEIGHT = 132;
 const LEFT = 48;
 const RIGHT = 14;
 const TOP = 22;
-const BASE = 160;
+const BASE = 102;
 /** Longer silences are drawn as a gap, because nothing was measured there. */
 const GAP_MS = 30_000;
 
 const clock = (at: number) => new Date(at).toISOString().slice(11, 19);
 const format = (value: number) => value.toLocaleString('en', { maximumFractionDigits: 2 });
 
-export function TelemetryChart({ points, unit, requestedLabel, actualLabel = 'Achieved', emptyMessage = 'No current observations', limit, warmupFrom, warmupUntil }: {
+export function TelemetryChart({ points, unit, requestedLabel, actualLabel = 'Achieved', emptyMessage = 'No data yet', showLatest = true, limit, warmupFrom, warmupUntil }: {
   points: TelemetryPoint[];
   unit: string;
+  /** Off when the value is already shown above the chart. */
+  showLatest?: boolean;
   requestedLabel?: string | null;
   actualLabel?: string;
   emptyMessage?: string;
@@ -65,6 +68,13 @@ export function TelemetryChart({ points, unit, requestedLabel, actualLabel = 'Ac
       return `${command}${x(point.time).toFixed(1)},${y(value).toFixed(1)}`;
     }).join(' ');
   };
+  const isolated = (key: 'requested' | 'actual') => drawn.filter((point, index) => {
+    if (!usable(point[key])) return false;
+    const joined = (other?: typeof point) => other && usable(other[key]) && Math.abs(other.time - point.time) <= GAP_MS;
+    return !joined(drawn[index - 1]) && !joined(drawn[index + 1]);
+  });
+  // Dense series drop their marks, but a point with no line on either side always keeps one.
+  const marked = actuals.length <= 40 ? actuals : isolated('actual');
   const over = limit ? actuals.filter(point => point.actual! > limit.value) : [];
   const warmupEnd = warmupFrom != null && warmupUntil != null ? Math.min(warmupUntil, last) : null;
   const warmupWidth = warmupEnd != null && last > first ? x(warmupEnd) - x(Math.max(warmupFrom!, first)) : 0;
@@ -82,14 +92,16 @@ export function TelemetryChart({ points, unit, requestedLabel, actualLabel = 'Ac
         <>
           <figcaption>
             <span className={styles.legendGroup}>
-              <span className={styles.legend} data-series="actual">{actualLabel}</span>
+              {(requestedLabel || limit) && <span className={styles.legend} data-series="actual">{actualLabel}</span>}
               {requestedLabel && <span className={styles.legend} data-series="requested">{requestedLabel}</span>}
               {limit && <span className={styles.legend} data-series="limit">{limit.label}</span>}
             </span>
+            {showLatest && (
             <span>
               {latest != null && <strong>{format(latest)} </strong>}
               {unit}
             </span>
+            )}
           </figcaption>
           <svg className={styles.plot} viewBox={`0 0 ${width} ${HEIGHT}`} role="img" aria-label={summary}>
             {warmupWidth > 1 && (
@@ -109,15 +121,15 @@ export function TelemetryChart({ points, unit, requestedLabel, actualLabel = 'Ac
             ))}
             {limit && <line x1={LEFT} x2={right} y1={y(limit.value)} y2={y(limit.value)} className={styles.limitLine} />}
             {requestedLabel && <path d={line('requested')} className={styles.requestedLine} />}
-            {requestedLabel && drawn.length === 1 && usable(drawn[0].requested) && (
-              <circle cx={x(drawn[0].time)} cy={y(drawn[0].requested)} r="2.5" className={styles.requestedPoint} />
-            )}
+            {requestedLabel && isolated('requested').map(point => (
+              <ChartMark key={point.at} x={x(point.time)} y={y(point.requested!)} className={styles.requestedPoint} />
+            ))}
             <path d={line('actual')} className={styles.actualLine} />
-            {actuals.length <= 40 && actuals.map(point => (
-              <circle key={point.at} cx={x(point.time)} cy={y(point.actual!)} r="2.5" className={styles.actualPoint} />
+            {marked.map(point => (
+              <ChartMark key={point.at} x={x(point.time)} y={y(point.actual!)} className={styles.actualPoint} />
             ))}
             {over.map(point => (
-              <circle key={point.at} cx={x(point.time)} cy={y(point.actual!)} r="3" className={styles.overPoint} />
+              <ChartMark key={point.at} x={x(point.time)} y={y(point.actual!)} size={6} className={styles.overPoint} />
             ))}
             <text x={last > first ? LEFT : (LEFT + right) / 2} y={HEIGHT - 8} textAnchor={last > first ? 'start' : 'middle'} className={styles.axisText}>
               {clock(first)}{last > first ? '' : ' UTC'}

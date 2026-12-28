@@ -31,13 +31,13 @@ export function validatePemCertificate(value: string): { valid: boolean; error?:
   const stripped = value.trim();
   if (!stripped) return { valid: true };
   if (/PRIVATE KEY/i.test(stripped)) {
-    return { valid: false, error: 'Private keys are not allowed. Paste only the public CA certificate PEM.' };
+    return { valid: false, error: 'This is a private key. Paste the CA certificate.' };
   }
   if (/^\s*apiVersion:/m.test(stripped) || /\bkubeconfig\b/i.test(stripped)) {
-    return { valid: false, error: 'Kubeconfig files are not accepted. Paste only PEM X.509 certificates.' };
+    return { valid: false, error: 'This is a kubeconfig file. Paste the CA certificate.' };
   }
   if (!CERT_CHAIN.test(stripped)) {
-    return { valid: false, error: 'Enter one or more valid -----BEGIN CERTIFICATE----- PEM blocks.' };
+    return { valid: false, error: 'Paste the whole certificate, starting with -----BEGIN CERTIFICATE-----.' };
   }
   return { valid: true };
 }
@@ -63,20 +63,20 @@ export function validateEndpointUrl(
   if (!allowedProtocol) {
     return {
       valid: false,
-      error: opts.requireTls ? 'HTTPS is required for this endpoint.' : 'Use http:// or https://.',
+      error: opts.requireTls ? 'Use an https:// URL.' : 'Use http:// or https://.',
     };
   }
   if (parsed.username || parsed.password) {
-    return { valid: false, error: 'Do not include credentials in the URL.' };
+    return { valid: false, error: 'Remove the username and password from the URL.' };
   }
   if (parsed.search || parsed.hash) {
-    return { valid: false, error: 'Query strings and fragments are not allowed in endpoint URLs.' };
+    return { valid: false, error: 'Remove everything after ? or # from the URL.' };
   }
   if (parsed.port === '0') {
     return { valid: false, error: 'Port 0 is not valid.' };
   }
   if (opts.rootPathOnly && parsed.pathname !== '/') {
-    return { valid: false, error: 'Kubernetes API URL must be a cluster origin without a path.' };
+    return { valid: false, error: 'Remove the path from the Kubernetes URL.' };
   }
   const origin = `${parsed.protocol}//${parsed.host}`;
   if (opts.allowedOrigins) {
@@ -86,7 +86,7 @@ export function validateEndpointUrl(
         valid: true,
         origin,
         allowed: false,
-        warning: `Origin ${origin} is not in the server's allowedOrigins list.`,
+        warning: `${origin} is not an approved address. Ask your administrator to approve it.`,
       };
     }
     return { valid: true, origin, allowed: true };

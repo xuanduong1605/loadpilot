@@ -45,9 +45,9 @@ export function TargetForm({ target, onSaved, onCancel }: { target: Target; onSa
       {error && <Notice title="Service was not saved" tone="error">{error}</Notice>}
       <fieldset className={styles.fields} disabled={pending}>
         <legend>Edit service</legend>
-        <TextField id="target-name" label="Service name" required maxLength={100} {...field('name')} />
-        <TextField id="target-namespace" label="Project namespace" required maxLength={63} pattern={'[a-z0-9]([a-z0-9\\-]*[a-z0-9])?'} {...field('namespace')} />
-        <div className={styles.wide}><TextField id="target-url" label="API base URL" type="url" required maxLength={2048} placeholder="https://api.example.com" {...field('baseUrl')} /></div>
+        <TextField id="target-name" label="Name" required maxLength={100} {...field('name')} />
+        <TextField id="target-namespace" label="Namespace" required maxLength={63} pattern={'[a-z0-9]([a-z0-9\\-]*[a-z0-9])?'} {...field('namespace')} />
+        <div className={styles.wide}><TextField id="target-url" label="Service URL" type="url" required maxLength={2048} placeholder="https://api.example.com" {...field('baseUrl')} /></div>
         <TextField id="target-deployment" label="Deployment" required maxLength={253} {...field('deployment')} />
         <TextField id="target-container" label="Container" required maxLength={63} pattern={'[a-z0-9]([a-z0-9\\-]*[a-z0-9])?'} {...field('container')} />
         <div className={styles.wide}>
@@ -57,7 +57,7 @@ export function TargetForm({ target, onSaved, onCancel }: { target: Target; onSa
               checked={values.environment === 'PRODUCTION'}
               onChange={event => setValues(previous => ({ ...previous, environment: event.target.checked ? 'PRODUCTION' : 'STAGING' }))}
             />
-            <span>Production safety lock</span>
+            <span>Production lock</span>
           </label>
         </div>
       </fieldset>

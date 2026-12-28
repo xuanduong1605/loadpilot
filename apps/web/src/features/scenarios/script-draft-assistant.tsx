@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../../components/icon';
 import { Button, Notice, TextField } from '../../components/form-controls';
+import { HelpTip } from '../../components/help-tip';
 import controls from '../../components/form-controls.module.css';
 import { useSystemScope } from '../../components/system-scope';
 import { api, mutate } from '../../lib/api';
@@ -95,7 +96,7 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply }: {
         targetId, goal: goal.trim(), requestTimeoutMs: timeoutMs, paths: paths.length ? paths : undefined,
       });
       if (!draft.source || draft.errors.length) {
-        setError(draft.errors.join(' ') || 'Assistant did not return a script draft.');
+        setError(draft.errors.join(' ') || 'AI did not return a script.');
         return;
       }
       const requests: ScriptRequest[] = draft.steps?.length
@@ -106,7 +107,7 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply }: {
         baseUrl: target.baseUrl, editorSource: readSource(), version,
       });
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not request a script draft.');
+      setError(reason instanceof Error ? reason.message : 'Cannot draft a script.');
     } finally { setBusy(false); }
   }
 
@@ -130,26 +131,24 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply }: {
           <option value="">Choose a service</option>
           {targets?.items.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
-        {scopeLoading && !targets && !targetsError && <span role="status" className={controls.hint}>Loading services…</span>}
-        {targets?.total === 0 && <span className={controls.hint}>Add a service before drafting.</span>}
+
+        {targets?.total === 0 && <span>Add a service before drafting.</span>}
         {targetsError ? <><Notice title="Cannot load services" tone="error">{targetsError}</Notice>
-          <div><Button variant="secondary" onClick={() => setRetry(value => value + 1)}>Retry</Button></div></>
+          <div><Button variant="secondary" onClick={() => setRetry(value => value + 1)}>Try again</Button></div></>
           : targets && targets.items.length < targets.total && <div><Button variant="secondary" disabled={busy || offset >= targets.items.length}
-            onClick={() => setOffset(targets.items.length)}>Load more services</Button></div>}
+            onClick={() => setOffset(targets.items.length)}>Show more</Button></div>}
       </div>
 
       <div className={controls.field}>
-        <label htmlFor="script-draft-goal">What should the script request?</label>
+        <div className={controls.labelRow}>
+          <label htmlFor="script-draft-goal">What should the script request?</label>
+          <HelpTip id="script-draft-goal-hint" label="What should the script request?">Only GET and HEAD requests. AI sees placeholders instead of your paths. Without a path, the script requests the service URL.</HelpTip>
+        </div>
         <textarea id="script-draft-goal" className={controls.input} value={goal} readOnly={disabled || busy} rows={3} maxLength={2000}
           placeholder="GET /products and check for HTTP 200" aria-invalid={goalError ? true : undefined}
           aria-describedby={goalError ? 'script-draft-goal-error' : 'script-draft-goal-hint'}
           onChange={event => { setGoal(event.target.value); clearPreview(); }} />
-        {goalError
-          ? <span id="script-draft-goal-error" className={controls.error}>{goalError}</span>
-          : <span id="script-draft-goal-hint" className={controls.hint}>
-            {goal.trim() && !paths.length && target ? <>No path yet, so this requests <code>{target.baseUrl}</code>. </> : 'GET and HEAD only. '}
-            Paths are replaced with placeholders before the AI sees this.
-          </span>}
+        {goalError && <span id="script-draft-goal-error" className={controls.error}>{goalError}</span>}
       </div>
 
       <TextField id="script-draft-timeout" className={styles.shortInput} label="Request timeout (ms)" inputMode="numeric" value={timeout} maxLength={6}
@@ -168,7 +167,7 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply }: {
 
       {preview && <section className={styles.draftResult} aria-label="Draft">
         <fieldset className={styles.requestRows} disabled={disabled}>
-          <legend>Requests per iteration</legend>
+          <legend>Requests</legend>
           {preview.rows.map((row, index) => (
             <div key={row.id} className={styles.requestRow}>
               <select className={controls.input} aria-label={`Request ${index + 1} method`} value={row.method}
@@ -190,7 +189,7 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply }: {
           {preview.rows.length < MAX_REQUESTS && (
             <div><Button className={styles.compactButton} variant="secondary"
               onClick={() => setPreview({ ...preview, rows: [...preview.rows, { id: nextRowId.current++, method: 'GET', path: '/', status: '200' }] })}>
-              <Icon name="plus" width={13} height={13} />Add request
+              Add request
             </Button></div>
           )}
         </fieldset>
@@ -209,7 +208,7 @@ export function ScriptDraftAssistant({ readSource, version, disabled, apply }: {
           <Button className={styles.compactButton} disabled={disabled || !draftSource || unchanged} onClick={useDraft}>
             {replaces ? 'Replace whole script' : 'Use this script'}
           </Button>
-          <Button className={styles.compactButton} variant="secondary" onClick={clearPreview}>Discard</Button>
+          <Button className={styles.compactButton} variant="secondary" onClick={clearPreview}>Discard draft</Button>
         </div>
       </section>}
     </div>

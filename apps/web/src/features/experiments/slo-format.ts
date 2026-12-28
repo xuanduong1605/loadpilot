@@ -9,8 +9,8 @@ export type FormattedSource = {
 };
 
 const ENUM_LABELS: Record<string, string> = {
-  HTTP_200_399_WITHOUT_TRANSPORT_ERROR: 'HTTP 200–399, no transport error',
-  MAXIMUM_OF_POD_SUM_OVER_MEASUREMENT_WINDOW: 'Peak pod sum',
+  HTTP_200_399_WITHOUT_TRANSPORT_ERROR: 'A request succeeds with HTTP 200 to 399',
+  MAXIMUM_OF_POD_SUM_OVER_MEASUREMENT_WINDOW: 'Peak of all pods',
 };
 
 function humanizeEnum(token: string): string {
@@ -54,14 +54,14 @@ export function formatConditionSource(rawSource: string): FormattedSource {
       const count = Number(podsMatch[1]);
       parts.push(`Peak across ${count} ${count === 1 ? 'pod' : 'pods'}`);
     } else if (/MAXIMUM_OF_POD_SUM/i.test(inside)) {
-      parts.push('Peak pod sum');
+      parts.push('Peak of all pods');
     }
     if (samplesMatch) {
       parts.push(`${samplesMatch[1]} samples (${samplesMatch[2]})`);
     }
     return {
-      primary: 'Kubernetes PodMetrics',
-      detail: parts.length > 0 ? parts.join(' · ') : undefined,
+      primary: 'Kubernetes metrics',
+      detail: parts.length > 0 ? parts.join(', ') : undefined,
     };
   }
 
@@ -69,7 +69,7 @@ export function formatConditionSource(rawSource: string): FormattedSource {
   if (k6PostWarmup) {
     const scope = k6PostWarmup[1].trim();
     return {
-      primary: 'k6 completed log',
+      primary: 'k6 log',
       detail: scope.charAt(0).toUpperCase() + scope.slice(1),
     };
   }

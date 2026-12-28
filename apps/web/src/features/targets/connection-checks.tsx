@@ -96,7 +96,7 @@ export function ConnectionChecks({ children }: { children: ReactNode }) {
           backoff.current.set(id, { until: Date.now() + baseSeconds * 1000 + jitterMs, attempts });
           finish({
             busy: true,
-            busyMessage: reason.message || 'The platform is checking other systems. Showing last valid sample.',
+            busyMessage: reason.message || 'Loadpilot is checking other services. Try again shortly.',
             error: undefined,
           });
           return;
@@ -119,20 +119,16 @@ export function ConnectionChecks({ children }: { children: ReactNode }) {
 
 export function useConnectionChecks() {
   const context = useContext(CheckContext);
-  if (!context) throw new Error('Connection checks require a workspace session.');
+  if (!context) throw new Error('Sign in to check connections.');
   return context;
 }
 
-export function connectionStatus(check: Check | undefined) {
-  if (check?.pending) return { label: 'Connecting', tone: 'warning' };
-  if (check?.busy) {
-    return check.snapshot
-      ? { label: 'Reconnecting', tone: 'warning' }
-      : { label: 'Reconnecting', tone: 'warning' };
-  }
+export function connectionStatus(check: Check | undefined): { label: string; tone: 'neutral' | 'success' | 'warning' | 'danger' } {
+  if (check?.pending) return { label: 'Checking', tone: 'neutral' };
+  if (check?.busy) return { label: 'Reconnecting', tone: 'warning' };
   if (check?.error) return { label: 'Action required', tone: 'danger' };
   if (check?.unconfigured) return { label: 'Not connected', tone: 'warning' };
-  if (!check?.snapshot) return { label: 'Not checked', tone: 'warning' };
+  if (!check?.snapshot) return { label: 'Not checked', tone: 'neutral' };
   const { api, kubernetes, metrics, prometheus } = check.snapshot;
   if (kubernetes.state === 'NOT_CONFIGURED') return { label: 'Not connected', tone: 'warning' };
   if (['OFFLINE', 'TIMEOUT', 'HTTP_ERROR'].includes(kubernetes.state)) return { label: 'Reconnecting', tone: 'warning' };

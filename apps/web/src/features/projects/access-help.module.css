@@ -16,7 +16,6 @@
 .guide p,
 .manifest p {
   margin: 0;
-  max-width: 72ch;
   line-height: 1.55;
 }
 
@@ -94,7 +93,6 @@
   border-color: var(--primary);
   background: var(--primary-soft);
   color: var(--primary);
-  font-weight: 600;
 }
 
 .copyBlock {
@@ -110,7 +108,7 @@
   min-height: 36px;
   max-height: 320px;
   padding: 8px 12px;
-  border: 1px solid var(--line-subtle);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: var(--chrome);
   color: var(--ink);

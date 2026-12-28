@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button, TextField } from '../../components/form-controls';
-import { Icon } from '../../components/icon';
 import { isDnsLabel, validateEndpointUrl } from '../targets/registration-validation';
 import { ACCESS_FILE, ADDRESS_COMMAND, setupScript, type Shell } from './access-manifest';
 import { approvalRequest, clusterAddress, type ClusterAddress } from './cluster-address';
@@ -55,7 +54,7 @@ export function ManifestStep({ filename, yaml }: { filename: string; yaml: strin
     <div className={styles.manifest}>
       <div>
         <Button variant="secondary" onClick={download}>
-          <Icon name="download" width={14} height={14} />Download {filename}
+          Download {filename}
         </Button>
       </div>
       <p>Then run this in the folder where you saved it:</p>
@@ -158,7 +157,7 @@ export function GetAccessGuide({ namespace, namespaceField, address, allowedOrig
               <>
                 {cluster.tunnel && <TunnelStep command={cluster.tunnel} />}
                 {cluster.approved && (
-                  <p className={styles.approved}><Icon name="check" width={14} height={14} />Loadpilot is allowed to connect to {cluster.origin}.</p>
+                  <p className={styles.approved}>Loadpilot is allowed to connect to {cluster.origin}.</p>
                 )}
                 {cluster.approved === false && <ApprovalRequest origin={cluster.origin} />}
               </>
@@ -186,7 +185,7 @@ export function GetAccessGuide({ namespace, namespaceField, address, allowedOrig
           <p>Its token lasts 1 hour, and Loadpilot renews access after you connect. Delete the file once you are connected.</p>
           <div>
             <Button variant="secondary" disabled={disabled} onClick={onChooseFile}>
-              <Icon name="upload" width={14} height={14} />Choose {ACCESS_FILE}
+              Choose {ACCESS_FILE}
             </Button>
           </div>
         </li>

@@ -1,4 +1,4 @@
-/* Resizable Antigravity-style right side pane for AI Assistant */
+/* Resizable side panel for the Assistant */
 
 .mobileScrim {
   display: none;
@@ -58,8 +58,6 @@
   gap: 8px;
   min-height: 44px;
   padding: 4px 10px 4px 14px;
-  border-bottom: 1px solid var(--line-subtle);
-  background: var(--surface-subtle);
 }
 
 .headerLeft {
@@ -92,22 +90,18 @@
 .modeTabs {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
+  gap: 16px;
   min-width: 0;
 }
 
 .modeTab {
-  min-height: 26px;
-  padding: 0 9px;
+  min-height: 36px;
+  padding: 0;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--muted);
-  font-size: var(--text-metadata);
+  font-size: var(--text-control);
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -118,9 +112,8 @@
 }
 
 .modeTab[aria-selected='true'] {
-  background: var(--surface-active);
+  border-color: var(--ink);
   color: var(--ink);
-  font-weight: 600;
 }
 
 .headerActions {
@@ -212,7 +205,6 @@
 
 .threadMenu button[role='menuitem'][data-active='true'] {
   background: var(--surface-active);
-  font-weight: 600;
 }
 
 .threadMenu time {

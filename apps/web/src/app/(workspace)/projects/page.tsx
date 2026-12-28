@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { ProjectsWorkspace } from '../../../features/projects/projects-workspace';
 
-export const metadata: Metadata = { title: 'Projects | Loadpilot' };
+export const metadata: Metadata = { title: 'Projects' };
 
 export default function ProjectsPage() {
   return <ProjectsWorkspace />;

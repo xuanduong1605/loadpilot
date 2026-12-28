@@ -20,11 +20,10 @@ export function TestAccountHelp({ targetId, targetName }: { targetId: string; ta
   }, [targetId]);
 
   return (
-    <Notice title={`This script logs in to ${targetName} with a test account`} tone="info">
-      <p>Create it once. Loadpilot never sees the password. Put two lines in a file named <code>account.env</code>, <code>username=…</code> and <code>password=…</code>, run this, then delete the file:</p>
+    <Notice title={`Create a test account for ${targetName}`} tone="info">
+      <p>Save the username and password of a test account in <code>account.env</code>, as <code>username=…</code> and <code>password=…</code>. Run this, then delete the file. Loadpilot never sees the password.</p>
       <CopyBlock label="command to create the test account" text={testAccountCommand(targetId, namespace ?? 'WORKER_NAMESPACE')} />
-      {!namespace && <p>Replace <code>WORKER_NAMESPACE</code> with the namespace where the load workers run.</p>}
-      <p>Use an account made for testing, never a real person&apos;s.</p>
+      {!namespace && <p>Replace <code>WORKER_NAMESPACE</code> with the namespace of your worker.</p>}
     </Notice>
   );
 }

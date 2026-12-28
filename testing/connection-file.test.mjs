@@ -48,7 +48,7 @@ test('rejects private keys or malformed CA PEM blocks in connection bundles', ()
   for (const badCa of ['-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----', 'not-a-pem-cert']) {
     assert.throws(
       () => readConnectionFile(JSON.stringify({ ...file(), connection: { ...file().connection, kubernetesCa: badCa } })),
-      /PEM X\.509 certificates/,
+      /only CA certificates in PEM format/,
     );
   }
 });
@@ -118,7 +118,7 @@ test('rejects incomplete, path-traversal, cross-origin, private-key, or tampered
       { name: 'inspection-ca.pem', text: SAMPLE_CA },
       { name: 'inspection-token', text: 'valid.jwt.token' },
     ]),
-    /bootstrap-inspection\.py/,
+    /three connection files together/,
   );
   // Cross-origin shared Prometheus proxy
   assert.throws(
@@ -127,7 +127,7 @@ test('rejects incomplete, path-traversal, cross-origin, private-key, or tampered
       { name: 'inspection-ca.pem', text: SAMPLE_CA },
       { name: 'inspection-token', text: 'valid.jwt.token' },
     ]),
-    /must match the Kubernetes API origin/,
+    /must start with the Kubernetes URL/,
   );
   // Traversal dot-dot in service segment
   assert.throws(
@@ -136,7 +136,7 @@ test('rejects incomplete, path-traversal, cross-origin, private-key, or tampered
       { name: 'inspection-ca.pem', text: SAMPLE_CA },
       { name: 'inspection-token', text: 'valid.jwt.token' },
     ]),
-    /must match the Kubernetes API origin/,
+    /must start with the Kubernetes URL/,
   );
   // Private key inside CA file
   assert.throws(
@@ -145,6 +145,6 @@ test('rejects incomplete, path-traversal, cross-origin, private-key, or tampered
       { name: 'inspection-ca.pem', text: '-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----' },
       { name: 'inspection-token', text: 'valid.jwt.token' },
     ]),
-    /PEM X\.509 certificates/,
+    /only CA certificates in PEM format/,
   );
 });

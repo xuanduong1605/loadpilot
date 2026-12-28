@@ -1,6 +1,7 @@
 'use client';
 
 import { TextField } from '../../components/form-controls';
+import { HelpTip } from '../../components/help-tip';
 import styles from './settings.module.css';
 
 export type ResourceCondition = { metric: string; threshold: number; scope: string; aggregation: string; operator: string };
@@ -47,10 +48,6 @@ export function SloPolicyEditor({ value, onChange, latencyThreshold, errorRatio,
     ? String(Number((Number(errorRatio) * 100).toPrecision(12)))
     : '';
 
-  const errorHint = errorRatio !== '' && Number.isFinite(Number(errorRatio)) && Number(errorRatio) >= 0 && Number(errorRatio) <= 1
-    ? `Allows up to ${errorPercentValue}% failed HTTP requests`
-    : 'Enter a percentage from 0 to 100 (e.g. 1 for 1%)';
-
   const hasOptional = (value.throughputChoice !== 'NONE' && Boolean(value.throughputChoice))
     || value.resourceChoice === 'CUSTOM'
     || value.throughputChoice === ''
@@ -59,7 +56,10 @@ export function SloPolicyEditor({ value, onChange, latencyThreshold, errorRatio,
   return (
     <div className={styles.sectionBlock}>
       <div className={styles.subGroup}>
-        <h3>SLO targets</h3>
+        <div className={styles.titleWithHelp}>
+          <h3>SLO</h3>
+          <HelpTip label="SLO">A request succeeds when it returns HTTP 200 to 399. If measurements are missing, the result is Insufficient data.</HelpTip>
+        </div>
         <div className={styles.boundFields3}>
           <div className={styles.selectField}>
             <label htmlFor="slo-percentile">Latency percentile</label>
@@ -86,47 +86,47 @@ export function SloPolicyEditor({ value, onChange, latencyThreshold, errorRatio,
                 const pct = Number(raw);
                 onError(Number.isFinite(pct) ? String(Number((pct / 100).toPrecision(12))) : '');
               }}
-              hint={errorHint} />
+            />
             <input type="hidden" name="maximumErrorRatio" value={errorRatio} />
           </div>
         </div>
       </div>
 
       <details className={styles.inlineDisclosure} open={hasOptional || undefined}>
-        <summary>Optional: Throughput &amp; target resource SLOs</summary>
+        <summary>Throughput, CPU and memory</summary>
         <div className={styles.disclosureBody}>
           <div className={styles.boundFields}>
             <div className={styles.selectField}>
-              <label htmlFor="slo-throughput">Throughput SLO</label>
+              <label htmlFor="slo-throughput">Throughput</label>
               <select id="slo-throughput" required value={value.throughputChoice}
                 onChange={event => onChange({ ...value, throughputChoice: event.target.value })}>
-                <option value="NONE">Not configured</option>
-                <option value="TOTAL">Total HTTP throughput</option>
-                <option value="SUCCESSFUL">Successful HTTP throughput</option>
+                <option value="NONE">No limit</option>
+                <option value="TOTAL">All requests</option>
+                <option value="SUCCESSFUL">Successful requests</option>
               </select>
             </div>
             {value.throughputChoice && value.throughputChoice !== 'NONE' && (
-              <TextField id="slo-minimum-throughput" label="Min HTTP throughput (req/s)"
+              <TextField id="slo-minimum-throughput" label="Min throughput (req/s)"
                 type="number" min={0} max={1000000} step="any" required value={value.minimumThroughputRps}
                 onChange={event => onChange({ ...value, minimumThroughputRps: event.target.value })} />
             )}
 
             <div className={styles.selectField}>
-              <label htmlFor="slo-resources">Target resource SLO</label>
+              <label htmlFor="slo-resources">CPU and memory</label>
               <select id="slo-resources" required value={value.resourceChoice}
                 onChange={event => onChange({ ...value, resourceChoice: event.target.value })}>
-                <option value="NONE">Not configured</option>
-                <option value="CUSTOM">CPU and/or memory limit</option>
+                <option value="NONE">No limit</option>
+                <option value="CUSTOM">Set limits</option>
               </select>
             </div>
           </div>
 
           {value.resourceChoice === 'CUSTOM' && (
             <div className={styles.boundFields}>
-              <TextField id="slo-cpu" label="Max target CPU usage (mCPU)"
+              <TextField id="slo-cpu" label="Max CPU (mCPU)"
                 type="number" min={0} max={1000000000} step="any" required={!value.memory}
                 value={value.cpu} onChange={event => onChange({ ...value, cpu: event.target.value })} />
-              <TextField id="slo-memory" label="Max target memory working set (MiB)"
+              <TextField id="slo-memory" label="Max memory (MiB)"
                 type="number" min={0} max={1000000000} step="any" required={!value.cpu}
                 value={value.memory} onChange={event => onChange({ ...value, memory: event.target.value })} />
             </div>
@@ -134,10 +134,6 @@ export function SloPolicyEditor({ value, onChange, latencyThreshold, errorRatio,
         </div>
       </details>
 
-      <details className={styles.inlineDisclosure}>
-        <summary>How SLO thresholds are evaluated</summary>
-        <p>HTTP success means 200–399 without transport errors. Total throughput counts all outcomes; successful throughput counts only successes. Missing required evidence yields Insufficient data.</p>
-      </details>
     </div>
   );
 }

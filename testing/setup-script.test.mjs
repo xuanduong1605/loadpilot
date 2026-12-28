@@ -75,7 +75,7 @@ test('a cluster with a public certificate needs no CA', () => {
   for (const bad of [{ ...file, kubernetesToken: '' }, { ...file, extra: '1' }, { ...file, kubernetesUrl: 'http://a.example.com' }, { ...file, kubernetesCaData: '%%' }, { ...file, namespace: 'A B' }]) {
     assert.throws(() => load(bad), /incomplete/);
   }
-  assert.throws(() => load({ ...file, kubernetesCaData: Buffer.from('-----BEGIN PRIVATE KEY-----').toString('base64') }), /never private keys/);
+  assert.throws(() => load({ ...file, kubernetesCaData: Buffer.from('-----BEGIN PRIVATE KEY-----').toString('base64') }), /Private keys are not accepted/);
 });
 test('names and addresses that could change the command are rejected', () => {
   assert.throws(() => setupScript('shop; id', ORIGIN, 'posix'));

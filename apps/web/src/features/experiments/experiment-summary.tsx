@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { Icon } from '../../components/icon';
 import { ProfilePreview } from './profile-preview';
 import type { LoadProfile } from './load-profile';
 import type { ResourceCondition } from './slo-policy';
@@ -18,7 +17,6 @@ type SloSummaryProps = {
   throughputEmpty?: string;
   resources?: ResourceCondition[] | null;
   resourceEmpty?: string;
-  httpDefinition?: boolean;
   edit?: ReactNode;
 };
 
@@ -39,32 +37,31 @@ function TargetValue({ value, unit, operator = '≤', empty = 'Not set' }: Targe
 export function SloSummary({
   percentile, latency, errorRatio, ceiling = '≤',
   throughputKind, throughput, throughputOperator = '≥', throughputEmpty,
-  resources, resourceEmpty, httpDefinition, edit,
+  resources, resourceEmpty, edit,
 }: SloSummaryProps) {
   const ratio = asNumber(errorRatio);
   return (
-    <section className={styles.section} aria-label="SLO targets">
+    <section className={styles.section} aria-label="SLO">
       <div className={styles.sectionHead}>
         <div className={styles.sectionTitleRow}>
-          <Icon name="shield" width={16} height={16} />
-          <h3>SLO targets</h3>
+          <h3>SLO</h3>
         </div>
         {edit}
       </div>
       <div className={styles.sectionBody}>
         <dl className={styles.targets}>
           <div>
-            <dt><Icon name="clock" width={14} height={14} />{percentile ? `${percentile.toLowerCase()} latency` : 'Latency'}</dt>
+            <dt>{percentile ? `${percentile.toLowerCase()} latency` : 'Latency'}</dt>
             <dd><TargetValue value={percentile ? latency : undefined} unit="ms" operator={ceiling} empty={percentile ? undefined : 'Choose percentile'} /></dd>
           </div>
           <div>
-            <dt><Icon name="activity" width={14} height={14} />Max error rate</dt>
+            <dt>Max error rate</dt>
             <dd><TargetValue value={ratio === undefined ? undefined : Number((ratio * 100).toPrecision(15))} unit="%" operator={ceiling} /></dd>
           </div>
-          <div>
-            <dt><Icon name="chart" width={14} height={14} />{throughputKind === 'TOTAL' ? 'Total throughput' : throughputKind === 'SUCCESSFUL' ? 'Successful throughput' : 'HTTP throughput'}</dt>
-            <dd><TargetValue value={throughputKind ? throughput : undefined} unit="req/s" operator={throughputOperator} empty={throughputEmpty ?? 'Not configured'} /></dd>
-          </div>
+          {(throughputKind || throughputEmpty) && <div>
+            <dt>{throughputKind === 'SUCCESSFUL' ? 'Successful throughput' : 'Throughput'}</dt>
+            <dd><TargetValue value={throughputKind ? throughput : undefined} unit="req/s" operator={throughputOperator} empty={throughputEmpty} /></dd>
+          </div>}
         </dl>
 
         {(!!resources?.length || resourceEmpty) && (
@@ -73,28 +70,19 @@ export function SloSummary({
               const cpu = metric === 'CPU_USAGE_MILLICORES';
               return (
                 <div key={metric}>
-                  <dt>{cpu ? 'Target CPU usage' : 'Target memory working set'}</dt>
+                  <dt>{cpu ? 'Max CPU' : 'Max memory'}</dt>
                   <dd><TargetValue value={threshold} unit={cpu ? 'mCPU' : 'MiB'} operator={operator === 'LE' ? '≤' : operator} /></dd>
                 </div>
               );
             }) : resourceEmpty && (
               <div>
-                <dt>Target resource SLO</dt>
+                <dt>CPU and memory</dt>
                 <dd className={styles.unset}>{resourceEmpty}</dd>
               </div>
             )}
           </dl>
         )}
 
-        {(httpDefinition || !!resources?.length || ratio !== undefined) && (
-          <details className={styles.disclosure}>
-            <summary>How thresholds are evaluated</summary>
-            {ratio !== undefined && <p>Error ratio threshold: <code>{ratio}</code>.</p>}
-            {httpDefinition && <p>HTTP success means 200–399 without a transport error. Total throughput includes failed requests; script checks are evaluated separately.</p>}
-            {!!resources?.length && <p>Resource limits evaluate the peak container usage summed across Deployment pods during the measurement window.</p>}
-            <p>Missing required evidence yields Insufficient data.</p>
-          </details>
-        )}
       </div>
     </section>
   );
@@ -121,11 +109,10 @@ export function LoadSummary({ rows, profile, duration, warmup, edit }: {
   edit?: ReactNode;
 }) {
   return (
-    <section className={styles.section} aria-label="Load and measurement">
+    <section className={styles.section} aria-label="Load">
       <div className={styles.sectionHead}>
         <div className={styles.sectionTitleRow}>
-          <Icon name="chart" width={16} height={16} />
-          <h3>Load &amp; measurement</h3>
+          <h3>Load</h3>
         </div>
         {edit}
       </div>
@@ -138,9 +125,8 @@ export function LoadSummary({ rows, profile, duration, warmup, edit }: {
         </div>
         {!!profile?.stages.length && (
           <details className={styles.disclosure}>
-            <summary>Load stages ({profile.stages.length})</summary>
+            <summary>Load stages</summary>
             <ol>{profile.stages.map((stage, index) => <li key={index}>{stage.durationSeconds} s to {stage.targetRate} iter/s</li>)}</ol>
-            <p>Stages ramp from the preceding rate. Equal consecutive rates hold a plateau.</p>
           </details>
         )}
       </div>

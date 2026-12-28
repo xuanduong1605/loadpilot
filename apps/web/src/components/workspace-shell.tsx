@@ -21,31 +21,20 @@ const CommandPalette = dynamic(
 );
 
 type Destination = { href: string; label: string; icon: IconName };
-type NavGroup = { heading: string; items: Destination[] };
-
-const navGroups: NavGroup[] = [
-  {
-    heading: 'Workspace',
-    items: [
-      { href: '/', label: 'Dashboard', icon: 'grid' },
-      { href: '/targets/', label: 'Services', icon: 'server' },
-    ],
-  },
-  {
-    heading: 'Testing',
-    items: [
-      { href: '/scenarios/', label: 'Scripts', icon: 'scenarios' },
-      { href: '/experiments/', label: 'Experiments', icon: 'experiments' },
-      { href: '/comparisons/', label: 'Compare & Export', icon: 'compare' },
-    ],
-  },
-  {
-    heading: 'Tools',
-    items: [
-      { href: '/assistant/', label: 'Assistant', icon: 'message' },
-      { href: '/settings/', label: 'Settings', icon: 'settings' },
-    ],
-  },
+const navGroups: Destination[][] = [
+  [
+    { href: '/', label: 'Dashboard', icon: 'grid' },
+    { href: '/targets/', label: 'Services', icon: 'server' },
+  ],
+  [
+    { href: '/scenarios/', label: 'Scripts', icon: 'scenarios' },
+    { href: '/experiments/', label: 'Experiments', icon: 'experiments' },
+    { href: '/comparisons/', label: 'Compare', icon: 'compare' },
+  ],
+  [
+    { href: '/assistant/', label: 'Assistant', icon: 'message' },
+    { href: '/settings/', label: 'Settings', icon: 'settings' },
+  ],
 ];
 
 const wideScreen = '(min-width: 1000px)';
@@ -80,7 +69,6 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
   const router = useRouter();
   const wide = useSyncExternalStore(subscribeToScreen, () => window.matchMedia(wideScreen).matches, () => true);
   const {
-    systems,
     projects,
     selectedProjectNamespace,
     selectedProject,
@@ -210,7 +198,6 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
               aria-haspopup="listbox"
               aria-expanded={pickerOpen}
               aria-label="Select active project"
-              title="Switch or manage projects"
               data-active={onProjectsPage ? 'true' : undefined}
               onClick={() => setPickerOpen(open => !open)}
             >
@@ -229,7 +216,6 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
                 <div className={styles.systemMenuList} role="listbox" aria-label="Projects">
                   {projects.map(project => {
                     const selected = selectedProjectNamespace === project.namespace;
-                    const count = project.services.length;
                     return (
                       <button
                         key={project.namespace}
@@ -249,11 +235,7 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
                       >
                         <span className={styles.systemOptionText}>
                           <strong>{project.name}</strong>
-                          <small>
-                            {count} {count === 1 ? 'service' : 'services'}
-                            {project.name !== project.namespace ? ` · ${project.namespace}` : ''}
-                            {project.productionLocked ? ' · Production lock' : ''}
-                          </small>
+                          {project.productionLocked && <small>Production lock</small>}
                         </span>
                         {selected && <Icon name="check" width={14} height={14} className={styles.systemCheck} />}
                       </button>
@@ -276,7 +258,6 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
                     >
                       <span className={styles.systemOptionText}>
                         <strong>All projects</strong>
-                        <small>{systems.length} {systems.length === 1 ? 'service' : 'services'} total</small>
                       </span>
                       {selectedProjectNamespace === 'all' && <Icon name="check" width={14} height={14} className={styles.systemCheck} />}
                     </button>
@@ -302,11 +283,12 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
         <button
           type="button"
           className={styles.searchTrigger}
-          aria-label="Open command search (Ctrl+K)"
+          aria-label="Search (Ctrl+K)"
+          title="Search (Ctrl+K)"
           onClick={() => setPaletteOpen(true)}
         >
           <Icon name="search" width={15} height={15} />
-          <span className={styles.searchLabel}>Search resources, runs, pages…</span>
+          <span className={styles.searchLabel}>Search</span>
         </button>
 
         <div className={styles.accountArea}>
@@ -315,10 +297,10 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
               id="assistant-dock-toggle"
               type="button"
               className={styles.assistantToggle}
-              aria-label={chatOpen ? 'Close AI Assistant side panel' : 'Open AI Assistant side panel'}
+              aria-label={chatOpen ? 'Close Assistant' : 'Open Assistant'}
               aria-pressed={chatOpen}
               aria-controls={dock.visible ? 'assistant-dock-panel' : undefined}
-              title="Toggle AI Assistant (Ctrl+I)"
+              title="Assistant (Ctrl+I)"
               onClick={() => { if (dock.visible && !chatOpen) dock.setMode('chat'); else dock.toggle(); }}
             >
               <Icon name="panelRight" width={15} height={15} />
@@ -349,12 +331,8 @@ function WorkspaceShellInner({ children, account }: { children: React.ReactNode;
         >
           <div className={styles.sidebarControls}>
             <nav id="workspace-navigation" aria-label="Workspace">
-              {navGroups.map((group, index) => (
-                <div key={group.heading} className={styles.navSection}>
-                  {index > 0 && <div className={styles.navDivider} role="separator" />}
-                  <div className={styles.navHeading}>{group.heading}</div>
-                  <div className={styles.navGroup}>{group.items.map(renderLink)}</div>
-                </div>
+              {navGroups.map(group => (
+                <div key={group[0].href} className={styles.navGroup}>{group.map(renderLink)}</div>
               ))}
             </nav>
           </div>

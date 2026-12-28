@@ -2,6 +2,9 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import rowLink from '../../components/row-link.module.css';
+import { Skeleton } from '../../components/skeleton';
+import { useQueryState } from '../../lib/query-state';
 import { api } from '../../lib/api';
 import { formatRelativeTime } from '../../lib/format';
 import { Button, Notice } from '../../components/form-controls';
@@ -14,10 +17,12 @@ type Scripts = { items: { id: string; name: string; latestVersion: number; creat
 
 export function ScriptLibrary() {
   const [data, setData] = useState<Scripts>();
-  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useQueryState('page', '1');
+  const offset = Math.max(0, (Number.parseInt(page, 10) || 1) - 1) * 12;
+  const setOffset = (next: number) => setPage(String(next / 12 + 1));
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState('');
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useQueryState('q');
 
   useEffect(() => {
     let active = true;
@@ -26,7 +31,7 @@ export function ScriptLibrary() {
     setError('');
     void api<Scripts>('/api/scenarios?offset=' + offset + '&limit=12', { signal: controller.signal })
       .then(value => { if (active) setData(value); })
-      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : 'Cannot load saved scripts.'); });
+      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : 'Cannot load scripts.'); });
     return () => { active = false; controller.abort(); };
   }, [offset, retry]);
 
@@ -37,88 +42,64 @@ export function ScriptLibrary() {
   return <>
     <PageHeading
       title="Scripts"
-      actions={
+      actions={!data?.items.length ? undefined : (
         <>
           <Link href="/scenarios/editor/?ai=1" className={`${controls.button} ${controls.secondary}`}>
-            <Icon name="sparkles" width={15} height={15} />Draft with AI
+            Draft with AI
           </Link>
-          <Link href="/scenarios/editor/" className={controls.button}>
-            <Icon name="plus" width={15} height={15} />New script
-          </Link>
+          <Link href="/scenarios/editor/" className={controls.button}>New script</Link>
         </>
-      }
+      )}
     />
 
     {error && (
       <div className={styles.errorStack}>
         <Notice title="Cannot load scripts" tone="error">{error}</Notice>
-        <div><Button onClick={() => setRetry(value => value + 1)}>Retry list</Button></div>
+        <div><Button onClick={() => setRetry(value => value + 1)}>Try again</Button></div>
       </div>
     )}
 
-    {loading && (
-      <section className={styles.libraryPanel} aria-label="Loading saved scripts">
-        <div className={styles.skeletonList} role="status" aria-label="Loading saved scripts">
-          <span className={styles.skeletonRow} />
-          <span className={styles.skeletonRow} />
-          <span className={styles.skeletonRow} />
-        </div>
-      </section>
-    )}
+    {loading && <Skeleton label="Loading scripts" height={48} />}
 
     {data && (
       <>
         {data.items.length > 0 ? (
           <section className={styles.libraryPanel} aria-label="Saved scripts">
-            <div className={styles.toolbar}>
-              <label className={styles.search}>
-                <Icon name="search" width={15} height={15} />
-                <span className={styles.srOnly}>Search scripts on this page</span>
-                <input
-                  type="search"
-                  value={query}
-                  onChange={event => setQuery(event.target.value)}
-                  placeholder="Search scripts…"
-                />
-              </label>
-              {query && (
-                <button type="button" className={styles.clearBtn} onClick={() => setQuery('')}>
-                  Clear
-                </button>
-              )}
-              <div className={styles.toolbarRight}>
-                <span className={styles.countNote} role="status">
-                  {query
-                    ? `${filtered.length} of ${data.items.length}`
-                    : `${data.total} ${data.total === 1 ? 'script' : 'scripts'}`}
-                </span>
-                <Button variant="secondary" disabled={loading} onClick={() => setRetry(value => value + 1)} aria-label="Refresh scripts">
-                  <Icon name="refresh" width={14} height={14} />Refresh
-                </Button>
+            {(data.items.length > 5 || query) && (
+              <div className={styles.toolbar}>
+                <label className={styles.search}>
+                  <Icon name="search" width={15} height={15} />
+                  <input
+                    type="search"
+                    aria-label="Search scripts"
+                    value={query}
+                    onChange={event => setQuery(event.target.value)}
+                    placeholder="Search scripts"
+                  />
+                </label>
               </div>
-            </div>
+            )}
 
             {filtered.length > 0 ? (
-              <div className={styles.tableScroll} role="region" aria-label="Saved scripts table" tabIndex={0}>
                 <table className={styles.table}>
                   <thead>
                     <tr>
                       <th scope="col">Script</th>
                       <th scope="col" className={styles.actionCell}>Last edited</th>
+                      <th className={styles.chevronCell}><span className={styles.srOnly}>Open</span></th>
                     </tr>
                   </thead>
                   <tbody>
                     {filtered.map(item => {
                       const editedAt = item.updatedAt ?? item.createdAt;
                       return (
-                        <tr key={item.id}>
+                        <tr key={item.id} className={rowLink.row}>
                           <th scope="row">
                             <Link
-                              className={styles.scriptIdentity}
+                              className={`${styles.scriptIdentity} ${rowLink.link}`}
                               href={'/scenarios/editor/?id=' + encodeURIComponent(item.id)}
                             >
-                              <span className={styles.scriptIcon}><Icon name="scenarios" width={16} height={16} /></span>
-                              <strong>{item.name}</strong>
+                              {item.name}
                             </Link>
                           </th>
                           <td className={styles.actionCell}>
@@ -127,15 +108,15 @@ export function ScriptLibrary() {
                                 {formatRelativeTime(editedAt)}
                               </time>
                             ) : (
-                              <span>—</span>
+                              <span>Unknown</span>
                             )}
                           </td>
+                          <td className={styles.chevronCell}><Icon name="chevron" width={16} height={16} className={rowLink.chevron} /></td>
                         </tr>
                       );
                     })}
                   </tbody>
                 </table>
-              </div>
             ) : (
               <div className={styles.emptyInline}>
                 <p>No scripts match “{query}”.</p>
@@ -146,14 +127,13 @@ export function ScriptLibrary() {
         ) : (
           <section className={styles.emptyPanel}>
             <h2>{offset ? 'No scripts on this page' : 'No scripts yet'}</h2>
-            <p>{offset ? 'Return to the previous page.' : 'Create a k6 script or draft one with AI.'}</p>
             {!offset && (
               <div className={styles.actions}>
                 <Link href="/scenarios/editor/" className={controls.button}>
-                  <Icon name="plus" width={15} height={15} />Create script
+                  New script
                 </Link>
                 <Link href="/scenarios/editor/?ai=1" className={`${controls.button} ${controls.secondary}`}>
-                  <Icon name="sparkles" width={15} height={15} />Draft with AI
+                  Draft with AI
                 </Link>
               </div>
             )}
@@ -162,9 +142,9 @@ export function ScriptLibrary() {
 
         {(offset > 0 || data.total > 12) && (
           <div className={styles.pagination}>
-            <Button variant="secondary" disabled={!offset} onClick={() => setOffset(value => Math.max(0, value - 12))}>Previous</Button>
-            <span>Page {Math.floor(offset / 12) + 1} · {data.total} total</span>
-            <Button variant="secondary" disabled={offset + 12 >= data.total} onClick={() => setOffset(value => value + 12)}>Next</Button>
+            <Button variant="secondary" disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 12))}>Previous</Button>
+            <span>Page {Math.floor(offset / 12) + 1} of {Math.ceil(data.total / 12)}</span>
+            <Button variant="secondary" disabled={offset + 12 >= data.total} onClick={() => setOffset(offset + 12)}>Next</Button>
           </div>
         )}
       </>

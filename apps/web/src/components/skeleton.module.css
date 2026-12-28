@@ -1,0 +1,24 @@
+.skeleton {
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 0 18px;
+}
+
+.row + .row { border-top: 1px solid var(--line-subtle); }
+
+.row span {
+  height: 12px;
+  width: 32%;
+  border-radius: var(--radius-sm);
+  background: var(--surface-hover);
+}
+
+.row span:last-child { width: 12%; }

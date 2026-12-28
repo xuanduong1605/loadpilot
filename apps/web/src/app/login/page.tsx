@@ -4,7 +4,7 @@ import { ThemeToggle } from '../../components/theme-toggle';
 import { LoginForm } from '../../features/access/login-form';
 import styles from '../../features/access/login.module.css';
 
-export const metadata: Metadata = { title: 'Sign in | Loadpilot' };
+export const metadata: Metadata = { title: 'Sign in' };
 
 export default function LoginPage() {
   return (

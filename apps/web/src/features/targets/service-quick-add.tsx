@@ -4,8 +4,9 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Button, Notice, TextField } from '../../components/form-controls';
 import formStyles from '../../components/form-controls.module.css';
-import { StatusBadge } from '../../components/console-ui';
+import { HelpTip } from '../../components/help-tip';
 import { Icon } from '../../components/icon';
+import { Skeleton } from '../../components/skeleton';
 import { useSystemScope } from '../../components/system-scope';
 import { api, mutate } from '../../lib/api';
 import { saveProjectMeta } from '../projects/project-store';
@@ -13,6 +14,7 @@ import type { ConnectionPolicy } from './connection-types';
 import { isDnsLabel, isDnsSubdomain, validateEndpointUrl } from './registration-validation';
 import type { Target, TargetInput } from './types';
 import styles from './service-quick-add.module.css';
+import { cleanUserMessage } from '../../lib/user-errors';
 
 type DiscoveredService = {
   serviceName: string;
@@ -53,15 +55,32 @@ function matchDeploymentForService(
   return deployments.find(dep => dep.name === svc.serviceName);
 }
 
-export function ServiceQuickAdd({
-  initialProject,
-  onSaved,
-  onCancel,
-}: {
+type QuickAddProps = {
   initialProject?: string | null;
   onSaved: (target: Target, check: boolean) => void;
   onCancel: () => void;
-}) {
+};
+
+/** The form starts after the projects are known, so its defaults never change under the user. */
+export function ServiceQuickAdd(props: QuickAddProps) {
+  const { projects, loading, error, refresh } = useSystemScope();
+  if (loading && projects.length === 0) return <Skeleton label="Loading projects" rows={4} height={96} />;
+  if (error && projects.length === 0) {
+    return (
+      <Notice title="Cannot load projects" tone="error">
+        <p>{error}</p>
+        <Button variant="secondary" onClick={refresh}>Try again</Button>
+      </Notice>
+    );
+  }
+  return <QuickAddForm {...props} />;
+}
+
+function QuickAddForm({
+  initialProject,
+  onSaved,
+  onCancel,
+}: QuickAddProps) {
   const { projects, selectedProjectNamespace } = useSystemScope();
 
   const defaultNs =
@@ -89,6 +108,7 @@ export function ServiceQuickAdd({
   const [selectedEndpoint, setSelectedEndpoint] = useState('');
 
   const [policy, setPolicy] = useState<ConnectionPolicy>();
+  const [policyFailed, setPolicyFailed] = useState(false);
 
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -105,7 +125,7 @@ export function ServiceQuickAdd({
     const controller = new AbortController();
     void api<ConnectionPolicy>('/api/integrations/config', { signal: controller.signal })
       .then(cfg => { if (active) setPolicy(cfg); })
-      .catch(() => {});
+      .catch(() => { if (active) setPolicyFailed(true); });
     return () => { active = false; controller.abort(); };
   }, []);
 
@@ -132,7 +152,7 @@ export function ServiceQuickAdd({
       return;
     }
     if (!projectHasCluster && !seedTargetId) {
-      if (mode === 'manual') setDiscoveryNote('Connect this project to a cluster to discover services.');
+      if (mode === 'manual') setDiscoveryNote('Connect the cluster first.');
       return;
     }
 
@@ -146,15 +166,15 @@ export function ServiceQuickAdd({
       if (signal?.aborted) return;
       setDiscovery(result);
       if (result.status.state !== 'READY') {
-        if (mode === 'manual') setDiscoveryNote(result.status.message || 'Could not discover services from cluster.');
+        if (mode === 'manual') setDiscoveryNote(cleanUserMessage(result.status.message, 'Cannot find services in the cluster.'));
       } else if (result.services.length === 0 && mode === 'manual') {
-        setDiscoveryNote(`No TCP core/v1 Services found in namespace ${namespace}.`);
+        setDiscoveryNote(`No services found in ${namespace}.`);
       } else {
         setDiscoveryNote('');
       }
     } catch (reason) {
       if (mode === 'manual' && !signal?.aborted) {
-        setDiscoveryNote(reason instanceof Error ? reason.message : 'Service discovery failed.');
+        setDiscoveryNote(reason instanceof Error ? reason.message : 'Cannot find services in the cluster.');
       }
     } finally {
       if (!signal?.aborted) setDiscovering(false);
@@ -209,7 +229,7 @@ export function ServiceQuickAdd({
     if (!name.trim()) return 'Enter a service name.';
     if (!namespace || !isDnsLabel(namespace)) return 'Choose a project or enter a valid lowercase Kubernetes namespace.';
     const urlCheck = validateEndpointUrl(baseUrl.trim(), { requireTls: false, allowedOrigins: policy?.allowedOrigins });
-    if (!urlCheck.valid) return `API base URL: ${urlCheck.error ?? 'Enter a valid http:// or https:// URL.'}`;
+    if (!urlCheck.valid) return `Service URL: ${urlCheck.error ?? 'Enter a valid http:// or https:// URL.'}`;
     if (!deployment.trim() || !isDnsSubdomain(deployment.trim())) return 'Enter a valid Kubernetes Deployment name.';
     if (!container.trim() || !isDnsLabel(container.trim())) return 'Enter a valid container name (lowercase letters, digits, hyphens).';
     return null;
@@ -242,7 +262,7 @@ export function ServiceQuickAdd({
       window.dispatchEvent(new Event('loadpilot:projects-changed'));
       onSaved(saved, projectHasCluster);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not save this service.');
+      setError(reason instanceof Error ? reason.message : 'Cannot save this service.');
     } finally {
       setPending(false);
     }
@@ -268,18 +288,10 @@ export function ServiceQuickAdd({
         </section>
       )}
       <section className={styles.card}>
-        <div className={styles.cardHead}>
-          <div className={styles.cardTitle}>
-            <Icon name="server" width={15} height={15} />
-            <h2>Service workload</h2>
-          </div>
-          {isProd && <StatusBadge tone="warning">Production lock</StatusBadge>}
-        </div>
-
         <div className={styles.cardBody}>
           <div className={styles.row2}>
             <div className={styles.selectField}>
-              <label htmlFor="service-project">Project (Namespace) *</label>
+              <label htmlFor="service-project">Project</label>
               <select
                 id="service-project"
                 value={projectChoice}
@@ -296,28 +308,28 @@ export function ServiceQuickAdd({
                     {project.name === project.namespace ? project.namespace : `${project.name} (${project.namespace})`}
                   </option>
                 ))}
-                <option value="__new__">+ New project namespace…</option>
+                <option value="__new__">New project</option>
               </select>
             </div>
 
             {projectChoice === '__new__' ? (
               <TextField
                 id="service-new-namespace"
-                label="New namespace *"
+                label="Namespace"
                 required
                 maxLength={63}
                 value={customNamespace}
-                placeholder="e.g. loadpilot-lab"
+                placeholder="loadpilot-lab"
                 onChange={event => { setCustomNamespace(event.target.value); setError(''); }}
               />
             ) : (
               <TextField
                 id="service-name"
-                label="Service name *"
+                label="Name"
                 required
                 maxLength={100}
                 value={name}
-                placeholder="e.g. order-api"
+                placeholder="order-api"
                 onChange={event => { setName(event.target.value); setError(''); }}
               />
             )}
@@ -328,34 +340,34 @@ export function ServiceQuickAdd({
               <div className={styles.row2}>
                 <TextField
                   id="service-name"
-                  label="Service name *"
+                  label="Name"
                   required
                   maxLength={100}
                   value={name}
-                  placeholder="e.g. catalog-api"
+                  placeholder="catalog-api"
                   onChange={event => { setName(event.target.value); setError(''); }}
                 />
                 <TextField
                   id="project-new-default-url"
-                  label="Project default URL (optional)"
+                  label="Default service URL"
                   type="url"
                   maxLength={2048}
                   value={newProjectDefaultUrl}
-                  placeholder="e.g. http://shop-gateway.loadpilot-lab.svc.cluster.local:8080"
+                  placeholder="http://shop-gateway.loadpilot-lab.svc.cluster.local:8080"
                   onChange={event => setNewProjectDefaultUrl(event.target.value)}
                 />
               </div>
+              <div className={styles.checkLine}>
               <label className={styles.checkRow}>
                 <input
                   type="checkbox"
                   checked={newProjectProdLock}
                   onChange={event => setNewProjectProdLock(event.target.checked)}
                 />
-                <span>
-                  <strong>Production safety lock</strong>
-                  <small>Requires explicit authorization before running load against this project.</small>
-                </span>
+                <span>Production lock</span>
               </label>
+              <HelpTip label="Production lock">Load tests on this project need extra approval.</HelpTip>
+              </div>
             </>
           )}
 
@@ -363,33 +375,34 @@ export function ServiceQuickAdd({
           {(hasSuggestions || projectHasCluster || seedTargetId) && (
             <div className={styles.discoverBox}>
               <div className={styles.discoverHead}>
-                <label htmlFor="service-discovered-url">Target endpoint (auto-suggested)</label>
+                <label htmlFor="service-discovered-url">Services in the cluster</label>
                 <button
                   type="button"
                   className={styles.discoverBtn}
                   disabled={discovering}
                   onClick={() => void discoverFromCluster('manual')}
                 >
-                  <Icon name="refresh" width={13} height={13} />
-                  {discovering ? 'Discovering…' : 'Discover cluster services'}
+
+                  {discovering ? 'Finding…' : 'Find services'}
                 </button>
               </div>
-              {hasSuggestions && (
+              {(hasSuggestions || discovering) && (
                 <select
+                  disabled={!hasSuggestions}
                   id="service-discovered-url"
                   className={styles.discoverSelect}
                   value={selectedEndpoint}
                   onChange={event => onSelectDiscoveredEndpoint(event.target.value)}
                 >
-                  <option value="">Choose a discovered Kubernetes Service or enter URL below…</option>
+                  <option value="">Choose a service</option>
                   {projectDefaultUrl && (
                     <option value="__project_default__">
-                      Project default · {projectDefaultUrl}
+                      Project default: {projectDefaultUrl}
                     </option>
                   )}
                   {discoveredServices.map(svc => (
                     <option key={`${svc.serviceName}:${svc.port}`} value={`${svc.serviceName}:${svc.port}`}>
-                      {svc.serviceName}{svc.portName ? ` (${svc.portName})` : ''} · {svc.url}
+                      {svc.serviceName}, port {svc.port}
                     </option>
                   ))}
                 </select>
@@ -400,17 +413,13 @@ export function ServiceQuickAdd({
 
           <TextField
             id="service-url"
-            label="API base URL *"
+            label="Service URL"
             type="url"
             required
             maxLength={2048}
             value={baseUrl}
             placeholder="http://catalog-service.loadpilot-lab.svc.cluster.local:8080"
-            hint={
-              projectDefaultUrl && baseUrl === projectDefaultUrl
-                ? 'From project default.'
-                : 'Injected as __ENV.TARGET_URL in k6 scripts.'
-            }
+            hint="Load tests send requests here. Scripts read it as __ENV.TARGET_URL."
             onChange={event => {
               setBaseUrl(event.target.value);
               setUserEditedUrl(true);
@@ -419,11 +428,12 @@ export function ServiceQuickAdd({
             }}
           />
 
-          {policy && policy.allowedOrigins.length > 0 && (
-            <details className={styles.inlineDisclosure}>
-              <summary>Allowed origins ({policy.allowedOrigins.length})</summary>
+          {/* Invisible until the list arrives, so the fields below do not move. */}
+          {(policy ? policy.allowedOrigins.length > 0 : !policyFailed) && (
+            <details className={styles.inlineDisclosure} style={policy ? undefined : { visibility: 'hidden' }}>
+              <summary>Allowed addresses</summary>
               <div className={styles.originList}>
-                {policy.allowedOrigins.map(origin => (
+                {policy?.allowedOrigins.map(origin => (
                   <button
                     key={origin}
                     type="button"
@@ -440,20 +450,20 @@ export function ServiceQuickAdd({
           <div className={styles.row2}>
             <TextField
               id="service-deployment"
-              label="Deployment *"
+              label="Deployment"
               required
               maxLength={253}
               value={deployment}
-              placeholder="e.g. catalog-service"
+              placeholder="catalog-service"
               onChange={event => { setDeployment(event.target.value); setError(''); }}
             />
             <TextField
               id="service-container"
-              label="Container *"
+              label="Container"
               required
               maxLength={63}
               value={container}
-              placeholder="e.g. catalog"
+              placeholder="catalog"
               onChange={event => { setContainer(event.target.value); setError(''); }}
             />
           </div>

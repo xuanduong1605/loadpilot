@@ -2,7 +2,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 2px 6px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--line-subtle);
   margin-bottom: 20px;
 }
 
@@ -28,7 +28,6 @@
 .navigation a[aria-current='page'] {
   border-bottom-color: var(--primary);
   color: var(--primary);
-  font-weight: 600;
 }
 
 @media (max-width: 600px) {

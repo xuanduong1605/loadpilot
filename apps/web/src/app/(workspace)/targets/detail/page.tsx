@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { TargetDetail } from '../../../../features/targets/target-detail';
 
-export const metadata: Metadata = { title: 'Service details | Loadpilot' };
+export const metadata: Metadata = { title: 'Service' };
 
 export default function TargetDetailPage() {
   return <TargetDetail />;

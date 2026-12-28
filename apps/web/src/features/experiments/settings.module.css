@@ -1,74 +1,30 @@
 .stepperBar {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  margin: 0 0 18px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  margin: 0 0 20px;
 }
 
 .stepPill {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-height: 38px;
-  padding: 6px 11px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--text-control);
-  text-align: left;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: 500 var(--text-control) var(--font-sans);
   cursor: pointer;
-  min-width: 0;
 }
 
-.stepPill:hover:not([aria-current='step']) {
-  background: var(--surface-hover);
-  border-color: var(--line-strong);
-}
+/* Holds the place of the check mark, so the steps do not move when one is done. */
+.stepMark { width: 14px; }
 
-.stepPill[aria-current='step'] {
-  background: var(--action);
-  color: var(--action-ink);
-  border-color: var(--action);
-  font-weight: 600;
-}
+.stepPill:hover { color: var(--ink); }
 
-.stepIndex {
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 1px solid currentColor;
-  font: 600 var(--text-micro)/1 var(--font-sans);
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-}
-
-.stepPill[data-complete='true']:not([aria-current='step']) {
-  border-color: var(--success-border);
-  color: var(--ink);
-}
-
-.stepPill[data-complete='true']:not([aria-current='step']) .stepIndex {
-  background: var(--success-soft);
-  border-color: var(--success);
-  color: var(--success);
-}
-
-.stepLabel {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.builderGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 348px;
-  gap: 20px;
-  align-items: start;
-}
+.stepPill[aria-current='step'] { border-color: var(--primary); color: var(--primary); }
 
 .builderSingle {
   display: grid;
@@ -77,41 +33,20 @@
 }
 
 .builderMain { display: grid; gap: 16px; min-width: 0; }
-.builderAside {
-  position: sticky;
-  top: 64px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
-  min-width: 0;
-  max-height: calc(100dvh - 80px);
-  overflow-y: auto;
-  scrollbar-color: var(--line-strong) transparent;
-}
-
 /* Un-nested starter preset strip */
 .presetBar {
   display: grid;
   gap: 8px;
 }
 
-.presetHeader {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 12px;
-}
-
-.presetHeader strong { font-size: var(--text-metadata); font-weight: 600; color: var(--muted); }
 .presetButtons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 
 .presetBtn {
   display: grid;
   align-content: start;
   gap: 3px;
-  padding: 11px 13px;
-  border: 1px solid var(--line);
+  padding: 8px 13px;
+  border: 1px solid transparent;
   border-radius: var(--radius-lg);
   background: var(--surface);
   color: var(--ink);
@@ -164,11 +99,11 @@
 .form {
   min-width: 0;
   max-width: none;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
-  overflow: hidden;
+  /* Clip, not hidden: hidden would stop the step buttons from sticking. */
+  overflow: clip;
 }
 
 .form.reviewForm {
@@ -189,28 +124,7 @@
   white-space: nowrap;
 }
 
-.stepTitleRow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 14px;
-  padding: 12px 18px;
-  background: var(--surface-subtle);
-  border-bottom: 1px solid var(--line-subtle);
-}
 
-.stepTitleLeft {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.stepTitleLeft svg { color: var(--muted); }
-.stepHeading { margin: 0; font-size: var(--text-subheading); font-weight: 600; scroll-margin-top: 72px; }
-.stepHeading:focus { outline: none; }
-.stepCounter { font: 500 var(--text-metadata) var(--font-sans); font-variant-numeric: tabular-nums; color: var(--muted); }
 
 .formBody {
   padding: 18px;
@@ -240,8 +154,8 @@
 .fields select {
   min-width: 0;
   width: 100%;
-  min-height: 38px;
-  padding: 8px 11px;
+  min-height: 36px;
+  padding: 6px 11px;
   border: 1px solid var(--line-control);
   border-radius: var(--radius-md);
   background: var(--chrome);
@@ -259,30 +173,17 @@
   min-width: 0;
 }
 
-.subGroup + .subGroup {
-  padding-top: 16px;
-  border-top: 1px solid var(--line-subtle);
-}
+.subGroup + .subGroup { margin-top: 10px; }
 
 .subGroup h3 { margin: 0; font-size: var(--text-control); font-weight: 600; color: var(--ink); }
-.subGroupHead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .boundFields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; align-items: start; }
 .boundFields3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 16px; align-items: start; }
+.loadFields { align-items: end; }
 .boundFields > p { grid-column: 1 / -1; margin: 0; }
 .selectField { display: grid; align-content: start; gap: 6px; min-width: 0; }
 .selectField label { font-size: var(--text-control); font-weight: 500; color: var(--ink); }
 
-.selectionPreview {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 16px;
-  padding: 10px 14px;
-  border: 1px solid var(--line-subtle);
-  border-radius: var(--radius-md);
-  background: var(--surface-subtle);
-}
+.selectionPreview { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-width: 0; color: var(--muted); font-size: var(--text-control); }
 
 .selectionPreview strong { display: block; font-size: var(--text-control); color: var(--ink); }
 .previewBadges { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -291,11 +192,6 @@
 .inlineLink { display: inline-flex; align-items: center; gap: 5px; color: var(--primary); font-size: var(--text-metadata); font-weight: 600; text-decoration: none; }
 .inlineLink:hover { color: var(--primary-hover); text-decoration: underline; text-underline-offset: 3px; }
 
-.inlineDisclosure {
-  padding-top: 12px;
-  border-top: 1px solid var(--line-subtle);
-}
-
 .inlineDisclosure summary { cursor: pointer; font-size: var(--text-metadata); font-weight: 500; color: var(--muted); padding: 2px 0; }
 .inlineDisclosure summary:hover { color: var(--ink); }
 .inlineDisclosure p { margin: 8px 0 0; font-size: var(--text-metadata); color: var(--muted); }
@@ -303,7 +199,7 @@
 
 .livePreviewBox {
   padding: 12px 14px;
-  border: 1px solid var(--line-subtle);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: var(--surface-subtle);
 }
@@ -313,61 +209,55 @@
 .stagesBlock {
   display: grid;
   gap: 12px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line-subtle);
 }
 
 .stagesHeader { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 16px; }
-.stagesHeader h3 { margin: 0 0 3px; font-size: var(--text-control); }
-.stagesHeader p { margin: 0; font-size: var(--text-metadata); color: var(--muted); max-width: 60ch; }
+.stagesHeader h3 { margin: 0; font-size: var(--text-control); }
+.stagesHeader p { margin: 0; font-size: var(--text-metadata); color: var(--muted); }
 .stageSumMeta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.stageList { display: grid; gap: 10px; }
+.stageList { display: grid; gap: 8px; }
 
 .stageRow {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto;
-  gap: 10px 12px;
-  align-items: end;
-  padding: 12px;
-  border: 1px solid var(--line-subtle);
-  border-radius: var(--radius-md);
-  background: var(--surface-subtle);
-}
-
-.stageBadge {
-  align-self: center;
-  padding: 3px 8px;
-  border-radius: var(--radius-sm);
-  background: var(--primary-soft);
-  color: var(--primary);
-  font: 600 var(--text-metadata) var(--font-sans);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.removeStage { min-height: 38px; }
-
-.mathPill {
-  display: inline-flex;
+  grid-template-columns: 40px minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 12px;
   align-items: center;
-  padding: 2px 9px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line-control);
-  background: var(--surface-subtle);
-  color: var(--muted);
-  font: 500 var(--text-metadata)/1.5 var(--font-sans);
-  font-variant-numeric: tabular-nums;
+  font-size: var(--text-control);
 }
 
-.mathPill[data-tone='success'] { background: var(--success-soft); border-color: var(--success-border); color: var(--success); }
-.mathPill[data-tone='warning'] { background: var(--warning-soft); border-color: var(--warning-border); color: var(--warning); }
-.mathPill[data-tone='danger'] { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger); }
+/* The column headings name these inputs on screen. */
+.stageRow label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.stageRow > div { gap: 0; }
+
+.stageHead {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) minmax(0, 1fr) 84px;
+  gap: 12px;
+  font-size: var(--text-control);
+  font-weight: 500;
+}
+.stageRow > button { width: 84px; }
+
+.loadColumns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+  gap: 24px 28px;
+  align-items: start;
+}
+.loadSide { display: grid; gap: 18px; min-width: 0; }
+
 
 .profilePreview { min-width: 0; width: 100%; margin: 14px 0; }
 .profilePreview figcaption { color: var(--ink); font-size: var(--text-metadata); font-weight: 500; }
 .profilePreview p { margin: 4px 0 0; font-size: var(--text-metadata); color: var(--muted); }
 .profileSvg { display: block; width: 100%; height: auto; max-width: 100%; }
-.profileAxis { font-family: var(--mono); font-size: var(--text-micro); }
+.profileAxis { font-family: var(--font-sans); font-size: var(--text-micro); }
 .form + .form { margin-top: 18px; }
 
 .source {
@@ -375,7 +265,7 @@
   overflow-wrap: anywhere;
   padding: 14px;
   margin: 0;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: var(--chrome);
   font-size: var(--text-code);
@@ -383,20 +273,8 @@
 
 .form label { overflow-wrap: anywhere; }
 
-.reviewActionBar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px 20px;
-  padding: 16px 18px;
-  border: 1px solid var(--primary);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
-}
+.reviewActionBar { display: flex; justify-content: flex-end; }
 
-.reviewActionBar strong { display: block; font-size: var(--text-subheading); color: var(--ink); }
 
 .stepActions {
   display: flex;
@@ -404,13 +282,17 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  border-top: 1px solid var(--line-subtle);
   padding: 14px 18px;
-  background: var(--surface-subtle);
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: var(--surface);
 }
+/* Keeps a focused control clear of the sticky buttons. */
+.formBody :is(input, select, button, summary, a) { scroll-margin-bottom: 84px; }
 
 .form.reviewForm .stepActions {
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-lg);
   margin-top: 18px;
 }
@@ -418,119 +300,11 @@
 .stepActionRight { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 
 /* Sticky Blueprint Rail */
-.blueprintCard {
-  min-width: 0;
-  max-width: 100%;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  overflow: hidden;
-  box-shadow: var(--shadow-sm);
-}
 
-.blueprintHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 11px 16px;
-  background: var(--surface-subtle);
-  border-bottom: 1px solid var(--line-subtle);
-}
-
-.blueprintTitle {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.blueprintTitle svg { color: var(--muted); }
-.blueprintHead h3 { margin: 0; font-size: var(--text-control); font-weight: 600; }
-
-.blueprintList { display: grid; padding: 2px 0; }
-
-.blueprintItem {
-  display: grid;
-  gap: 2px;
-  width: 100%;
-  padding: 9px 16px;
-  border: 0;
-  border-bottom: 1px solid var(--line-subtle);
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-  font: inherit;
-}
-
-.blueprintItem:last-child { border-bottom: 0; }
-.blueprintItem:hover { background: var(--surface-hover); }
-.blueprintKey { font-size: var(--text-metadata); color: var(--muted); }
-.blueprintVal {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-control);
-  font-weight: 500;
-  color: var(--ink);
-  overflow-wrap: anywhere;
-  font-variant-numeric: tabular-nums;
-}
-
-.unsetText { color: var(--muted); font-weight: 400; }
-
-.blueprintTag {
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  font: 500 var(--text-micro)/1.4 var(--font-sans);
-  background: var(--warning-soft);
-  color: var(--warning);
-}
-
-.blueprintTag[data-approved='true'] { background: var(--success-soft); color: var(--success); }
-
-.blueprintActions {
-  padding: 12px 16px;
-  border-top: 1px solid var(--line-subtle);
-  background: var(--surface-subtle);
-  display: grid;
-  gap: 6px;
-}
-
-.blueprintHint {
-  font-size: var(--text-metadata);
-  color: var(--muted);
-}
 
 .diffPre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.readonlyField {
-  display: grid;
-  align-content: start;
-  gap: 6px;
-  min-width: 0;
-}
-
-.readonlyLabel {
-  font-size: var(--text-control);
-  font-weight: 500;
-  color: var(--ink);
-}
-
-.readonlyValue {
-  display: flex;
-  align-items: center;
-  min-height: 38px;
-  padding: 8px 11px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface-subtle);
-  color: var(--muted);
-  font-size: var(--text-control);
-  font-weight: 500;
 }
 
 /* Settings AI Assistant inside rail */
@@ -550,40 +324,39 @@
   font-size: var(--text-metadata);
 }
 
-.settingsChanges th, .settingsChanges td { padding: 7px 6px; border-bottom: 1px solid var(--line-subtle); overflow-wrap: anywhere; }
+.settingsChanges th, .settingsChanges td { font-variant-numeric: tabular-nums; color: var(--ink); }
 .settingsChanges th { font-weight: 500; color: var(--muted); }
 .settingsChanges thead th:first-child { width: 54%; }
-.settingsChanges td { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); }
+.settingsChanges td { font-variant-numeric: tabular-nums; color: var(--ink); }
 .shortHeading { display: none; }
-
-@media (max-width: 1120px) {
-  .builderGrid { grid-template-columns: minmax(0, 1fr); }
-  .builderAside { position: static; max-height: none; overflow: visible; }
-}
 
 @media (max-width: 760px) {
   .presetButtons { grid-template-columns: minmax(0, 1fr); }
-  .stageRow { grid-template-columns: minmax(0, 1fr); }
   .boundFields3 { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 600px) {
+  .fields select { min-height: 44px; }
+  .stageRow, .stageHead { grid-template-columns: 12px minmax(0, 1fr) minmax(0, 1fr) 76px; gap: 8px; }
+  .stageRow > button { width: 76px; padding-inline: 8px; }
+  .stageHead > :first-child { visibility: hidden; width: 0; }
   .boundFields { grid-template-columns: minmax(0, 1fr); }
-  .stepperBar { grid-template-columns: minmax(0, 1fr); }
-}
+  }
 
 @media (max-width: 480px) {
   .formBody { padding: 14px; }
-  .stepTitleRow, .stepActions { padding-inline: 14px; }
+  .stepActions { padding-inline: 14px; }
   .settingsAssistant textarea { min-height: 100px; }
-  .settingsChanges th, .settingsChanges td { padding: 6px 4px; }
+  .settingsChanges th, .settingsChanges td { font-variant-numeric: tabular-nums; color: var(--ink); }
   .fullHeading { display: none; }
   .shortHeading { display: inline; }
 }
 
 @container dock-tool (max-width: 440px) {
   .settingsAssistant textarea { min-height: 100px; }
-  .settingsChanges th, .settingsChanges td { padding: 6px 4px; }
+  .settingsChanges th, .settingsChanges td { font-variant-numeric: tabular-nums; color: var(--ink); }
   .fullHeading { display: none; }
   .shortHeading { display: inline; }
 }
+
+.titleWithHelp { display: flex; align-items: center; gap: 4px; }

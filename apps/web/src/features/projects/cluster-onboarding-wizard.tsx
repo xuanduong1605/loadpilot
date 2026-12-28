@@ -2,12 +2,14 @@
 
 import Link from 'next/link';
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent, type ReactNode } from 'react';
-import { StatusBadge } from '../../components/console-ui';
 import { Button, Notice, TextField } from '../../components/form-controls';
 import controls from '../../components/form-controls.module.css';
+import { BrandLogo } from '../../components/brand-logo';
+import { HelpTip } from '../../components/help-tip';
 import { Icon } from '../../components/icon';
 import { ApiError, api, mutate } from '../../lib/api';
 import { formatUtcDateTime } from '../../lib/format';
+import { useQueryState } from '../../lib/query-state';
 import { cleanUserMessage } from '../../lib/user-errors';
 import { CONNECTION_FILE_LIMIT, importConnectionBundleFiles } from '../targets/connection-file';
 import type {
@@ -137,7 +139,7 @@ export function ClusterOnboardingWizard({
   const [discovery, setDiscovery] = useState<DiscoveryResult | null>(null);
   const [applyingProm, setApplyingProm] = useState(false);
   const [selectable, setSelectable] = useState<SelectableService[]>([]);
-  const [serviceFilter, setServiceFilter] = useState('');
+  const [serviceFilter, setServiceFilter] = useQueryState('filter');
   const [serviceErrors, setServiceErrors] = useState<ServiceErrors>({});
   const [batchResult, setBatchResult] = useState<BatchResult | null>(null);
 
@@ -168,7 +170,7 @@ export function ClusterOnboardingWizard({
         const project = await api<ServerProject>(`/api/projects/${encodeURIComponent(ns)}`);
         if (project.hasClusterConnection) {
           setConnectedProject(project);
-          await runDiscovery(project);
+          await runDiscovery(project, true);
           return;
         }
       } catch { /* Not connected any more: start from the first step. */ }
@@ -348,7 +350,7 @@ export function ClusterOnboardingWizard({
       const url = validateEndpointUrl(kubeUrl.trim(), { requireTls: true, rootPathOnly: true });
       if (!url.valid) errors.push(['wizard-kube-url', url.error ?? 'Enter the cluster address, starting with https://.']);
       if (!(known?.hasClusterConnection && !kubeToken.trim()) && !isValidBearerToken(kubeToken.trim())) {
-        errors.push(['wizard-kube-token', kubeToken.trim() ? 'This is not a valid token. Paste the whole token on one line.' : 'Paste the ServiceAccount token.']);
+        errors.push(['wizard-kube-token', kubeToken.trim() ? 'This is not a valid token. Paste the whole token on one line.' : 'Paste the cluster token.']);
       }
     }
     const kubeCaCheck = kubeCa.trim() ? validatePemCertificate(kubeCa) : null;
@@ -357,7 +359,7 @@ export function ClusterOnboardingWizard({
       const url = validateEndpointUrl(promUrl.trim(), { requireTls: true });
       if (!url.valid) errors.push(['wizard-prom-url', url.error ?? 'Enter an address starting with https://.']);
     } else if (promAuthMode === 'SHARED_KUBERNETES') {
-      errors.push(['wizard-prom-url', 'Enter the Prometheus proxy address, or choose Independent endpoint.']);
+      errors.push(['wizard-prom-url', 'Enter the Prometheus proxy address, or choose Its own token.']);
     }
     const promCaCheck = promCa.trim() ? validatePemCertificate(promCa) : null;
     if (promCaCheck && !promCaCheck.valid) errors.push(['wizard-prom-ca', promCaCheck.error ?? 'Paste a PEM certificate.']);
@@ -417,7 +419,7 @@ export function ClusterOnboardingWizard({
       window.dispatchEvent(new Event('loadpilot:projects-changed'));
       onStep?.('services', ns);
       await runDiscovery(saved);
-      if (renameError) setFailure({ title: 'Connected, but the display name was not saved', message: renameError });
+      if (renameError) setFailure({ title: 'Connected, but the project name was not saved', message: renameError });
     } catch (reason) {
       if (reason instanceof ApiError && reason.code === 'SECURE_TRANSPORT_REQUIRED') {
         setKubeToken('');
@@ -613,12 +615,12 @@ export function ClusterOnboardingWizard({
   const namespaceField = (
     <TextField
       id="wizard-namespace"
-      label="Kubernetes namespace *"
+      label="Kubernetes namespace"
       required
       disabled={Boolean(initialProject) || locked}
       maxLength={63}
       value={namespace}
-      placeholder="e.g. order-lab"
+      placeholder="order-lab"
       error={fieldErrors['wizard-namespace']}
       onChange={event => { setNamespace(event.target.value); clearError('wizard-namespace'); }}
     />
@@ -633,8 +635,8 @@ export function ClusterOnboardingWizard({
     <section className={styles.wizard} aria-labelledby="cluster-wizard-title">
       <div className={styles.header}>
         <div className={styles.headerTitle}>
+          <BrandLogo brand="kubernetes" size={24} />
           <h2 id="cluster-wizard-title" tabIndex={-1}>Connect Kubernetes cluster</h2>
-          <p>Connect a namespace once. All its services share the same read-only access.</p>
         </div>
         <Button variant="secondary" disabled={busy} onClick={onClose}>Close</Button>
       </div>
@@ -644,9 +646,7 @@ export function ClusterOnboardingWizard({
           const state = idx < stepIndex ? 'done' : idx === stepIndex ? 'current' : 'upcoming';
           return (
             <li key={item.id} className={styles.stepItem} data-state={state} aria-current={state === 'current' ? 'step' : undefined}>
-              <span className={styles.stepIndex} aria-hidden="true">
-                {state === 'done' ? <Icon name="check" width={11} height={11} /> : idx + 1}
-              </span>
+              {state === 'done' && <Icon name="check" width={13} height={13} />}
               <span>{item.label}{state === 'done' && <span className={styles.srOnly}> (done)</span>}</span>
             </li>
           );
@@ -667,7 +667,7 @@ export function ClusterOnboardingWizard({
               </Notice>
             )}
             {policy && !policy.encryptionAvailable && (
-              <Notice title="Loadpilot can't store cluster access yet" tone="error">Ask your administrator to configure the connection encryption key.</Notice>
+              <Notice title="Loadpilot can't store cluster access yet" tone="error">Ask your administrator to turn on credential encryption.</Notice>
             )}
             {bundleNotice && <Notice title="Connection file loaded">{bundleNotice}</Notice>}
             {kubeOrigin && !detailsOpen && !guideOpen && failure?.code !== 'INSPECTION_SCOPE_DENIED' && (
@@ -693,7 +693,7 @@ export function ClusterOnboardingWizard({
               >
                 <Icon name="upload" width={14} height={14} />{bundleNotice ? 'Choose another file' : 'Choose connection file'}
               </Button>
-              <span className={`${controls.hint} ${styles.dropHint}`}>or drop it here</span>
+              <span className={styles.dropHint}>or drop it here</span>
               {fieldErrors[FILE_BUTTON] && <span id={`${FILE_BUTTON}-error`} className={controls.error}>{fieldErrors[FILE_BUTTON]}</span>}
             </div>
             <details className={styles.help} open={guideOpen} onToggle={event => setGuideOpen(event.currentTarget.open)}>
@@ -715,11 +715,11 @@ export function ClusterOnboardingWizard({
               {!guideOpen && namespaceField}
               <TextField
                 id="wizard-project-name"
-                label="Project display name (optional)"
+                label="Project name"
                 disabled={locked}
                 maxLength={80}
                 value={projectName}
-                placeholder="e.g. Order Lab"
+                placeholder="Order Lab"
                 onChange={event => setProjectName(event.target.value)}
               />
             </div>
@@ -730,13 +730,12 @@ export function ClusterOnboardingWizard({
                 <div className={styles.grid2}>
                   <TextField
                     id="wizard-kube-url"
-                    label="Kubernetes API URL *"
+                    label="Kubernetes URL"
                     type="url"
                     required
                     disabled={locked}
                     value={kubeUrl}
                     placeholder="https://cluster.example.com:6443"
-                    hint={kubeOrigin ? `Not approved yet. Ask your Loadpilot administrator to approve ${kubeOrigin}.` : undefined}
                     error={fieldErrors['wizard-kube-url']}
                     onChange={event => {
                       setKubeUrl(event.target.value);
@@ -748,8 +747,8 @@ export function ClusterOnboardingWizard({
                   <TextField
                     id="wizard-kube-token"
                     label={initialProject?.hasClusterConnection
-                      ? 'ServiceAccount token (leave blank to keep the saved one)'
-                      : 'ServiceAccount token *'}
+                      ? 'New cluster token'
+                      : 'Cluster token'}
                     type="password"
                     autoComplete="off"
                     disabled={locked}
@@ -764,6 +763,8 @@ export function ClusterOnboardingWizard({
                   />
                 </div>
 
+                {kubeOrigin && <ApprovalRequest origin={kubeOrigin} />}
+
                 <PemField
                   id="wizard-kube-ca"
                   label="Kubernetes CA certificate (PEM)"
@@ -775,11 +776,11 @@ export function ClusterOnboardingWizard({
                 />
 
                 <div>
-                  <span className={styles.fieldLabel}>Prometheus access</span>
-                  <div className={styles.modeGroup} role="group" aria-label="Prometheus access">
+                  <span className={styles.fieldLabel}>Prometheus token</span>
+                  <div className={styles.modeGroup} role="group" aria-label="Prometheus token">
                     {([
-                      ['INDEPENDENT', 'Independent endpoint'],
-                      ['SHARED_KUBERNETES', 'Through Kubernetes (auto-renews)'],
+                      ['INDEPENDENT', 'Its own token'],
+                      ['SHARED_KUBERNETES', 'The cluster token'],
                     ] as const).map(([value, label]) => (
                       <button
                         key={value}
@@ -798,23 +799,20 @@ export function ClusterOnboardingWizard({
                 <div className={styles.grid2}>
                   <TextField
                     id="wizard-prom-url"
-                    label={promAuthMode === 'SHARED_KUBERNETES'
-                      ? 'Prometheus Kubernetes proxy URL (https)'
-                      : 'Prometheus URL (optional, https)'}
+                    label="Prometheus URL"
                     type="url"
                     disabled={locked}
                     value={promUrl}
                     placeholder={promAuthMode === 'SHARED_KUBERNETES'
                       ? 'https://…/api/v1/namespaces/monitoring/services/prometheus:9090/proxy'
                       : 'https://prometheus.example.com'}
-                    hint={promOrigin ? `Not approved yet. Ask your Loadpilot administrator to approve ${promOrigin}.` : undefined}
                     error={fieldErrors['wizard-prom-url']}
                     onChange={event => { setPromUrl(event.target.value); clearError('wizard-prom-url'); }}
                   />
                   {promAuthMode === 'INDEPENDENT' && (
                     <TextField
                       id="wizard-prom-token"
-                      label="Prometheus bearer token (optional)"
+                      label="Prometheus token"
                       type="password"
                       autoComplete="off"
                       disabled={locked}
@@ -824,10 +822,12 @@ export function ClusterOnboardingWizard({
                   )}
                 </div>
 
+                {promOrigin && <ApprovalRequest origin={promOrigin} />}
+
                 {promAuthMode === 'INDEPENDENT' && (
                   <PemField
                     id="wizard-prom-ca"
-                    label="Prometheus CA certificate (PEM, optional)"
+                    label="Prometheus CA certificate (PEM)"
                     rows={2}
                     value={promCa}
                     disabled={locked}
@@ -850,15 +850,15 @@ export function ClusterOnboardingWizard({
                   onChange={event => { setReadOnlyAck(event.target.checked); clearError(ACKNOWLEDGE); }}
                 />
                 <span>
-                  <strong>This access is read-only</strong>
-                  <small>It cannot read Secrets, change workloads, or act as cluster admin.</small>
+                  This access is read-only
                 </span>
+                <HelpTip label="Read-only access">It cannot read Secrets, change workloads, or act as cluster admin.</HelpTip>
               </label>
               {fieldErrors[ACKNOWLEDGE] && <span id={`${ACKNOWLEDGE}-error`} className={controls.error}>{fieldErrors[ACKNOWLEDGE]}</span>}
             </div>
 
             <div className={styles.actions}>
-              <Button type="submit" busy={busy} disabled={!canWrite}>{busy ? 'Checking access…' : 'Connect cluster'}</Button>
+              <Button type="submit" busy={busy} disabled={!canWrite}>{busy ? 'Checking access' : 'Connect cluster'}</Button>
               <span className={controls.error} role="status">{problems > 1 ? `${problems} things to fix above` : ''}</span>
             </div>
           </form>
@@ -874,7 +874,7 @@ export function ClusterOnboardingWizard({
             {connectedProject && discovery && (
               <>
                 <p className={styles.connectedLine} role="status">
-                  <StatusBadge tone="success">Connected</StatusBadge>
+                  <span>Connected.</span>
                   <span>
                     {applyingProm ? 'Connecting Prometheus…' : connectedProject.prometheusUrl ? 'Prometheus connected.' : 'Prometheus not connected.'}
                     {discovery.podMetrics && ` ${liveUsageText(discovery.podMetrics.state)}`}
@@ -951,7 +951,7 @@ export function ClusterOnboardingWizard({
                     disabled={busy || applyingProm}
                     onClick={() => void runDiscovery(connectedProject, true)}
                   >
-                    <Icon name="refresh" width={13} height={13} />Scan again
+                    Scan again
                   </Button>
                 )}
                 <Button variant="secondary" disabled={busy || applyingProm} onClick={backToConnect}>Back</Button>
@@ -980,7 +980,7 @@ export function ClusterOnboardingWizard({
               >
                 <p>Allow Loadpilot to renew it so monitoring keeps working.</p>
                 <div>
-                  <Link className={`${controls.button} ${controls.secondary}`} href={`/projects/?wizard=1&mode=renew&project=${encodeURIComponent(connectedProject.namespace)}`}>Enable auto-renewal</Link>
+                  <Link className={`${controls.button} ${controls.secondary}`} href={`/projects/?wizard=1&mode=renew&project=${encodeURIComponent(connectedProject.namespace)}`}>Turn on automatic renewal</Link>
                 </div>
               </Notice>
             )}
@@ -991,7 +991,7 @@ export function ClusterOnboardingWizard({
                   href={`/targets/detail/?id=${service.id}&check=1`}
                   className={`${controls.button} ${index > 0 ? controls.secondary : ''}`}
                 >
-                  Open {service.name} metrics
+                  Open {service.name}
                 </Link>
               ))}
               {created.length > READY_LINKS && (
@@ -1025,7 +1025,7 @@ function MonitoringChoices({ found, project, account, disabled, onConnect }: {
     return (
       <li key={item.proxyUrl} className={styles.monitoringItem}>
         <div>
-          <strong>Prometheus · {name}</strong>
+          <strong><BrandLogo brand="prometheus" size={16} label /> {name}</strong>
           <small>
             {inUse ? 'In use'
               : item.status === 'READY' ? 'Ready to connect'

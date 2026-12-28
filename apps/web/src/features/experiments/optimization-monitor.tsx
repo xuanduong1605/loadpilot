@@ -4,12 +4,13 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { PageHeading, StatusBadge } from '../../components/console-ui';
 import { Button, Notice } from '../../components/form-controls';
-import { Icon } from '../../components/icon';
+import { Skeleton } from '../../components/skeleton';
 import controls from '../../components/form-controls.module.css';
 import { api, mutate } from '../../lib/api';
-import { formatUtcDateTime, humanize } from '../../lib/format';
+import { humanize } from '../../lib/format';
 import { cleanUserMessage } from '../../lib/user-errors';
 import { StopConfirm } from './stop-confirm';
+import { Restoration, setupLabel } from './restoration';
 import runStyles from './run-monitor.module.css';
 
 type OptimizationView = {
@@ -82,22 +83,14 @@ type OptimizationView = {
   } | null;
 };
 
-function tone(state: string): 'neutral' | 'info' | 'success' | 'warning' | 'danger' {
-  if (['COMPLETED', 'RESTORED', 'PASS', 'BEST_TESTED_FOUND'].includes(state)) return 'success';
-  if (['ACTIVE', 'CONTINUE', 'RUNNING'].includes(state)) return 'info';
-  if (['PENDING', 'CANCELLED', 'INSUFFICIENT_DATA', 'STAGNATION_REACHED', 'BUDGET_EXHAUSTED'].includes(state)) return 'warning';
-  if (['FAIL', 'FAILED', 'ROLLOUT_FAILED', 'DRIFT_DETECTED', 'NO_FEASIBLE_CANDIDATE', 'INTERRUPTED'].includes(state)) return 'danger';
-  return 'neutral';
-}
-
 function activity({ summary, progress, candidates, trials }: OptimizationView) {
-  const setup = progress.setup && `setup ${candidates.length + 1}: ${progress.setup.replicas}× ${progress.setup.cpuMillicores} mCPU`;
-  if (summary.phase === 'CHANGING' && setup) return `Changing the service to ${setup}. Waiting until all pods are ready.`;
+  const setup = progress.setup && setupLabel(progress.setup.replicas, progress.setup.cpuMillicores);
+  if (summary.phase === 'CHANGING' && setup) return `Changing the service to ${setup}`;
   if (summary.phase === 'MEASURING' && setup) {
     const test = Math.max(1, trials.filter(t => t.candidateIndex === candidates.length + 1).length);
-    return `Testing ${setup}, test ${test}.`;
+    return `Testing ${setup}, run ${test}`;
   }
-  return 'Preparing the next setup.';
+  return 'Preparing the next setup';
 }
 
 export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
@@ -113,7 +106,7 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
       setSession(data);
       setError('');
     } catch (reason) {
-      if (!signal?.aborted) setError(reason instanceof Error ? reason.message : 'Cannot load optimization session.');
+      if (!signal?.aborted) setError(reason instanceof Error ? reason.message : 'Cannot load this search.');
     }
   }, [sessionId]);
 
@@ -144,7 +137,7 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
       setSession(updated);
       setConfirmStop(false);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not stop optimization session.');
+      setError(reason instanceof Error ? reason.message : 'Cannot stop the search.');
     } finally {
       setStopping(false);
     }
@@ -157,7 +150,7 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
       setSession(await mutate<OptimizationView>(`/api/experiments/optimizations/${encodeURIComponent(sessionId)}/restore`, 'POST', {}));
       setError('');
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not try the restore again.');
+      setError(reason instanceof Error ? reason.message : 'Cannot check the settings.');
     } finally {
       setRetrying(false);
     }
@@ -167,24 +160,20 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
   const wk = session?.workloadSession;
   const restoration = awaitingRestore && wk?.restorationState === 'NOT_REQUIRED' ? 'PENDING' : wk?.restorationState ?? s?.restorationState ?? '';
   const limit = wk?.originalFields.cpuLimitMillicores;
-  const original = wk ? `${wk.originalFields.replicas}× ${wk.originalFields.cpuRequestMillicores} mCPU${limit && limit !== wk.originalFields.cpuRequestMillicores ? `, limit ${limit} mCPU` : ''}` : '';
+  const original = wk ? `${setupLabel(wk.originalFields.replicas, wk.originalFields.cpuRequestMillicores)}${limit && limit !== wk.originalFields.cpuRequestMillicores ? `, limit ${limit} mCPU` : ''}` : '';
+  const best = s?.recommendedReplicas != null && s.recommendedCpuMillicores != null ? setupLabel(s.recommendedReplicas, s.recommendedCpuMillicores) : null;
 
   return (
     <div className={runStyles.resultsStack}>
       <PageHeading
-        title={s?.method === 'FULL_GRID' ? 'CPU & replica full grid' : 'CPU & replica optimization'}
-        description={session ? `Required load ${session.policy.requiredLoadRate} iter/s · CPU ${session.policy.minCpuMillicores}–${session.policy.maxCpuMillicores} mCPU · Replicas ${session.policy.minReplicas}–${session.policy.maxReplicas} (memory fixed)` : undefined}
-        breadcrumbs={[
-          { label: 'Experiments', href: '/experiments/' },
-          { label: 'CPU & replica optimization' },
-        ]}
+        title={s?.method === 'FULL_GRID' ? 'Full CPU and replica grid' : 'CPU and replica search'}
+        breadcrumbs={[{ label: 'Experiments', href: '/experiments/' }]}
         actions={s && (
           <>
-            <StatusBadge tone={tone(s.status)}>{humanize(s.status)}</StatusBadge>
-            <StatusBadge tone={tone(restoration)}>Restore: {humanize(restoration)}</StatusBadge>
+            <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/review/?snapshot=${encodeURIComponent(s.snapshotId)}`}>View snapshot</Link>
             {active && (
               <Button variant="danger" disabled={stopping} aria-expanded={confirmStop} aria-controls={confirmStop ? 'stop-optimization' : undefined} onClick={() => setConfirmStop(value => !value)}>
-                Stop &amp; restore
+                Stop and restore
               </Button>
             )}
           </>
@@ -192,13 +181,13 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
       />
 
       {confirmStop && active && (
-        <StopConfirm id="stop-optimization" title="Stop this optimization?" busy={stopping} onCancel={() => setConfirmStop(false)} onConfirm={() => void stopOptimization()}>
-          The running test is stopped and the original settings{original && ` (${original})`} are restored. Finished setups are kept, but this search cannot be resumed.
+        <StopConfirm id="stop-optimization" title="Stop this search?" busy={stopping} onCancel={() => setConfirmStop(false)} onConfirm={() => void stopOptimization()}>
+          The original settings{original && ` (${original})`} are restored. Finished setups are kept, but this search cannot continue.
         </StopConfirm>
       )}
       {awaitingRestore && (
         <Notice title="Original settings not confirmed yet" tone="warning">
-          The search has ended. {original ? `${original} is` : 'The original settings are'} being restored. This page updates when all original pods are ready.
+          Restoring {original || 'the original settings'}. This page updates when all pods are ready.
         </Notice>
       )}
       {needsPerson && (
@@ -207,116 +196,79 @@ export function OptimizationMonitor({ sessionId }: { sessionId: string }) {
           <Button variant="secondary" busy={retrying} onClick={() => void retryRestore()}>Check again</Button>
         </Notice>
       )}
-      {active && session && (
-        <Notice title={activity(session)} tone={session.progress.waitingReason ? 'warning' : 'info'}>
-          {session.progress.waitingReason ? cleanUserMessage(session.progress.waitingReason) : `${session.candidates.length} of up to ${session.policy.maximumCandidates} setups finished.`}
-        </Notice>
+      {active && session?.progress.waitingReason && (
+        <Notice title="Waiting to continue" tone="warning">{cleanUserMessage(session.progress.waitingReason)}</Notice>
       )}
-      {error && <Notice title="Optimization error" tone="error">{error}</Notice>}
-      {!session && !error && <p role="status">Loading optimization session…</p>}
+      {wk?.conflictReason && !needsPerson && <Notice title="Cannot change this service" tone="error">{cleanUserMessage(wk.conflictReason)}</Notice>}
+      {error && <Notice title="Cannot update this search" tone="error">{error}</Notice>}
+      {!session && !error && <Skeleton label="Loading search" rows={2} height={200} />}
 
       {session && s && (
         <>
           <section className={runStyles.card} aria-labelledby="opt-summary-title">
-            <div className={runStyles.cardHead}>
-              <div className={runStyles.cardTitleRow}>
-                <Icon name="sliders" width={15} height={15} />
-                <h2 id="opt-summary-title">Result &amp; restore</h2>
-              </div>
-              <StatusBadge tone={tone(s.conclusion)}>{humanize(s.conclusion)}</StatusBadge>
-            </div>
             <div className={runStyles.cardBody}>
-              <dl className={runStyles.kvGrid3}>
-                <div className={runStyles.kvItem}>
-                  <dt>Best tested setup</dt>
-                  <dd className={runStyles.kvMono}>{s.recommendedReplicas != null && s.recommendedCpuMillicores != null ? `${s.recommendedReplicas}× ${s.recommendedCpuMillicores} mCPU` : active ? 'Not known yet' : 'None passed'}</dd>
-                </div>
-                <div className={runStyles.kvItem}>
-                  <dt>Its total CPU</dt>
-                  <dd className={runStyles.kvMono}>{s.bestAllocatedCpuMillicores != null ? `${s.bestAllocatedCpuMillicores} mCPU` : '—'}</dd>
-                </div>
-                <div className={runStyles.kvItem}>
-                  <dt>Original settings</dt>
-                  <dd className={runStyles.kvMono}>{original || '—'}</dd>
-                </div>
-                <div className={runStyles.kvItem}>
-                  <dt>Restore</dt>
-                  <dd>{humanize(restoration)}</dd>
-                </div>
-                <div className={runStyles.kvItem}>
-                  <dt>Updated</dt>
-                  <dd className={runStyles.kvMono}>{formatUtcDateTime(s.updatedAt)}</dd>
-                </div>
+              <div className={runStyles.headline}>
+                <h2 id="opt-summary-title">Best tested setup</h2>
+                <p>{best ?? (active ? 'Not known yet' : s.conclusion === 'NO_FEASIBLE_CANDIDATE' ? 'No setup passed' : 'Not found')}</p>
+              </div>
+              <dl className={runStyles.factLine}>
+                <div><dt>Status</dt><dd>{s.status === 'FAILED' ? <StatusBadge tone="danger">Failed</StatusBadge> : active ? activity(session) : humanize(s.status)}</dd></div>
+                {original && <div><dt>Original settings</dt><dd>{original}</dd></div>}
+                <div><dt>Restored</dt><dd><Restoration state={restoration} /></dd></div>
+                <div><dt>Tested load</dt><dd>{session.policy.requiredLoadRate} iter/s</dd></div>
+                {active && <div><dt>Setups</dt><dd>{session.candidates.length} of up to {session.policy.maximumCandidates}</dd></div>}
               </dl>
-              {s.stopReason && <p className={runStyles.cardNote}><strong>Summary:</strong> {s.stopReason}</p>}
-              {wk?.conflictReason && <Notice title="Workload control issue" tone="error">{cleanUserMessage(wk.conflictReason)}</Notice>}
+              {!active && !best && s.stopReason && <p className={runStyles.cardNote}>{cleanUserMessage(s.stopReason)}</p>}
             </div>
           </section>
 
-          <section className={runStyles.card} aria-labelledby="opt-candidates-title">
-            <div className={runStyles.cardHead}>
-              <div className={runStyles.cardTitleRow}>
-                <Icon name="activity" width={15} height={15} />
-                <h2 id="opt-candidates-title">Tested setups ({session.candidates.length})</h2>
+          {session.candidates.length > 0 && (
+            <section className={runStyles.card} aria-labelledby="opt-candidates-title">
+              <div className={runStyles.cardHead}>
+                <h2 id="opt-candidates-title">Tested setups</h2>
+                <div className={runStyles.aiBarActions}>
+                  <a className={`${controls.button} ${controls.secondary}`} href={`/api/reports/evaluation?table=SETUPS&targetId=${encodeURIComponent(s.targetId)}`}>Export setups</a>
+                  <a className={`${controls.button} ${controls.secondary}`} href={`/api/reports/evaluation?table=OPTIMIZATIONS&targetId=${encodeURIComponent(s.targetId)}`}>Export searches</a>
+                </div>
               </div>
-              <a className={`${controls.button} ${controls.secondary}`} href={`/api/reports/evaluation?table=SETUPS&targetId=${encodeURIComponent(s.targetId)}`}>
-                Export setups
-              </a>
-              <a className={`${controls.button} ${controls.secondary}`} href={`/api/reports/evaluation?table=OPTIMIZATIONS&targetId=${encodeURIComponent(s.targetId)}`}>
-                Export sessions
-              </a>
-              <Link className={`${controls.button} ${controls.secondary}`} href={`/experiments/review/?snapshot=${encodeURIComponent(s.snapshotId)}`}>
-                Parent snapshot
-              </Link>
-            </div>
-            <div className={runStyles.cardBody}>
-              {session.candidates.length === 0 ? (
-                <p role="status">No setup finished yet.</p>
-              ) : (
+              <div className={runStyles.cardBody}>
                 <div className={runStyles.tableWrap}>
                   <table className={runStyles.verdictTable}>
                     <thead>
                       <tr>
-                        <th>#</th>
-                        <th>Allocation</th>
+                        <th>Setup</th>
                         <th>Total CPU</th>
-                        <th>Tested load</th>
-                        <th>Rollout</th>
-                        <th>Tests</th>
-                        <th>SLO verdict</th>
-                        <th>Latency / errors</th>
+                        <th>SLO</th>
+                        <th>p95 latency</th>
+                        <th>Error rate</th>
+                        <th>Runs</th>
                       </tr>
                     </thead>
                     <tbody>
                       {session.candidates.map(c => (
                         <tr key={c.candidateIndex}>
-                          <td className={runStyles.metricCell}>#{c.candidateIndex}</td>
-                          <td className={runStyles.metricCell}>{c.spec.replicas}× {c.spec.cpuMillicores} mCPU</td>
+                          <td className={runStyles.metricCell}>{setupLabel(c.spec.replicas, c.spec.cpuMillicores)}</td>
                           <td className={runStyles.metricCell}>{c.spec.replicas * c.spec.cpuMillicores} mCPU</td>
-                          <td className={runStyles.metricCell}>{c.testedLoadRate} iter/s</td>
-                          <td><StatusBadge tone={c.rolloutSucceeded ? 'success' : 'danger'}>{c.rolloutSucceeded ? 'Ready' : 'Failed'}</StatusBadge></td>
+                          <td>{c.rolloutSucceeded
+                            ? <span className={runStyles.verdictText} data-outcome={c.verdict}>{humanize(c.verdict)}</span>
+                            : <StatusBadge tone="danger">Pods did not start</StatusBadge>}</td>
+                          <td className={runStyles.metricCell}>{c.measuredP95LatencyMs != null ? `${c.measuredP95LatencyMs.toFixed(1)} ms` : 'Unavailable'}</td>
+                          <td className={runStyles.metricCell}>{c.measuredErrorRatio != null ? `${(c.measuredErrorRatio * 100).toFixed(2)}%` : 'Unavailable'}</td>
                           <td>
-                            {session.trials.filter(t => t.candidateIndex === c.candidateIndex).map(t => (
-                              <span key={t.trialIndex}>
-                                {t.trialIndex > 1 && ', '}
-                                {t.runId ? <Link className={runStyles.tableLink} href={`/experiments/monitor/?run=${encodeURIComponent(t.runId)}`}>{humanize(t.outcome ?? 'STOPPED')}</Link> : 'Not started'}
-                              </span>
-                            ))}
-                          </td>
-                          <td><StatusBadge tone={tone(c.verdict)}>{humanize(c.verdict)}</StatusBadge></td>
-                          <td className={runStyles.metricCell}>
-                            {c.measuredP95LatencyMs != null ? `${c.measuredP95LatencyMs.toFixed(1)} ms` : '—'}
-                            {' · '}
-                            {c.measuredErrorRatio != null ? `${(c.measuredErrorRatio * 100).toFixed(2)}%` : '—'}
+                            <span className={runStyles.runLinks}>
+                              {session.trials.filter(t => t.candidateIndex === c.candidateIndex).map(t => t.runId
+                                ? <Link key={t.trialIndex} className={runStyles.tableLink} href={`/experiments/monitor/?run=${encodeURIComponent(t.runId)}`}>{humanize(t.outcome ?? 'STOPPED')}</Link>
+                                : <span key={t.trialIndex}>Not started</span>)}
+                            </span>
                           </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-              )}
-            </div>
-          </section>
+              </div>
+            </section>
+          )}
         </>
       )}
     </div>

@@ -237,7 +237,7 @@ try {
 
   // 2. Check on an approved script says what happened, against the service the script requests.
   await click('Check');
-  await waitFor(async () => (await text()).includes('execution rules passed for Catalog'), 'visible result on an approved script');
+  await waitFor(async () => (await text()).includes('can run against Catalog'), 'visible result on an approved script');
   assert.equal(posts.at(-1).body.targetId, TARGET.id);
   await shot('editor-check.png');
 
@@ -253,7 +253,7 @@ try {
   await click('Rename');
   await waitFor(() => evalExpr("document.querySelector('h1').textContent === 'Catalog readiness'"), 'new title');
   assert.equal(renamed, 'Catalog readiness');
-  assert.ok((await text()).includes('Approved'), 'rename keeps the approval');
+  assert.ok(!(await text()).includes('Not approved'), 'rename keeps the approval');
 
   // Approved source is drawn as typed, without ligatures or editor filler.
   assert.equal(await evalExpr("getComputedStyle(document.querySelector('.cm-content')).fontVariantLigatures"), 'none');

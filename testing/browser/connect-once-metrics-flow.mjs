@@ -565,41 +565,42 @@ try {
 
   // F03 + F05: Navigate to catalog service Metrics dashboard, verify unified status, master-detail workspace, Service scope & headroom
   await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/targets/detail/?id=${TARGET_ID}&check=1` });
-  await cdp.waitForText('Discovered metrics');
-  await cdp.waitForText('Inherited from project');
+  await cdp.waitForText('Metrics');
+  await cdp.waitForText('Connection details');
   await cdp.waitForText('Connected');
-  await cdp.waitForText('lp-acceptance/catalog');
-  await cdp.waitForText('Collector missing');
+  await cdp.waitForText('1 metric has no data');
+  await cdp.eval(`[...document.querySelectorAll('summary')].find(s => s.textContent.includes('has no data')).click()`);
+  await cdp.waitForText('Not collected');
   await cdp.waitForText('App queue depth');
-  await cdp.waitForText('Run experiment');
+  await cdp.waitForText('New experiment');
   await cdp.waitForText('0%');
   await cdp.waitForText('Last run');
 
   // Verify semantic buttons (no role="listitem" on <button>) and detail pane sits beside list in viewport
   const layoutCheck = await cdp.eval(`(() => {
     const badBtnRole = document.querySelectorAll('button[role="listitem"]').length;
-    const master = document.querySelector('[aria-label="Metric selector list"]')?.getBoundingClientRect();
-    const detail = document.querySelector('[aria-label="Selected metric details and trend"]')?.getBoundingClientRect();
+    const master = document.querySelector('[aria-label="Metrics"]')?.getBoundingClientRect();
+    const detail = document.querySelector('[aria-label="Selected metric"]')?.getBoundingClientRect();
     return { badBtnRole, sideBySide: Boolean(master && detail && detail.left >= master.right - 2) };
   })()`);
   assert.equal(layoutCheck.badBtnRole, 0, 'Buttons must not override native role with role="listitem"');
   assert.equal(layoutCheck.sideBySide, true, 'Expected master-detail side-by-side layout at 1440px');
 
-  // Verify Service-scoped metric shows scope-unavailable notice when filtered to one Pod and recovers via Show all owned Pods
+  // Verify Service-scoped metric shows scope-unavailable notice when filtered to one Pod and recovers via Show all pods
   await cdp.eval(`(() => {
-    const sel = document.querySelector('select[aria-label="Filter metrics by Pod"]');
+    const sel = document.querySelector('select[aria-label="Filter metrics by pod"]');
     sel.value = 'catalog-pod-1';
     sel.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
-  await cdp.waitForText('Service scope only');
+  await cdp.waitForText('All pods only');
   await cdp.eval(`(() => {
-    const btn = Array.from(document.querySelectorAll('[aria-label="Metric selector list"] li button'))
+    const btn = Array.from(document.querySelectorAll('[aria-label="Metrics"] li button'))
       .find(b => b.textContent.includes('Http server requests seconds count rate'));
     btn.click();
   })()`);
   await cdp.waitForText('http_server_requests_seconds_count');
-  await cdp.waitForText('Show all owned Pods');
-  await cdp.eval(`Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Show all owned Pods')).click()`);
+  await cdp.waitForText('Show all pods');
+  await cdp.eval(`Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Show all pods')).click()`);
   await cdp.waitForText('14.5 /s');
 
   // Verify genuine zero gauge renders as "0 items" (NOT Unavailable) and search syncs chart + historical range 1h works
@@ -611,7 +612,7 @@ try {
   })()`);
   await delay(150);
   const queueCardText = await cdp.eval(`(() => {
-    const btn = Array.from(document.querySelectorAll('[aria-label="Metric selector list"] li button'))
+    const btn = Array.from(document.querySelectorAll('[aria-label="Metrics"] li button'))
       .find(b => b.textContent.includes('App queue depth'));
     btn.click();
     return btn.innerText;

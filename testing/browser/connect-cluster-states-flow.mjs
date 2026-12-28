@@ -215,7 +215,7 @@ try {
   await setValue('wizard-namespace', 'shop');
   await click('Enter details manually');
   await setValue('wizard-kube-url', 'https://other.example.com:6443');
-  await text('Ask your Loadpilot administrator to approve https://other.example.com:6443.');
+  await text('Add to CONNECTION_ALLOWED_ORIGINS: https://other.example.com:6443');
   await click('Connect cluster');
   await focused('wizard-kube-token');
 
@@ -284,7 +284,7 @@ try {
   await text('Services in shop');
   await text('Add 1 service');
   await click('Add 1 service');
-  await text('Open cart metrics');
+  await text('Open cart');
   await focused('wizard-ready-title');
   assert.match(await evaluate(`document.getElementById(document.activeElement.getAttribute('aria-describedby')).textContent`), /Added 1 service\./);
   await shot('ready');
@@ -309,8 +309,8 @@ try {
 
   // Renewal opens its own screen with one rule and one check.
   await open('/projects/');
-  await text('Enable auto-renewal');
-  await click('Enable auto-renewal');
+  await text('Turn on automatic renewal');
+  await click('Turn on automatic renewal');
   await focused('renewal-title');
   await send('Page.reload');
   await text('One permission is missing');

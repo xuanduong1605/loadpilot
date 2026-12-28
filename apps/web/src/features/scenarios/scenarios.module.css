@@ -1,10 +1,9 @@
 /* Scripts Library */
 .libraryPanel {
   min-width: 0;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
   overflow: hidden;
 }
 
@@ -14,15 +13,13 @@
   gap: 10px;
   flex-wrap: wrap;
   padding: 12px 16px;
-  border-bottom: 1px solid var(--line-subtle);
-  background: var(--surface-subtle);
 }
 
 .search {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 34px;
+  min-height: 36px;
   width: 290px;
   max-width: 100%;
   padding: 0 10px;
@@ -50,37 +47,6 @@
 
 .search input::placeholder { color: var(--muted); }
 
-.clearBtn {
-  border: 1px solid var(--line-control);
-  border-radius: var(--radius-md);
-  padding: 6px 10px;
-  min-height: 34px;
-  background: var(--surface);
-  color: var(--ink);
-  font-size: var(--text-metadata);
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.clearBtn:hover {
-  background: var(--surface-hover);
-  border-color: var(--line-strong);
-}
-
-.toolbarRight {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.countNote {
-  color: var(--muted);
-  font-size: var(--text-metadata);
-  font-variant-numeric: tabular-nums;
-}
-
 .srOnly {
   position: absolute;
   width: 1px;
@@ -93,11 +59,6 @@
   border: 0;
 }
 
-.tableScroll {
-  max-width: 100%;
-  overflow-x: auto;
-}
-
 .table {
   width: 100%;
   border-collapse: collapse;
@@ -106,7 +67,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.table thead { background: var(--surface-subtle); }
 
 .table th, .table td {
   padding: 11px 16px;
@@ -127,39 +87,8 @@
 .table tbody tr:hover { background: var(--surface-hover); }
 .table tbody th { font-weight: 500; }
 
-.scriptIdentity {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  text-decoration: none;
-  color: var(--ink);
-  min-width: 0;
-}
-
-.scriptIcon {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 32px;
-  height: 32px;
-  color: var(--primary);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--primary-soft);
-}
-
-.scriptIdentity strong {
-  display: block;
-  font-size: var(--text-control);
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.scriptIdentity:hover strong {
-  color: var(--primary);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
+.scriptIdentity { font-size: var(--text-control); font-weight: 600; }
+.chevronCell { width: 32px; }
 
 .actionCell { text-align: right; white-space: nowrap; }
 
@@ -174,14 +103,13 @@
   justify-items: start;
   gap: 8px;
   padding: 24px 20px;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
 }
 
 .emptyPanel h2 { margin: 0; font-size: var(--text-section-title); }
-.emptyPanel p { margin: 0 0 6px; color: var(--muted); max-width: 60ch; }
+.emptyPanel p { margin: 0 0 6px; color: var(--muted); }
 
 .emptyInline {
   display: grid;
@@ -192,15 +120,6 @@
 }
 
 .emptyInline p { margin: 0; }
-
-.skeletonList { display: grid; gap: 8px; padding: 14px 16px; }
-.skeletonRow {
-  display: block;
-  height: 44px;
-  border-radius: var(--radius-md);
-  background: var(--surface-subtle);
-  border: 1px solid var(--line-subtle);
-}
 
 .pagination {
   display: flex;
@@ -221,10 +140,9 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
   overflow: hidden;
 }
 
@@ -236,8 +154,6 @@
   flex-wrap: wrap;
   gap: 10px 16px;
   padding: 10px 14px;
-  background: var(--surface-subtle);
-  border-bottom: 1px solid var(--line);
   flex-shrink: 0;
 }
 
@@ -290,12 +206,6 @@
   gap: 8px;
 }
 
-.ideDivider {
-  width: 1px;
-  height: 20px;
-  background: var(--line);
-}
-
 .compactButton {
   min-height: 30px !important;
   padding: 4px 11px !important;
@@ -330,6 +240,7 @@
 
 /* Starter Template Strip (only shown for new empty script) */
 .templateStrip {
+  min-height: 46px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -457,7 +368,8 @@
 .editorHost:focus-within { box-shadow: inset 0 0 0 2px var(--primary); }
 .editorHost :global(.cm-editor) { height: 100%; min-width: 0; }
 .editorHost :global(.cm-scroller) { scrollbar-color: var(--line-strong) var(--chrome); }
-.loading { padding: 12px 16px; margin: 0; color: var(--muted); font-size: var(--text-metadata); }
+/* Lies over the editor so nothing moves when it is ready. */
+.loading { position: absolute; padding: 12px 16px; margin: 0; color: var(--muted); font-size: var(--text-metadata); }
 
 /* Bottom Output / Check & Approval Tray (AWS Lambda Execution Results style) */
 .outputTray {
@@ -474,8 +386,6 @@
   justify-content: space-between;
   gap: 10px;
   padding: 7px 14px;
-  background: var(--surface-subtle);
-  border-bottom: 1px solid var(--line-subtle);
 }
 
 .outputTitle {
@@ -527,7 +437,7 @@
 }
 
 .findingLoc {
-  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   color: var(--danger);
   white-space: nowrap;
 }
@@ -562,11 +472,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px 14px;
-  border-top: 1px solid var(--line-subtle);
-  background: var(--surface-subtle);
   padding: 5px 14px;
   font-size: var(--text-metadata);
-  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   color: var(--muted);
   flex-shrink: 0;
 }
@@ -600,8 +508,6 @@
   justify-content: space-between;
   gap: 10px;
   padding: 10px 14px;
-  background: var(--surface-subtle);
-  border-bottom: 1px solid var(--line-subtle);
   flex-shrink: 0;
 }
 
@@ -614,8 +520,6 @@
   align-items: center;
   gap: 7px;
 }
-
-.drawerHead h2 svg { color: var(--primary); }
 
 .drawerBody {
   flex: 1;
@@ -662,7 +566,7 @@
   margin: 0;
   padding: 10px;
   overflow: auto;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: var(--chrome);
   white-space: pre-wrap;
@@ -685,11 +589,8 @@
 @media (max-width: 600px) {
   .toolbar { padding: 12px; }
   .search { width: 100%; }
-  .toolbarRight { width: 100%; justify-content: space-between; margin-left: 0; }
   .table th, .table td { padding: 10px 12px; }
-  .scriptIcon { display: none; }
   .ideActionBar { padding: 10px 12px; }
   .nameInput { width: 100%; }
-  .ideDivider { display: none; }
   .statusHint { display: none; }
 }

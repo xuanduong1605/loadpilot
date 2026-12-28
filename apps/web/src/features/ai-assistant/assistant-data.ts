@@ -29,7 +29,7 @@ export function formatRelativeAge(iso: string): string {
 }
 
 const linkedPrompts: Partial<Record<Task, string>> = {
-  SCRIPT: 'Help me revise a k6 scenario.',
+  SCRIPT: 'Help me change a k6 script.',
   STATUS: 'What is the status of my latest run?',
   START: 'How do I start a test run?',
   RESULT: 'What do my latest run results show?',
@@ -45,14 +45,14 @@ export type ProviderIssue = 'BUSY' | 'TIMEOUT' | 'TOKEN_LIMIT' | 'REQUEST_REJECT
 export type ResponseSource = 'BUILT_IN_ONLY' | 'GEMINI' | 'FALLBACK_AFTER_PROVIDER_ISSUE';
 
 export function providerIssueMessage(issue?: ProviderIssue, includeFallbackHint = true) {
-  const fallback = includeFallbackHint ? ' Built-in guidance remains available.' : '';
+  const fallback = includeFallbackHint ? ' Built-in answers still work.' : '';
   switch (issue) {
-    case 'BUSY': return 'The AI assistant is handling too many requests. Wait a moment and retry.';
-    case 'TIMEOUT': return `The AI assistant took too long to reply.${fallback}`;
-    case 'TOKEN_LIMIT': return 'The AI assistant reached its response limit before finishing. Retry or ask a narrower question.';
-    case 'REQUEST_REJECTED': return `The AI assistant could not process this request.${fallback}`;
-    case 'INVALID_RESPONSE': return `The AI assistant returned an unusable response.${fallback}`;
-    default: return `The AI assistant is temporarily unavailable.${fallback}`;
+    case 'BUSY': return 'AI is busy. Wait a moment, then try again.';
+    case 'TIMEOUT': return `AI took too long to reply.${fallback}`;
+    case 'TOKEN_LIMIT': return 'The answer was too long. Ask a narrower question.';
+    case 'REQUEST_REJECTED': return `AI could not process this request.${fallback}`;
+    case 'INVALID_RESPONSE': return `AI returned an unusable response.${fallback}`;
+    default: return `AI is temporarily unavailable.${fallback}`;
   }
 }
 
@@ -73,15 +73,15 @@ export function replyOutcomeBadge(reply: Turn['reply']): { tone: 'neutral' | 'su
     if (reply.analysis.status === 'PROVIDER_UNAVAILABLE') {
       return providerIssueBadge(reply.analysis.providerIssue ?? reply.providerIssue);
     }
-    return { tone: 'neutral', label: 'Built-in evidence only' };
+    return { tone: 'neutral', label: 'No AI findings' };
   }
   if (reply.providerUnavailable || reply.responseSource === 'FALLBACK_AFTER_PROVIDER_ISSUE') {
     return providerIssueBadge(reply.providerIssue);
   }
   if (reply.responseSource === 'GEMINI' || Boolean(reply.suggestion)) {
-    return { tone: 'success', label: 'AI Assistant' };
+    return { tone: 'success', label: 'AI answer' };
   }
-  return { tone: 'neutral', label: 'Built-in guidance' };
+  return { tone: 'neutral', label: 'Built-in answer' };
 }
 
 export type RunAnalysis = {
@@ -159,8 +159,8 @@ export const promptFromQuery = (value: string | null): string => value && Object
   ? linkedPrompts[value as Task] ?? '' : '';
 
 const SYNTHETIC_ANALYSIS_PROMPTS = new Set([
-  'Analyze saved run evidence with AI assistant.',
-  'Compare saved run evidence with AI assistant.',
+  'Analyze this run.',
+  'Compare these runs.',
 ]);
 
 export function isSyntheticAnalysisPrompt(text: string): boolean {
@@ -169,12 +169,12 @@ export function isSyntheticAnalysisPrompt(text: string): boolean {
 
 export function humanizeEvidenceText(text: string): string {
   return text
-    .replace(/\bCPU_USAGE_MILLICORES\b/g, 'Target CPU')
-    .replace(/\bMEMORY_WORKING_SET_MIB\b/g, 'Target memory')
-    .replace(/\bHTTP_200_399_WITHOUT_TRANSPORT_ERROR\b/g, 'HTTP 200–399 without transport error')
+    .replace(/\bCPU_USAGE_MILLICORES\b/g, 'CPU')
+    .replace(/\bMEMORY_WORKING_SET_MIB\b/g, 'Memory')
+    .replace(/\bHTTP_200_399_WITHOUT_TRANSPORT_ERROR\b/g, 'HTTP 200 to 399')
     .replace(/\bINSUFFICIENT_DATA\b/g, 'Insufficient data')
-    .replace(/\bUNEVALUATED\b/g, 'Unevaluated')
-    .replace(/\bMAXIMUM_OF_POD_SUM_OVER_MEASUREMENT_WINDOW\b/g, 'peak across deployment pods');
+    .replace(/\bUNEVALUATED\b/g, 'not checked')
+    .replace(/\bMAXIMUM_OF_POD_SUM_OVER_MEASUREMENT_WINDOW\b/g, 'peak of all pods');
 }
 
 export function answerHref(link: AnswerLink): string | undefined {
