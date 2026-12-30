@@ -12,7 +12,10 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 public class AdaptiveErrors {
     @ExceptionHandler(ExperimentDrafts.Problem.class)
     ResponseEntity<?> problem(ExperimentDrafts.Problem error) {
-        return ResponseEntity.status(error.status()).body(Map.of("code", "ADAPTIVE_ERROR", "message", error.getMessage()));
+        String message = error.getMessage() == null ? "Adaptive session request failed." : error.getMessage();
+        boolean mismatch = message.startsWith("MODE_MISMATCH:");
+        return ResponseEntity.status(error.status()).body(Map.of("code", mismatch ? "MODE_MISMATCH" : "ADAPTIVE_ERROR",
+                "message", mismatch ? message.substring("MODE_MISMATCH:".length()).trim() : message));
     }
 
     @ExceptionHandler({IllegalArgumentException.class, MethodArgumentNotValidException.class,

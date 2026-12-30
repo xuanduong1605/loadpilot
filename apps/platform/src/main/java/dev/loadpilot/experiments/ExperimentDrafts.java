@@ -2,6 +2,7 @@ package dev.loadpilot.experiments;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.scenarios.ScenarioStore;
 import dev.loadpilot.targets.TargetStore;
 import jakarta.validation.Valid;
@@ -126,7 +127,7 @@ public class ExperimentDrafts {
                     throw new Problem(409, "This draft changed. Reload it before saving again.");
                 }
             }
-            db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES (?,'EXPERIMENT_DRAFT_SAVED','EXPERIMENT',?,'SUCCESS')", actor, id);
+            AuditLog.record(db, actor, "EXPERIMENT_DRAFT_SAVED", "EXPERIMENT", id);
             return get(id);
         }
     }

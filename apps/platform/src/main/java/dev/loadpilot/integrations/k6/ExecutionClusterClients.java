@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.*;
 import dev.loadpilot.integrations.ConnectionStore;
+import dev.loadpilot.shared.Sha256;
 import io.kubernetes.client.openapi.ApiClient;
 import io.kubernetes.client.openapi.JSON;
 import io.kubernetes.client.openapi.models.*;
@@ -68,7 +69,7 @@ public class ExecutionClusterClients {
         URI endpoint;try{endpoint=origin(worker.url());}catch(RuntimeException invalid){throw new Problem(403,"Stored execution endpoint is invalid.");}
         if(!endpoint.equals(grant.origin())) throw new Problem(409,"Stored execution endpoint differs from its operator grant.");
         return new Binding(targetId,worker.revision(),endpoint.toString(),grant.addresses().stream().map(InetAddress::getHostAddress).toList(),namespace,
-                grant.operations().stream().map(Enum::name).toList(),K6PlanEnvelope.hash(worker.ca()==null?"":worker.ca()));
+                grant.operations().stream().map(Enum::name).toList(),Sha256.hex(worker.ca()==null?"":worker.ca()));
     }
     public List<InetAddress> workerCheckAddresses(Binding expected) {
         if (!expected.equals(binding(expected.targetId(), expected.namespace())))
@@ -106,7 +107,7 @@ public class ExecutionClusterClients {
     /** Resource-specific permission from exact saved plan bytes; never grants activation or arbitrary creates. */
     public Session openPreparation(Scope scope,Binding expected,K6PlanEnvelope.Prepared plan,KubernetesWorkerPreparer.Resource resource) {
         if(scope==null || scope.access()!=Access.PREPARE || scope.jobUid()!=null || expected==null || resource==null || plan==null || plan.canonicalJson()==null
-                || plan.canonicalJson().getBytes(StandardCharsets.UTF_8).length>524288 || !K6PlanEnvelope.hash(plan.canonicalJson()).equals(plan.sha256()))
+                || plan.canonicalJson().getBytes(StandardCharsets.UTF_8).length>524288 || !Sha256.hex(plan.canonicalJson()).equals(plan.sha256()))
             throw new Problem(403,"Exact suspended resource preparation scope is required.");
         Preparation permission;
         try {
@@ -139,27 +140,17 @@ public class ExecutionClusterClients {
     }
     public Session openRecovery(Scope scope,Binding expected,K6PlanEnvelope.Prepared plan,KubernetesWorkerPreparer.Resource resource,KubernetesWorkerRecovery.Delete command){
         try{
-            if(scope==null || scope.access()!=Access.RECOVER || expected==null || plan==null || plan.canonicalJson().getBytes(StandardCharsets.UTF_8).length>524288 || !K6PlanEnvelope.hash(plan.canonicalJson()).equals(plan.sha256()))throw new IllegalArgumentException();
+            if(scope==null || scope.access()!=Access.RECOVER || expected==null || plan==null || plan.canonicalJson().getBytes(StandardCharsets.UTF_8).length>524288 || !Sha256.hex(plan.canonicalJson()).equals(plan.sha256()))throw new IllegalArgumentException();
             var body=strict.readTree(plan.canonicalJson());if(!expected.equals(strict.treeToValue(body.path("clusterBinding"),Binding.class)) || !scope.workerName().equals(body.path("workerName").asText()) || !scope.namespace().equals(expected.namespace()))throw new IllegalArgumentException();
             String path=KubernetesWorkerRecovery.path(resource,scope.namespace(),scope.workerName());JsonNode delete=null;
             if(command!=null){if(resource!=command.resource() || !scope.namespace().equals(command.namespace()) || !scope.workerName().equals(command.name()))throw new IllegalArgumentException();delete=strict.readTree(JSON.serialize(KubernetesWorkerRecovery.options(command)));}
             return openBound(scope,expected,null,null,null,new Recovery(path,delete));
         }catch(Problem known){throw known;}catch(Exception invalid){throw new Problem(403,"Exact saved resource recovery scope is required.");}
     }
-    /** One exact read from the bounded runtime-inspection contract; never a generic cluster reader. */
-    public Session openRuntimeRead(Scope scope,Binding expected,K6PlanEnvelope.Prepared plan,String cniNamespace,String cniDaemonset,String path) {
-        try {
-            if(scope==null || scope.access()!=Access.RUNTIME || expected==null || plan==null || plan.canonicalJson()==null || plan.canonicalJson().getBytes(StandardCharsets.UTF_8).length>524288 || !K6PlanEnvelope.hash(plan.canonicalJson()).equals(plan.sha256()))throw new IllegalArgumentException();
-            var body=strict.readTree(plan.canonicalJson());
-            if(!expected.equals(strict.treeToValue(body.path("clusterBinding"),Binding.class)) || !scope.workerName().equals(body.path("workerName").asText()) || !scope.namespace().equals(body.path("policy").path("namespace").asText())
-                    || !KubernetesRuntimeState.paths(body,cniNamespace,cniDaemonset).contains(path))throw new IllegalArgumentException();
-            return openBound(scope,expected,null,null,null,new Recovery(path,null));
-        }catch(Problem known){throw known;}catch(Exception invalid){throw new Problem(403,"Exact runtime inspection scope is required.");}
-    }
     /** Reuses one TLS session across the exact 7 fixed GET paths of one runtime-state readback. */
     public Session openRuntimeReadBatch(Scope scope,Binding expected,K6PlanEnvelope.Prepared plan,String cniNamespace,String cniDaemonset) {
         try {
-            if(scope==null || scope.access()!=Access.RUNTIME || expected==null || plan==null || plan.canonicalJson()==null || plan.canonicalJson().getBytes(StandardCharsets.UTF_8).length>524288 || !K6PlanEnvelope.hash(plan.canonicalJson()).equals(plan.sha256()))throw new IllegalArgumentException();
+            if(scope==null || scope.access()!=Access.RUNTIME || expected==null || plan==null || plan.canonicalJson()==null || plan.canonicalJson().getBytes(StandardCharsets.UTF_8).length>524288 || !Sha256.hex(plan.canonicalJson()).equals(plan.sha256()))throw new IllegalArgumentException();
             var body=strict.readTree(plan.canonicalJson());
             if(!expected.equals(strict.treeToValue(body.path("clusterBinding"),Binding.class)) || !scope.workerName().equals(body.path("workerName").asText()) || !scope.namespace().equals(body.path("policy").path("namespace").asText()))throw new IllegalArgumentException();
             var allowed=Set.copyOf(KubernetesRuntimeState.paths(body,cniNamespace,cniDaemonset));

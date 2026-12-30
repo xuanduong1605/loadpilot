@@ -3,10 +3,11 @@ package dev.loadpilot.experiments;
 import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.integrations.ConnectionProblem;
 import dev.loadpilot.integrations.k6.*;
+import dev.loadpilot.shared.Sha256;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.security.PublicKey;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -218,26 +219,16 @@ public class RuntimeVerificationService {
                     JOIN registered_target t ON t.id = r.target_id
                     LEFT JOIN worker_connection wc ON wc.target_id = t.id
                     LEFT JOIN project_worker_connection pwc ON pwc.namespace = t.namespace
-                    WHERE (r.status IN ('QUEUED','SUBMITTING','RUNNING','STOPPING','RECOVERY_REQUIRED')
-                           OR %s)
+                    WHERE %s
                       AND COALESCE(wc.runner_namespace, pwc.runner_namespace) = ?
                 )
-                """.formatted(WorkerRecoveryStore.UNVERIFIED_RESOURCES),
+                """.formatted(RunIntents.ACTIVE_OR_UNRESOLVED),
                 Boolean.class, worker.runnerNamespace());
         if (Boolean.TRUE.equals(byRunnerNs)) return true;
         if (worker.targetIds() != null && !worker.targetIds().isEmpty()) {
-            for (UUID targetId : worker.targetIds()) {
-                Boolean byTarget = db.queryForObject("""
-                        SELECT EXISTS (
-                            SELECT 1 FROM experiment_run r
-                            WHERE r.target_id = ?
-                              AND (r.status IN ('QUEUED','SUBMITTING','RUNNING','STOPPING','RECOVERY_REQUIRED')
-                                   OR %s)
-                        )
-                        """.formatted(WorkerRecoveryStore.UNVERIFIED_RESOURCES), Boolean.class, targetId);
-                if (Boolean.TRUE.equals(byTarget)) return true;
-            }
-            return false;
+            return Boolean.TRUE.equals(db.queryForObject(
+                    "SELECT EXISTS (SELECT 1 FROM experiment_run r WHERE r.target_id = ANY (?) AND " + RunIntents.ACTIVE_OR_UNRESOLVED + ")",
+                    Boolean.class, (Object) worker.targetIds().toArray(UUID[]::new)));
         }
         if (worker.projectNamespace() != null && !worker.projectNamespace().isBlank()) {
             Boolean byProject = db.queryForObject("""
@@ -245,10 +236,9 @@ public class RuntimeVerificationService {
                         SELECT 1 FROM experiment_run r
                         JOIN registered_target t ON t.id = r.target_id
                         WHERE t.namespace = ?
-                          AND (r.status IN ('QUEUED','SUBMITTING','RUNNING','STOPPING','RECOVERY_REQUIRED')
-                               OR %s)
+                          AND %s
                     )
-                    """.formatted(WorkerRecoveryStore.UNVERIFIED_RESOURCES), Boolean.class, worker.projectNamespace());
+                    """.formatted(RunIntents.ACTIVE_OR_UNRESOLVED), Boolean.class, worker.projectNamespace());
             return Boolean.TRUE.equals(byProject);
         }
         return false;
@@ -526,7 +516,7 @@ public class RuntimeVerificationService {
             return recordVerificationFailure(authenticated, lease.id(), "RECEIPT_ENCODING_INVALID",
                     "Uploaded receiptBase64 is invalid or exceeds size limits.", 422);
         }
-        String computedSha = sha256Hex(envelopeBytes);
+        String computedSha = Sha256.hex(envelopeBytes);
         if (submission.receiptSha256() == null || !computedSha.equalsIgnoreCase(submission.receiptSha256().trim())) {
             return recordVerificationFailure(authenticated, lease.id(), "RECEIPT_DIGEST_MISMATCH",
                     "Decoded receipt SHA-256 does not match receiptSha256.", 422);
@@ -913,16 +903,7 @@ public class RuntimeVerificationService {
 
     private void audit(String actor, String action, String outcome) {
         String safeOutcome = outcome != null && outcome.length() > 32 ? outcome.substring(0, 32) : (outcome == null ? "SUCCESS" : outcome);
-        db.update("INSERT INTO access_audit(actor,action,object_type,outcome) VALUES (?,?,?,?)",
-                actor == null ? "system" : actor, action, "RUNTIME_VERIFICATION", safeOutcome);
-    }
-
-    private static String sha256Hex(byte[] bytes) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (Exception impossible) {
-            throw new IllegalStateException(impossible);
-        }
+        AuditLog.record(db, actor == null ? "system" : actor, action, "RUNTIME_VERIFICATION", null, safeOutcome);
     }
 
     private RequestRow mapRequest(ResultSet rs, int idx) throws SQLException {

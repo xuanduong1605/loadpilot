@@ -1,6 +1,7 @@
 package dev.loadpilot.integrations.k6;
 
 import com.fasterxml.jackson.databind.*;
+import dev.loadpilot.shared.Sha256;
 import io.kubernetes.client.openapi.*;
 import io.kubernetes.client.openapi.apis.*;
 import io.kubernetes.client.openapi.models.*;
@@ -27,7 +28,7 @@ public final class KubernetesWorkerRecovery implements AutoCloseable {
     /** Two complete matching reads, or two404s. An uncertain create with no known UID is still unresolved on404. */
     public Found inspect(K6PlanEnvelope.Prepared plan,Resource resource,String expectedUid,boolean activeJobAllowed){
         try{
-            if(plan==null || plan.canonicalJson()==null || plan.canonicalJson().getBytes(StandardCharsets.UTF_8).length>524288 || !K6PlanEnvelope.hash(plan.canonicalJson()).equals(plan.sha256()))throw new Problem(409);
+            if(plan==null || plan.canonicalJson()==null || plan.canonicalJson().getBytes(StandardCharsets.UTF_8).length>524288 || !Sha256.hex(plan.canonicalJson()).equals(plan.sha256()))throw new Problem(409);
             var body=json.readTree(plan.canonicalJson());String ns=body.path("clusterBinding").path("namespace").asText(),name=body.path("workerName").asText();path(resource,ns,name);
             Object first=read(resource,ns,name),last=read(resource,ns,name);
             if(first==null || last==null){if(first==last)return null;throw new Problem(409);}
@@ -53,7 +54,7 @@ public final class KubernetesWorkerRecovery implements AutoCloseable {
             KubernetesWorkerActivator.verifySavedJob(JSON.deserialize(wanted.toString(),V1Job.class),(V1Job)actual,uid,suspended,json);
         }
         String canonical=json.copy().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).writeValueAsString(json.convertValue(observed,Object.class));
-        return new Found(resource,uid,rv,K6PlanEnvelope.hash(canonical));
+        return new Found(resource,uid,rv,Sha256.hex(canonical));
     }
     public String delete(Delete command){
         var options=options(command);

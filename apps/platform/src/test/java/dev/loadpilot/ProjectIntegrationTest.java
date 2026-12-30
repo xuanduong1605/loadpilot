@@ -58,6 +58,23 @@ class ProjectIntegrationTest {
     }
 
     @Test
+    void batchRegistrationFindsExistingServicesBeyondTheNewestHundred() throws Exception {
+        String ns = "proj-" + UUID.randomUUID().toString().substring(0, 8);
+        targets.create(new TargetInput("oldest-" + ns, "http://shop.local:8080", "STAGING", ns, "shop-api", "api", null, null, null), "admin");
+        db.update("UPDATE registered_target SET created_at = created_at - INTERVAL '1 day' WHERE namespace = ?", ns);
+        for (int i = 0; i < 100; i++)
+            targets.create(new TargetInput("newer-" + i + "-" + ns, "http://shop.local:8080", "STAGING", "other-" + ns.substring(5), "api-" + i, "api", null, null, null), "admin");
+
+        mvc.perform(post("/api/projects/" + ns + "/services/batch").with(csrf()).contentType("application/json")
+                        .content("""
+                                {"services":[{"name":"renamed-%s","baseUrl":"http://shop.local:8080","deployment":"shop-api","container":"api"}]}
+                                """.formatted(ns)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.created.length()").value(0))
+                .andExpect(jsonPath("$.skipped[0]").value("renamed-" + ns));
+    }
+
+    @Test
     void projectConnectionInheritsMarksInheritedAndPreservesCustomCa() throws Exception {
         String ns = "proj-" + UUID.randomUUID().toString().substring(0, 8);
         mvc.perform(put("/api/projects/" + ns).with(csrf()).contentType("application/json")

@@ -17,8 +17,10 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -129,11 +131,12 @@ public class AssistantApi {
         while (scanOffset < 400) {
             var batch = library.comparisonCandidates(operator, id, baseline.target().id(), scanOffset, batchSize);
             if (batch.isEmpty()) break;
+            var inputs = guide.inputsFor(batch);
+            var saved = guide.resultsFor(batch);
             for (var candidate : batch) {
-                var candidateInputs = guide.snapshotInputs(candidate.snapshotId());
+                var candidateInputs = inputs.get(candidate.snapshotId()).get();
                 if (!AssistantRunAnalysis.comparable(baseline, candidateInputs)) continue;
-                var saved = results.saved(candidate.entry().id());
-                if (!AssistantRunAnalysis.usableWhole(saved)) continue;
+                if (!usable(saved, candidate)) continue;
                 if (matched < offset) {
                     matched++;
                     continue;
@@ -157,11 +160,13 @@ public class AssistantApi {
         guide.ownedRunResult(id, operator);
         var baseline = guide.runInputs(id);
         var batch = library.recentSameTargetCompletedRuns(operator, id, baseline.target().id(), 10);
+        var inputs = guide.inputsFor(batch);
+        var saved = guide.resultsFor(batch);
         var out = new ArrayList<IneligibleRun>();
         for (var candidate : batch) {
-            var candidateInputs = guide.snapshotInputs(candidate.snapshotId());
+            var candidateInputs = inputs.get(candidate.snapshotId()).get();
             boolean inputsMatch = AssistantRunAnalysis.comparable(baseline, candidateInputs);
-            boolean hasUsableResult = AssistantRunAnalysis.usableWhole(results.saved(candidate.entry().id()));
+            boolean hasUsableResult = usable(saved, candidate);
             if (inputsMatch && hasUsableResult) continue;
             var reasons = new ArrayList<String>();
             if (!inputsMatch) {
@@ -180,6 +185,11 @@ public class AssistantApi {
                     candidate.entry().listedAt(), List.copyOf(reasons)));
         }
         return List.copyOf(out);
+    }
+
+    private static boolean usable(Map<UUID, Supplier<RunResults.Saved>> saved, ExperimentLibrary.ComparisonCandidate candidate) {
+        var result = saved.get(candidate.entry().id());
+        return result != null && AssistantRunAnalysis.usableWhole(result.get());
     }
 
     @PostMapping("/conversations/{id}/messages")

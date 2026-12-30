@@ -3,6 +3,7 @@ package dev.loadpilot.integrations.k6;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.loadpilot.shared.Sha256;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -278,7 +279,7 @@ public final class SignedRuntimeEvidence {
         }
         var report = json.readValue(payload, Report.class);
         validate(plan, profile, report, now);
-        return new Verified(report, HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload)));
+        return new Verified(report, Sha256.hex(payload));
     }
     /**
      * Atomically installs a verified receipt envelope under the same lock used by RuntimeProbeIssuer.
@@ -384,7 +385,7 @@ public final class SignedRuntimeEvidence {
     /** Stable safety profile: omit only generated resource names and per-run trace selector values. */
     public static String profile(K6PlanEnvelope.Prepared plan,ObjectMapper mapper) {
         try {
-            if(plan==null || plan.canonicalJson()==null || plan.canonicalJson().getBytes(StandardCharsets.UTF_8).length>524288 || !K6PlanEnvelope.hash(plan.canonicalJson()).equals(plan.sha256()))throw denied();
+            if(plan==null || plan.canonicalJson()==null || plan.canonicalJson().getBytes(StandardCharsets.UTF_8).length>524288 || !Sha256.hex(plan.canonicalJson()).equals(plan.sha256()))throw denied();
             var json=mapper.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
             var body=json.readTree(plan.canonicalJson());
             if(!"job-planner-v7".equals(body.path("plannerVersion").asText()) || !"k6-execution-plan-v2".equals(body.path("schemaVersion").asText())
@@ -402,7 +403,7 @@ public final class SignedRuntimeEvidence {
             // The kept result groups do not change what the worker may do.
             var options=body.path("options").deepCopy();if(options.isObject())((ObjectNode)options).remove("thresholds");values.put("options",options);
             values.put("jobSpec",job);values.put("networkSpec",network);values.put("workerClock",clock);values.put("plannerVersion",body.path("plannerVersion"));
-            return K6PlanEnvelope.hash(json.writeValueAsString(json.convertValue(values,Object.class)));
+            return Sha256.hex(json.writeValueAsString(json.convertValue(values,Object.class)));
         }catch(Exception invalid){throw denied();}
     }
     static boolean sha(String value){return value!=null && value.matches("[a-f0-9]{64}");}

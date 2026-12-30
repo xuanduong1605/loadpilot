@@ -2,7 +2,9 @@ package dev.loadpilot.integrations.k6;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.integrations.ConnectionProblem;
+import dev.loadpilot.shared.Sha256;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
@@ -11,7 +13,6 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -120,7 +121,7 @@ public class RuntimeVerifierStore {
     @Transactional(readOnly = true)
     public Optional<WorkerView> authenticateBearer(String rawToken) {
         if (rawToken == null || rawToken.isBlank() || rawToken.length() > 256) return Optional.empty();
-        String hash = sha256Hex(rawToken.trim());
+        String hash = Sha256.hex(rawToken.trim());
         var rows = db.query(
                 "SELECT * FROM runtime_verifier_worker WHERE token_hash = ? AND enabled = TRUE",
                 this::mapRow, hash);
@@ -171,7 +172,7 @@ public class RuntimeVerifierStore {
                     "Maximum of " + SignedRuntimeEvidence.MAX_TRUSTED_KEYS + " enabled verifier keys reached. Disable or remove an unused worker first.");
         }
         String token = generateBearerToken();
-        String tokenHash = sha256Hex(token);
+        String tokenHash = Sha256.hex(token);
         try {
             db.update("""
                     INSERT INTO runtime_verifier_worker(
@@ -247,7 +248,7 @@ public class RuntimeVerifierStore {
                 UPDATE runtime_verifier_worker
                 SET token_hash=?, version=version+1, updated_at=CURRENT_TIMESTAMP
                 WHERE worker_id=?
-                """, sha256Hex(token), workerId);
+                """, Sha256.hex(token), workerId);
         audit(actor, "RUNTIME_VERIFIER_TOKEN_ROTATED", workerId);
         return new EnrolledResult(find(workerId).orElseThrow(), token);
     }
@@ -424,21 +425,12 @@ public class RuntimeVerifierStore {
     }
 
     private void audit(String actor, String action, String subject) {
-        db.update("INSERT INTO access_audit(actor,action,object_type,outcome) VALUES (?,?,?,?)",
-                actor == null ? "system" : actor, action, "RUNTIME_VERIFIER", "SUCCESS");
+        AuditLog.record(db, actor == null ? "system" : actor, action, "RUNTIME_VERIFIER", null);
     }
 
     public static String generateBearerToken() {
         byte[] bytes = new byte[32];
         RANDOM.nextBytes(bytes);
         return "lpv1_" + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-    }
-
-    public static String sha256Hex(String value) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (Exception impossible) {
-            throw new IllegalStateException(impossible);
-        }
     }
 }

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.*;
 import com.sun.net.httpserver.*;
 import dev.loadpilot.integrations.ConnectionStore;
 import dev.loadpilot.integrations.k6.*;
+import dev.loadpilot.shared.Sha256;
 import io.kubernetes.client.openapi.JSON;
 import io.kubernetes.client.openapi.models.V1Job;
 import java.io.IOException;
@@ -52,7 +53,7 @@ class KubernetesProbeCollectorTest {
             server.createContext("/",exchange->{String path=exchange.getRequestURI().toString();requests.add(exchange.getRequestMethod()+" "+path);beforeRead.run();String response=reads.get(path);int status=response==null?404:200;byte[] bytes=(response==null?"{}":response).getBytes(StandardCharsets.UTF_8);exchange.getResponseHeaders().set("Content-Type",path.contains("/log?")?"text/plain":"application/json");exchange.sendResponseHeaders(status,bytes.length);exchange.getResponseBody().write(bytes);exchange.close();});server.start();
             var saved=new KubernetesWorkerPreparerTest().plan().plan();var value=(ObjectNode)json.readTree(saved.canonicalJson());UUID target=UUID.fromString(value.path("clusterBinding").path("targetId").asText());String ns=value.path("policy").path("namespace").asText();var store=mock(ConnectionStore.class);
             when(store.view(target)).thenReturn(new ConnectionStore.View(1,origin(),ca,true,"","",false,null));when(store.kubernetesMaterial(target)).thenReturn(new ConnectionStore.KubernetesMaterial(1,origin(),ca,"fixture-token"));
-            clients=new ExecutionClusterClients(json.writeValueAsString(List.of(Map.of("targetId",target.toString(),"connectionRevision",1,"origin",origin(),"addresses",List.of("127.0.0.1"),"namespace",ns,"operations",operations))),json,store);binding=clients.binding(target,ns);value.set("clusterBinding",json.valueToTree(binding));String text=value.toString();original=new K6PlanEnvelope.Prepared(text,K6PlanEnvelope.hash(text));
+            clients=new ExecutionClusterClients(json.writeValueAsString(List.of(Map.of("targetId",target.toString(),"connectionRevision",1,"origin",origin(),"addresses",List.of("127.0.0.1"),"namespace",ns,"operations",operations))),json,store);binding=clients.binding(target,ns);value.set("clusterBinding",json.valueToTree(binding));String text=value.toString();original=new K6PlanEnvelope.Prepared(text,Sha256.hex(text));
             plan=builder.construct(original,UUID.randomUUID(),new RuntimeProbePlan.Node("node-a","node-uid"),new RuntimeProbePlan.Canary("http://probe.invalid:8080","192.0.2.33","/ready","/stall"),"https://fixture.invalid/ready",phase,now);body=builder.verify(original,plan);String name=body.path("job").path("metadata").path("name").asText(),podName=name+"-abc";paths=KubernetesProbeCollector.paths(body,podName);
             scope=new ExecutionClusterClients.Scope(target,1,ns,name,null,ExecutionClusterClients.Access.PROBE_READ);clock=Clock.fixed(phase==RuntimeProbePlan.Phase.CLOCK?now.plusSeconds(2):now.plusSeconds(30),ZoneOffset.UTC);
             var runtime=json.createObjectNode().put("apiVersion","node.k8s.io/v1").put("kind","RuntimeClass").put("handler","runsc");

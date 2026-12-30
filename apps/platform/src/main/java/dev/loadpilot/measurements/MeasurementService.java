@@ -1,8 +1,9 @@
 package dev.loadpilot.measurements;
 
 import com.fasterxml.jackson.databind.*;
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.experiments.*;
-import dev.loadpilot.integrations.k6.K6PlanEnvelope;
+import dev.loadpilot.shared.Sha256;
 import dev.loadpilot.targets.TargetStore;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -143,8 +144,7 @@ public class MeasurementService {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, id, run.id(), run.attemptId(), run.snapshotId(), evaluation.algorithmVersion(),
                 evaluation.outcome().name(), evidenceJson, verdictJson, hash);
-        db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, 'SLO_VERDICT_RECORDED', 'EXPERIMENT', ?, 'SUCCESS')",
-                actor == null || actor.isBlank() ? "slo-evaluator" : actor, run.id());
+        AuditLog.record(db, actor == null || actor.isBlank() ? "slo-evaluator" : actor, "SLO_VERDICT_RECORDED", "EXPERIMENT", run.id());
         return find(runId);
     }
 
@@ -270,7 +270,7 @@ public class MeasurementService {
 
     private static String computeHash(UUID runId, UUID attemptId, UUID snapshotId, String algorithmVersion,
                                       String outcome, String evidenceJson, String verdictJson) {
-        return K6PlanEnvelope.hash(runId + "|" + attemptId + "|" + snapshotId + "|" + algorithmVersion + "|" + outcome + "|" + evidenceJson + "|" + verdictJson);
+        return Sha256.hex(runId + "|" + attemptId + "|" + snapshotId + "|" + algorithmVersion + "|" + outcome + "|" + evidenceJson + "|" + verdictJson);
     }
 
     private String encode(Object value) {

@@ -3,6 +3,7 @@ package dev.loadpilot.integrations.k6;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.core.JsonParser;
+import dev.loadpilot.shared.Sha256;
 import io.kubernetes.client.custom.V1Patch;
 import io.kubernetes.client.openapi.*;
 import io.kubernetes.client.openapi.apis.*;
@@ -29,7 +30,7 @@ public final class KubernetesWorkerActivator implements AutoCloseable {
     private final ApiClient client;private final ObjectMapper json;
     public KubernetesWorkerActivator(ApiClient ownedClient,ObjectMapper json) {client=KubernetesWorkerTransport.bound(ownedClient);this.json=json.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);}
     public Prepared prepare(K6PlanEnvelope.Prepared plan,Resources identities) {
-        if(plan==null || plan.canonicalJson()==null || !K6PlanEnvelope.hash(plan.canonicalJson()).equals(plan.sha256()) || identities==null
+        if(plan==null || plan.canonicalJson()==null || !Sha256.hex(plan.canonicalJson()).equals(plan.sha256()) || identities==null
                 || !uid(identities.filesUid()) || !uid(identities.networkUid()) || !uid(identities.jobUid())) throw new IllegalArgumentException("Exact saved plan and acknowledged resource UIDs are required.");
         V1Job wanted;V1ConfigMap files;V1NetworkPolicy network;
         try {
@@ -56,7 +57,7 @@ public final class KubernetesWorkerActivator implements AutoCloseable {
             String patch=json.writeValueAsString(List.of(Map.of("op","test","path","/metadata/uid","value",identities.jobUid()),
                     Map.of("op","test","path","/metadata/resourceVersion","value",actual.getMetadata().getResourceVersion()),
                     Map.of("op","test","path","/spec","value",spec),Map.of("op","replace","path","/spec/suspend","value",false)));
-            return new Prepared(plan.sha256(),namespace,name,identities.jobUid(),actual.getMetadata().getResourceVersion(),patch,K6PlanEnvelope.hash(patch),JSON.serialize(wanted));
+            return new Prepared(plan.sha256(),namespace,name,identities.jobUid(),actual.getMetadata().getResourceVersion(),patch,Sha256.hex(patch),JSON.serialize(wanted));
         } catch(Problem known) {throw known;}
         catch(ApiException failed) {throw failure(failed.getCode());}
         catch(Exception invalid) {throw new Problem(503,"Worker activation inspection could not be verified.");}
@@ -89,7 +90,7 @@ public final class KubernetesWorkerActivator implements AutoCloseable {
         try {
             var strict=json.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
             if(command==null || !uid(command.jobUid()) || command.planHash()==null || !command.planHash().matches("[a-f0-9]{64}") || command.resourceVersion()==null || command.resourceVersion().isBlank() || command.resourceVersion().length()>256 || command.patchJson()==null || command.patchJson().getBytes(StandardCharsets.UTF_8).length>65536
-                    || !K6PlanEnvelope.hash(command.patchJson()).equals(command.patchHash())) throw new IllegalArgumentException();
+                    || !Sha256.hex(command.patchJson()).equals(command.patchHash())) throw new IllegalArgumentException();
             var patch=strict.readTree(command.patchJson());
             if(!patch.isArray() || patch.size()!=4 || !test(patch.get(0),"/metadata/uid") || !command.jobUid().equals(patch.get(0).path("value").asText())
                     || !test(patch.get(1),"/metadata/resourceVersion") || !command.resourceVersion().equals(patch.get(1).path("value").asText()) || !test(patch.get(2),"/spec")

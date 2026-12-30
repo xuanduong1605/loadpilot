@@ -3,6 +3,7 @@ package dev.loadpilot;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.loadpilot.integrations.k6.*;
+import dev.loadpilot.shared.Sha256;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.time.*;
@@ -40,7 +41,7 @@ class RuntimeProbePlanTest {
         var original=original();var body=(ObjectNode)json.readTree(original.canonicalJson());var pod=body.path("job").path("spec").path("template").path("spec");
         ((com.fasterxml.jackson.databind.node.ArrayNode)pod.path("volumes")).addObject().put("name","account").putObject("secret").put("secretName","loadpilot-account-x").put("optional",true);
         ((com.fasterxml.jackson.databind.node.ArrayNode)pod.path("containers").get(0).path("volumeMounts")).addObject().put("name","account").put("mountPath","/account").put("readOnly",true);
-        String text=body.toString();var withAccount=new K6PlanEnvelope.Prepared(text,K6PlanEnvelope.hash(text));
+        String text=body.toString();var withAccount=new K6PlanEnvelope.Prepared(text,Sha256.hex(text));
         assertThat(SignedRuntimeEvidence.profile(withAccount,json)).isNotEqualTo(SignedRuntimeEvidence.profile(original,json));
         for(var phase:RuntimeProbePlan.Phase.values())assertThat(plan(withAccount,phase).canonicalJson()).doesNotContain("loadpilot-account","/account");
     }
@@ -65,7 +66,7 @@ class RuntimeProbePlanTest {
                 case "uid"->((ObjectNode)body.path("node")).put("uid","foreign-node");case "phase"->body.put("phase","BLOCKED");case "extra"->body.put("extra","private-value");
                 case "policy"->((ObjectNode)body.path("network").path("spec")).putArray("egress");
             }
-            String text=body.toString();assertThatThrownBy(()->builder.verify(original,new RuntimeProbePlan.Prepared(text,K6PlanEnvelope.hash(text)))).as(change).isInstanceOf(IllegalArgumentException.class).hasMessageNotContaining("private-value");
+            String text=body.toString();assertThatThrownBy(()->builder.verify(original,new RuntimeProbePlan.Prepared(text,Sha256.hex(text)))).as(change).isInstanceOf(IllegalArgumentException.class).hasMessageNotContaining("private-value");
         }
     }
     @Test void unsafeAmbiguousCanariesAndInsufficientTimeoutHeadroomAreRejectedBeforeAnyIo() throws Exception {
@@ -76,10 +77,10 @@ class RuntimeProbePlanTest {
             assertThatThrownBy(()->builder.construct(original,id,node,new RuntimeProbePlan.Canary(origin,canary.ip(),"/ready","/stall"),"https://fixture.invalid",RuntimeProbePlan.Phase.TIMEOUT,now)).isInstanceOf(IllegalArgumentException.class).hasMessageNotContaining("private-value");
         assertThatThrownBy(()->builder.construct(original,id,node,new RuntimeProbePlan.Canary("https://fixture.invalid","192.0.2.10","/ready","/stall"),"https://fixture.invalid",RuntimeProbePlan.Phase.BLOCKED,now)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(()->builder.construct(original,id,node,canary,"https://foreign.invalid",RuntimeProbePlan.Phase.ALLOWED,now)).isInstanceOf(IllegalArgumentException.class);
-        var body=(ObjectNode)json.readTree(original.canonicalJson());((ObjectNode)body.path("requiredSourcePolicy")).put("requestTimeoutMs",8000);String text=body.toString();var limited=new K6PlanEnvelope.Prepared(text,K6PlanEnvelope.hash(text));
+        var body=(ObjectNode)json.readTree(original.canonicalJson());((ObjectNode)body.path("requiredSourcePolicy")).put("requestTimeoutMs",8000);String text=body.toString();var limited=new K6PlanEnvelope.Prepared(text,Sha256.hex(text));
         assertThatThrownBy(()->plan(limited,RuntimeProbePlan.Phase.TIMEOUT)).isInstanceOf(IllegalArgumentException.class);
         var foreign=(ObjectNode)json.readTree(original.canonicalJson());((ObjectNode)foreign.path("policy")).put("namespace","foreign");String wrong=foreign.toString();
-        assertThatThrownBy(()->plan(new K6PlanEnvelope.Prepared(wrong,K6PlanEnvelope.hash(wrong)),RuntimeProbePlan.Phase.ALLOWED)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->plan(new K6PlanEnvelope.Prepared(wrong,Sha256.hex(wrong)),RuntimeProbePlan.Phase.ALLOWED)).isInstanceOf(IllegalArgumentException.class);
     }
     @Test void archivePreservesIntentBeforeArtifactsAndDetectsCorruptionOrConflictingReplay(@TempDir Path directory) throws Exception {
         var original=original();var plan=plan(original,RuntimeProbePlan.Phase.ALLOWED);var archive=new RuntimeProbeArchive(directory,json);byte[] artifact="{\"fixture\":\"verified-sanitized-receipt\"}".getBytes(StandardCharsets.UTF_8);

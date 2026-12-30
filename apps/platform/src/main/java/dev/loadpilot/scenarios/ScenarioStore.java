@@ -1,10 +1,9 @@
 package dev.loadpilot.scenarios;
 
+import dev.loadpilot.audit.AuditLog;
+import dev.loadpilot.shared.Sha256;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.OffsetDateTime;
-import java.util.HexFormat;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -35,35 +34,27 @@ public class ScenarioStore {
                 limit, offset),
                 db.queryForObject("SELECT count(*) FROM scenario", Long.class), offset, limit);
     }
-    @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)
     public Optional<ScenarioApi.Version> latestApproved(UUID id) {
-        Integer approved = db.queryForObject("""
-                SELECT max(v.version) FROM scenario_version v JOIN scenario_approval a
-                  ON a.scenario_id=v.scenario_id AND a.version=v.version AND a.sha256=v.sha256
-                WHERE v.scenario_id=? AND a.policy_version='static-review-v1' AND a.parser_version='8.19.0'
-                """, Integer.class, id);
-        return Optional.ofNullable(approved).map(number -> version(id, number));
+        return find("v.scenario_id=? AND " + APPROVED + " ORDER BY v.version DESC LIMIT 1", id);
     }
-
     public ScenarioApi.Version latest(UUID id) {
-        var versions = db.query("SELECT latest_version FROM scenario WHERE id=?", (row, index) -> row.getInt(1), id);
-        if (versions.isEmpty()) throw new Problem(404, "Scenario not found.");
-        return version(id, versions.getFirst());
+        return find("s.id=? AND v.version=s.latest_version", id).orElseThrow(() -> new Problem(404, "Scenario not found."));
     }
     public ScenarioApi.Version version(UUID id, int version) {
-        return db.query("SELECT v.*,s.name,EXISTS(SELECT 1 FROM scenario_approval a WHERE a.scenario_id=v.scenario_id AND a.version=v.version AND a.sha256=v.sha256 AND a.policy_version='static-review-v1' AND a.parser_version='8.19.0') AS approved FROM scenario_version v JOIN scenario s ON s.id=v.scenario_id WHERE v.scenario_id=? AND v.version=?",
-                (row, index) -> new ScenarioApi.Version(id, row.getString("name"), version, row.getString("source"), row.getString("sha256"), row.getString("created_by"), row.getObject("created_at", OffsetDateTime.class), row.getBoolean("approved")), id, version)
-                .stream().findFirst().orElseThrow(() -> new Problem(404, "Scenario version not found."));
+        return find("v.scenario_id=? AND v.version=?", id, version).orElseThrow(() -> new Problem(404, "Scenario version not found."));
+    }
+    private static final String APPROVED = "EXISTS(SELECT 1 FROM scenario_approval a WHERE a.scenario_id=v.scenario_id AND a.version=v.version AND a.sha256=v.sha256 AND a.policy_version='static-review-v1' AND a.parser_version='8.19.0')";
+    private Optional<ScenarioApi.Version> find(String where, Object... parameters) {
+        return db.query("SELECT v.*,s.name," + APPROVED + " AS approved FROM scenario_version v JOIN scenario s ON s.id=v.scenario_id WHERE " + where,
+                (row, index) -> new ScenarioApi.Version(row.getObject("scenario_id", UUID.class), row.getString("name"), row.getInt("version"), row.getString("source"), row.getString("sha256"), row.getString("created_by"), row.getObject("created_at", OffsetDateTime.class), row.getBoolean("approved")), parameters)
+                .stream().findFirst();
     }
     public record ApprovedVersion(ScenarioApi.Version script, UUID approvalId, UUID validationId, String policyVersion,
                                   String parserVersion, String approvedBy, OffsetDateTime approvedAt) {}
     public ApprovedVersion forReview(UUID id, int version) {
         var script = version(id, version);
         if (!script.approved()) throw new Problem(409, "Approve the exact saved script version before reviewing experiment inputs.");
-        try {
-            String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(script.source().getBytes(StandardCharsets.UTF_8)));
-            if (!digest.equals(script.sha256())) throw new Problem(409, "Saved script hash verification failed.");
-        } catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+        if (!Sha256.hex(script.source()).equals(script.sha256())) throw new Problem(409, "Saved script hash verification failed.");
         return db.query("SELECT * FROM scenario_approval WHERE scenario_id=? AND version=? AND sha256=? AND policy_version='static-review-v1' AND parser_version='8.19.0'",
                 (row, index) -> new ApprovedVersion(script, row.getObject("id", UUID.class), row.getObject("validation_id", UUID.class), row.getString("policy_version"), row.getString("parser_version"), row.getString("approved_by"), row.getObject("approved_at", OffsetDateTime.class)), id, version, script.sha256())
                 .stream().findFirst().orElseThrow(() -> new Problem(409, "Current script approval is unavailable."));
@@ -73,7 +64,7 @@ public class ScenarioStore {
         String next = name.trim();
         if (next.codePoints().anyMatch(Character::isISOControl)) throw new Problem(400, "Remove line breaks and control characters from the script name.");
         if (db.update("UPDATE scenario SET name=? WHERE id=?", next, id) == 0) throw new Problem(404, "Scenario not found.");
-        db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES (?,'SCENARIO_RENAMED','SCENARIO',?,'SUCCESS')", actor, id);
+        AuditLog.record(db, actor, "SCENARIO_RENAMED", "SCENARIO", id);
         return new ScenarioApi.Renamed(id, next);
     }
     @Transactional public ScenarioApi.Version save(UUID id, ScenarioApi.Input input, String actor) {
@@ -81,9 +72,7 @@ public class ScenarioStore {
             throw new Problem(400, "Script source must be valid UTF-8 text without null characters.");
         byte[] bytes = input.source().getBytes(StandardCharsets.UTF_8);
         if (bytes.length > 65536) throw new Problem(400, "Script source exceeds the 64 KiB UTF-8 limit.");
-        String hash;
-        try { hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)); }
-        catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+        String hash = Sha256.hex(bytes);
         int version = 1;
         if (id == null) {
             if (input.expectedVersion() != null) throw new Problem(400, "New scenarios must not specify an expected version.");
@@ -99,7 +88,7 @@ public class ScenarioStore {
             db.update("UPDATE scenario SET latest_version=? WHERE id=?", version, id);
         }
         db.update("INSERT INTO scenario_version(scenario_id,version,source,sha256,created_by) VALUES (?,?,?,?,?)", id, version, input.source(), hash, actor);
-        db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES (?,'SCENARIO_VERSION_SAVED','SCENARIO',?,'SUCCESS')", actor, id);
+        AuditLog.record(db, actor, "SCENARIO_VERSION_SAVED", "SCENARIO", id);
         return version(id, version);
     }
 }

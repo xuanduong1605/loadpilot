@@ -37,12 +37,7 @@ public final class KubernetesWorkerCollector implements AutoCloseable {
     }
     private record Read(RunObservations.Observation observation,V1PodList pods) {}
     public record FinalRead(K6TerminalSummary.Collected collected, KubernetesWorkerLogs.PodIdentity terminatedPod) {}
-    /** Final evidence from one terminated worker. Null means the terminal Job has no Pods in a complete listing. */
-    public K6TerminalSummary.Collected collectFinal(RunDispatch.Ticket ticket,V1Job expected,String boundJobUid,ObjectMapper json) {
-        var result=collectFinalWithPod(ticket,expected,boundJobUid,json,false);
-        return result==null?null:result.collected();
-    }
-    /** Collects final termination evidence and optionally proves the same Pod's identity for completed-log capture in one cluster inspection. */
+    /** Collects final termination evidence and optionally proves the same Pod's identity for completed-log capture in one cluster inspection. Null means the terminal Job has no Pods in a complete listing. */
     public FinalRead collectFinalWithPod(RunDispatch.Ticket ticket,V1Job expected,String boundJobUid,ObjectMapper json,boolean includeTerminatedPod) {
         if(boundJobUid==null) throw new Problem(409,"A bound worker UID is required for final results.");
         var read=inspect(ticket,expected,boundJobUid);

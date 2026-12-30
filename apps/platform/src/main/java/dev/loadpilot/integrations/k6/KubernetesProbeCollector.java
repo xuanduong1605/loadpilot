@@ -3,6 +3,7 @@ package dev.loadpilot.integrations.k6;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.loadpilot.shared.Sha256;
 import io.kubernetes.client.openapi.JSON;
 import io.kubernetes.client.openapi.models.*;
 import java.nio.charset.StandardCharsets;
@@ -116,7 +117,7 @@ public final class KubernetesProbeCollector {
     public Absence confirmAbsent(K6PlanEnvelope.Prepared original,RuntimeProbePlan.Prepared prepared,RuntimeProbeArchive.Archived known){
         try {
             var probe=new RuntimeProbePlan(json).verify(original,prepared);
-            if(known==null || !prepared.sha256().equals(known.reference().planSha256()) || !K6PlanEnvelope.hash(known.artifactJson()).equals(known.reference().artifactSha256()))throw denied();
+            if(known==null || !prepared.sha256().equals(known.reference().planSha256()) || !Sha256.hex(known.artifactJson()).equals(known.reference().artifactSha256()))throw denied();
             var capture=json.readTree(known.artifactJson());if(!prepared.sha256().equals(capture.path("planSha256").asText()) || !"runtime-probe-capture-v1".equals(capture.path("version").asText()))throw denied();
             var receipts=capture.path("receipts");for(String field:List.of("filesUid","networkUid","jobUid","podUid"))if(!receipts.path(field).isTextual() || !SignedRuntimeEvidence.uid(receipts.path(field).asText()))throw denied();
             var binding=json.treeToValue(probe.path("clusterBinding"),ExecutionClusterClients.Binding.class);String name=probe.path("job").path("metadata").path("name").asText();var scope=new ExecutionClusterClients.Scope(binding.targetId(),binding.connectionRevision(),binding.namespace(),name,null,ExecutionClusterClients.Access.PROBE_READ);
@@ -243,6 +244,6 @@ public final class KubernetesProbeCollector {
         return false;
     }
     private static boolean conditions(JsonNode job,String type){int matches=0;for(var condition:job.path("status").path("conditions"))if(type.equals(condition.path("type").asText()) && "True".equals(condition.path("status").asText()))matches++;return matches==1;}
-    private String hash(JsonNode body) throws Exception{return K6PlanEnvelope.hash(json.writeValueAsString(json.convertValue(body,Object.class)));}
+    private String hash(JsonNode body) throws Exception{return Sha256.hex(json.writeValueAsString(json.convertValue(body,Object.class)));}
     private static IllegalStateException denied(){return new IllegalStateException("Fixed probe observations could not be verified; retain probe recovery evidence.");}
 }

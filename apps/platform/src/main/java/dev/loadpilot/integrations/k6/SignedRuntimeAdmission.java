@@ -1,9 +1,8 @@
 package dev.loadpilot.integrations.k6;
 
-import java.security.MessageDigest;
+import dev.loadpilot.shared.Sha256;
 import java.security.PublicKey;
 import java.time.*;
-import java.util.HexFormat;
 import java.util.Objects;
 import java.util.function.Supplier;
 
@@ -132,12 +131,6 @@ public final class SignedRuntimeAdmission implements RuntimeAdmission {
             throw new RuntimeAdmission.Rejection("EXPIRED", "Uploaded runtime probe receipt is already expired.");
         }
         boolean installed = evidence.publishVerifiedEnvelope(report.profileSha256(), envelopeBytes, report.validUntil());
-        String envelopeSha;
-        try {
-            envelopeSha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(envelopeBytes));
-        } catch (Exception impossible) {
-            throw new IllegalStateException(impossible);
-        }
-        return new PublishedReceipt(report.verificationId(), report.profileSha256(), envelopeSha, report.validUntil(), report.nodes().size(), installed);
+        return new PublishedReceipt(report.verificationId(), report.profileSha256(), Sha256.hex(envelopeBytes), report.validUntil(), report.nodes().size(), installed);
     }
 }

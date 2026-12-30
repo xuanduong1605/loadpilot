@@ -2,6 +2,7 @@ package dev.loadpilot.integrations.k6;
 
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
+import dev.loadpilot.shared.Sha256;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -106,7 +107,7 @@ public final class RuntimeProbeIssuer {
                 for(var node:baseline.nodes()){
                     var phases=groups.get(node.name());Map<String,Object> bundle=new TreeMap<>();
                     for(var p:RuntimeProbePlan.Phase.values()){
-                        var item=phases.get(p);var known=authenticated(original,baseline,item);bundle.put(p.name(),Map.of("planSha256",item.sha256(),"captureSha256",known.reference().artifactSha256(),"absenceSha256",absenceHashes.get(item.sha256()),"sealSha256",sha(archive.checkpoint("seal",item.sha256()).orElseThrow())));
+                        var item=phases.get(p);var known=authenticated(original,baseline,item);bundle.put(p.name(),Map.of("planSha256",item.sha256(),"captureSha256",known.reference().artifactSha256(),"absenceSha256",absenceHashes.get(item.sha256()),"sealSha256",Sha256.hex(archive.checkpoint("seal",item.sha256()).orElseThrow())));
                     }
                     var anchor=phases.get(RuntimeProbePlan.Phase.BASELINE_BEFORE);var artifact=archive.store(original,anchor,json.writeValueAsBytes(bundle));
                     nodes.add(node(original,node,phases,captures,artifact.artifactSha256()));
@@ -117,7 +118,7 @@ public final class RuntimeProbeIssuer {
             }
             var verified=consumer.verifyEnvelope(original,envelope,clock.instant());requireState(original,baseline);
             install(baseline.profileSha256(),envelope,expectedCurrentSha256);
-            return new Published(id,baseline.profileSha256(),sha(envelope),verified.report().validUntil());
+            return new Published(id,baseline.profileSha256(),Sha256.hex(envelope),verified.report().validUntil());
         }catch(Exception invalid){throw denied();}
     }
     private SignedRuntimeEvidence.NodeProbe node(K6PlanEnvelope.Prepared original,RuntimeProbePlan.Node node,EnumMap<RuntimeProbePlan.Phase,RuntimeProbePlan.Prepared> phases,Map<String,JsonNode> captures,String artifact) throws Exception {
@@ -152,8 +153,8 @@ public final class RuntimeProbeIssuer {
         }catch(Exception invalid){throw denied();}
     }
     private void requireState(K6PlanEnvelope.Prepared original,Baseline baseline){String first=state.readForNodes(original,baseline.nodes()),last=state.readForNodes(original,baseline.nodes());if(!first.equals(last) || !first.equals(baseline.stateSha256()))throw denied();}
-    private String baselineHash(Baseline baseline) throws Exception{return sha(json.writeValueAsBytes(baseline));}
-    private static String planIndex(UUID id,RuntimeProbePlan.Node node,RuntimeProbePlan.Phase phase){return K6PlanEnvelope.hash(id+":"+node.uid()+":"+phase.name());}
+    private String baselineHash(Baseline baseline) throws Exception{return Sha256.hex(json.writeValueAsBytes(baseline));}
+    private static String planIndex(UUID id,RuntimeProbePlan.Node node,RuntimeProbePlan.Phase phase){return Sha256.hex(id+":"+node.uid()+":"+phase.name());}
     private byte[] seal(String purpose,Object value) throws Exception {byte[] payload=json.writeValueAsBytes(value);return json.writeValueAsBytes(new Sealed(keyId,Base64.getEncoder().encodeToString(payload),Base64.getEncoder().encodeToString(sign(domain(purpose,payload)))));}
     private <T>T open(String purpose,byte[] bytes,Class<T> type) throws Exception {
         if(bytes.length>262144)throw denied();var envelope=json.readValue(bytes,Sealed.class);if(!keyId.equals(envelope.keyId()))throw denied();byte[] payload=Base64.getDecoder().decode(envelope.payload()),signature=Base64.getDecoder().decode(envelope.signature());var verifier=Signature.getInstance("Ed25519");verifier.initVerify(publicKey);verifier.update(domain(purpose,payload));if(!verifier.verify(signature))throw denied();return json.readValue(payload,type);
@@ -169,7 +170,7 @@ public final class RuntimeProbeIssuer {
                 if(Files.exists(path,LinkOption.NOFOLLOW_LINKS)){
                     if(Files.isSymbolicLink(path) || !Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS))throw denied();byte[] current;
                     try(var input=Files.newInputStream(path)){current=input.readNBytes(131073);}if(current.length>131072)throw denied();
-                    if(Arrays.equals(current,bytes))return;if(expected==null || !SignedRuntimeEvidence.sha(expected) || !sha(current).equals(expected))throw denied();
+                    if(Arrays.equals(current,bytes))return;if(expected==null || !SignedRuntimeEvidence.sha(expected) || !Sha256.hex(current).equals(expected))throw denied();
                 }else if(expected!=null)throw denied();
                 Path temporary=Files.createTempFile(root,".pending-report-",".tmp");
                 try{try(var out=FileChannel.open(temporary,WRITE,LinkOption.NOFOLLOW_LINKS)){var buffer=ByteBuffer.wrap(bytes);while(buffer.hasRemaining())out.write(buffer);out.force(true);}Files.move(temporary,path,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
@@ -177,6 +178,5 @@ public final class RuntimeProbeIssuer {
             }
         }
     }
-    private static String sha(byte[] bytes){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));}catch(Exception invalid){throw denied();}}
     private static IllegalStateException denied(){return new IllegalStateException("Runtime probe issuance requires authenticated complete current evidence and confirmed cleanup.");}
 }

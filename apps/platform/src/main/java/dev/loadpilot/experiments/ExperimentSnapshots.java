@@ -3,18 +3,22 @@ package dev.loadpilot.experiments;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.*;
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.scenarios.ScenarioStore;
+import dev.loadpilot.shared.Sha256;
 import dev.loadpilot.targets.TargetStore;
 import jakarta.validation.Valid;
 import jakarta.validation.Validator;
 import jakarta.validation.constraints.*;
-import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
-import java.util.HexFormat;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
@@ -79,10 +83,6 @@ public class ExperimentSnapshots {
             try { return canonical.writeValueAsString(value); }
             catch (JsonProcessingException failed) { throw new IllegalStateException("Cannot encode experiment inputs", failed); }
         }
-        private String hash(String value) {
-            try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
-            catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
-        }
         private void lock(UUID id, boolean exclusive) {
             if (db.query("SELECT id FROM experiment_draft WHERE id=? FOR " + (exclusive ? "UPDATE" : "SHARE"), (row, index) -> row.getObject(1, UUID.class), id).isEmpty())
                 throw new ExperimentDrafts.Problem(404, "Experiment draft not found.");
@@ -109,10 +109,10 @@ public class ExperimentSnapshots {
                     new TargetInput(target.id(), target.name(), target.baseUrl(), target.environment(), target.namespace(), target.deployment(), target.container(), target.revision()),
                     scenario, draft.settings(), "iterations/s", profile.executor(), profile.measurementSeconds(), "<=",
                     bounds, bounds.maximumAttemptSeconds(draft.settings()), bounds.reservedAttemptsPerLoad(draft.settings()), profile, profile.measurementRate(draft.settings()), slo);
-            return new Preview(input, hash(encode(input)));
+            return new Preview(input, Sha256.hex(encode(input)));
         }
         private Inputs verifyInputs(String encoded, String sha256) {
-            if (encoded == null || sha256 == null || !hash(encoded).equals(sha256))
+            if (encoded == null || sha256 == null || !Sha256.hex(encoded).equals(sha256))
                 throw new ExperimentDrafts.Problem(503, "Stored snapshot integrity verification failed.");
             try { return canonical.readValue(encoded, Inputs.class); }
             catch (JsonProcessingException failed) { throw new IllegalStateException("Cannot read experiment inputs", failed); }
@@ -129,8 +129,18 @@ public class ExperimentSnapshots {
             return db.query("SELECT * FROM experiment_input_snapshot WHERE id=?", mapper(), id).stream().findFirst()
                     .orElseThrow(() -> new ExperimentDrafts.Problem(404, "Experiment input snapshot not found."));
         }
+        /** Loads several snapshots in one query. Each hash is checked when its inputs are read. */
+        public Map<UUID, Supplier<Inputs>> inputsById(Collection<UUID> ids) {
+            var found = new HashMap<UUID, Supplier<Inputs>>();
+            if (ids.isEmpty()) return found;
+            db.query("SELECT id,inputs_json,sha256 FROM experiment_input_snapshot WHERE id=ANY(?)", row -> {
+                String text = row.getString("inputs_json"), sha256 = row.getString("sha256");
+                found.put(row.getObject("id", UUID.class), () -> verifyInputs(text, sha256));
+            }, (Object) ids.toArray(UUID[]::new));
+            return found;
+        }
         @Transactional(readOnly=true) public String canonicalInputs(UUID id){
-            return db.query("SELECT inputs_json,sha256 FROM experiment_input_snapshot WHERE id=?",(row,index)->{String text=row.getString("inputs_json");if(!hash(text).equals(row.getString("sha256")))throw new ExperimentDrafts.Problem(503,"Stored snapshot integrity verification failed.");return text;},id).stream().findFirst().orElseThrow(()->new ExperimentDrafts.Problem(404,"Experiment input snapshot not found."));
+            return db.query("SELECT inputs_json,sha256 FROM experiment_input_snapshot WHERE id=?",(row,index)->{String text=row.getString("inputs_json");if(!Sha256.hex(text).equals(row.getString("sha256")))throw new ExperimentDrafts.Problem(503,"Stored snapshot integrity verification failed.");return text;},id).stream().findFirst().orElseThrow(()->new ExperimentDrafts.Problem(404,"Experiment input snapshot not found."));
         }
         @Transactional public Snapshot finalizeInputs(UUID id, Finalize request, String actor) {
             if (!Boolean.TRUE.equals(request.acknowledged())) throw new ExperimentDrafts.Problem(400, "Explicit input review is required.");
@@ -147,7 +157,7 @@ public class ExperimentSnapshots {
             UUID snapshotId = UUID.randomUUID();
             db.update("INSERT INTO experiment_input_snapshot(id,draft_id,draft_revision,sha256,inputs_json,display_name,created_by) VALUES (?,?,?,?,?,?,?)",
                     snapshotId, id, request.revision(), review.sha256(), encode(review.inputs()), draft.displayName(), actor);
-            db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES (?,'EXPERIMENT_INPUTS_FINALIZED','EXPERIMENT',?,'SUCCESS')", actor, snapshotId);
+            AuditLog.record(db, actor, "EXPERIMENT_INPUTS_FINALIZED", "EXPERIMENT", snapshotId);
             return get(snapshotId);
         }
 
@@ -198,7 +208,7 @@ public class ExperimentSnapshots {
                     trialRate,
                     base.sloPolicy());
             String encoded = encode(derived);
-            String sha = hash(encoded);
+            String sha = Sha256.hex(encoded);
             UUID trialId = UUID.randomUUID();
             String baseName = parent.displayName() != null && !parent.displayName().isBlank()
                     ? parent.displayName() : base.target().name();

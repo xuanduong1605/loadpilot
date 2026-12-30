@@ -1,5 +1,6 @@
 package dev.loadpilot.scenarios;
 
+import dev.loadpilot.audit.AuditLog;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.security.Principal;
@@ -40,7 +41,7 @@ public class ScenarioApproval {
             if (failedExecution) throw new ScenarioStore.Problem(409, "This script failed the execution rules for its service. Fix it and check it again before approving.");
             int inserted = db.update("INSERT INTO scenario_approval(id,scenario_id,version,sha256,validation_id,policy_version,parser_version,approved_by) VALUES (?,?,?,?,?,'static-review-v1','8.19.0',?) ON CONFLICT (scenario_id,version,sha256,policy_version,parser_version) DO NOTHING",
                     UUID.randomUUID(), scenarioId, version, input.sha256(), input.validationId(), actor);
-            if (inserted == 1) db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES (?,'SCENARIO_APPROVED','SCENARIO',?,'SUCCESS')", actor, scenarioId);
+            if (inserted == 1) AuditLog.record(db, actor, "SCENARIO_APPROVED", "SCENARIO", scenarioId);
             return db.queryForObject("SELECT * FROM scenario_approval WHERE scenario_id=? AND version=? AND sha256=? AND policy_version='static-review-v1' AND parser_version='8.19.0'",
                     (row, index) -> new Approval(row.getObject("id", UUID.class), scenarioId, version, input.sha256(), row.getObject("validation_id", UUID.class), row.getString("approved_by"), row.getObject("approved_at", OffsetDateTime.class), true), scenarioId, version, input.sha256());
         }

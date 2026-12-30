@@ -2,6 +2,7 @@ package dev.loadpilot.experiments;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.integrations.k6.*;
+import dev.loadpilot.shared.Sha256;
 import jakarta.validation.Validator;
 import java.time.*;
 import java.util.UUID;
@@ -24,16 +25,23 @@ public class RuntimeProbeScopeApi {
         var inputs=snapshot.inputs();
         inputs.requireCurrentSingleRun();
         String canonical=snapshots.canonicalInputs(id);
-        if(!K6PlanEnvelope.hash(canonical).equals(snapshot.sha256()))throw new ExperimentDrafts.Problem(409,"Snapshot changed during review.");
+        if(!Sha256.hex(canonical).equals(snapshot.sha256()))throw new ExperimentDrafts.Problem(409,"Snapshot changed during review.");
         runs.verifySnapshotScope(id);
-        source.verify(inputs);
+        var plan=preparePreflightPlan(snapshot,true);
+        runs.verifySnapshotScope(id);
+        return new Review(plan,canonical,false,maximumValiditySeconds);
+    }
+    K6PlanEnvelope.Prepared preparePreflightPlan(ExperimentSnapshots.Snapshot snapshot, boolean verifySource) {
+        var inputs=snapshot.inputs();
+        inputs.requireCurrentSingleRun();
+        if(verifySource) source.verify(inputs);
         var policy=runtime.current();
         var binding=clusters.binding(inputs.target().id(),policy.namespace());
         if(!binding.permitsRuntimeProbe())
             throw new ExecutionClusterClients.Problem(403,"The execution cluster grant must include RUNTIME and PROBE_READ to export a probe scope.");
         var pin=destinations.pin(inputs.target().baseUrl());
-        var now=OffsetDateTime.now(ZoneOffset.UTC);UUID attempt=UUID.randomUUID();int maximum=Math.toIntExact(snapshot.inputs().executionBounds().maximumAttemptSeconds(snapshot.inputs().settings()));
-        var ticket=new RunDispatch.Ticket(UUID.randomUUID(),id,1,attempt,UUID.randomUUID(),UUID.randomUUID(),"lp-"+attempt,maximum,now.plusSeconds(snapshot.inputs().settings().totalBudgetSeconds()),now);
-        var plan=envelopes.prepare(snapshot,ticket,policy,pin,binding,now.toInstant());runs.verifySnapshotScope(id);return new Review(plan,canonical,false,maximumValiditySeconds);
+        var now=OffsetDateTime.now(ZoneOffset.UTC);UUID attempt=UUID.randomUUID();int maximum=Math.toIntExact(inputs.executionBounds().maximumAttemptSeconds(inputs.settings()));
+        var ticket=new RunDispatch.Ticket(UUID.randomUUID(),snapshot.id(),1,attempt,UUID.randomUUID(),UUID.randomUUID(),"lp-"+attempt,maximum,now.plusSeconds(inputs.settings().totalBudgetSeconds()),now);
+        return envelopes.prepare(snapshot,ticket,policy,pin,binding,now.toInstant());
     }
 }

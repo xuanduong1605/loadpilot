@@ -2,6 +2,7 @@ package dev.loadpilot.integrations.k6;
 
 import dev.loadpilot.experiments.*;
 import dev.loadpilot.scenarios.*;
+import dev.loadpilot.shared.Sha256;
 import java.util.List;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
@@ -26,7 +27,7 @@ public class ExecutionSourcePolicy {
     @Transactional(propagation=Propagation.NOT_SUPPORTED)
     public void verify(ExperimentSnapshots.Inputs input) {
         var script=input.scenario().script();
-        if(!script.approved() || !K6PlanEnvelope.hash(script.source()).equals(script.sha256())) throw new ExperimentDrafts.Problem(409,"Exact approved script integrity failed before execution.");
+        if(!script.approved() || !Sha256.hex(script.source()).equals(script.sha256())) throw new ExperimentDrafts.Problem(409,"Exact approved script integrity failed before execution.");
         ScriptParser.Result result;
         try {result=parser.parseExecution(script.source(),input.target().baseUrl(),input.executionBounds().requestTimeoutMs());}
         catch(ScenarioStore.Problem unavailable) {throw new ExperimentDrafts.Problem(unavailable.status(),"Execution source validation is unavailable. No worker was authorized.");}

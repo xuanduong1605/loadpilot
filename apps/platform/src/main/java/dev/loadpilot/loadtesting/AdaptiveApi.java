@@ -5,7 +5,6 @@ import jakarta.validation.Valid;
 import java.net.URI;
 import java.security.Principal;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
@@ -70,16 +69,5 @@ public class AdaptiveApi {
         return orchestrator != null
                 ? orchestrator.stop(id, actor.getName())
                 : store.stop(id, actor.getName());
-    }
-
-    @RestControllerAdvice(basePackageClasses = AdaptiveApi.class)
-    static class Errors {
-        @ExceptionHandler(ExperimentDrafts.Problem.class)
-        ResponseEntity<?> problem(ExperimentDrafts.Problem error) {
-            String msg = error.getMessage() == null ? "Adaptive session request failed." : error.getMessage();
-            String code = msg.startsWith("MODE_MISMATCH:") ? "MODE_MISMATCH" : "ADAPTIVE_ERROR";
-            String clean = msg.startsWith("MODE_MISMATCH:") ? msg.substring("MODE_MISMATCH:".length()).trim() : msg;
-            return ResponseEntity.status(error.status()).body(Map.of("code", code, "message", clean));
-        }
     }
 }

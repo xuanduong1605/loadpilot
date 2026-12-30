@@ -8,6 +8,7 @@ import dev.loadpilot.integrations.Inspection;
 import dev.loadpilot.integrations.SystemInspector;
 import dev.loadpilot.integrations.k6.*;
 import dev.loadpilot.scenarios.*;
+import dev.loadpilot.shared.Sha256;
 import io.kubernetes.client.openapi.JSON;
 import io.kubernetes.client.openapi.models.*;
 import java.math.BigDecimal;
@@ -135,7 +136,7 @@ class ExperimentSnapshotIntegrationTest {
                     assertThat(gate.verifySaved(run.id(),saved.sha256(),candidate.destination())).isEqualTo(saved);
                     assertThat(gate.verifyPrepared(run.id(),saved.sha256(),candidate.destination())).isEqualTo(saved);
                     var body=json.readTree(saved.canonicalJson());assertThat(body.path("files").path("data").path("scenario.js").asText()).isEqualTo(source);
-                    assertThat(body.path("scriptSha256").asText()).isEqualTo(K6PlanEnvelope.hash(source));
+                    assertThat(body.path("scriptSha256").asText()).isEqualTo(Sha256.hex(source));
                     assertThat(body.path("requiredSourcePolicy").path("version").asText()).isEqualTo("literal-http-v2");
                     assertThat(body.path("requiredSourcePolicy").path("requestTimeoutMs").asInt()).isEqualTo(1000);
                 } else {
@@ -827,7 +828,7 @@ class ExperimentSnapshotIntegrationTest {
         // Emulate a historical planner-v1 row in this rollback-only fixture; never migrate stored plan bytes.
         var historical=(ObjectNode)json.readTree(preview.canonicalJson());historical.put("plannerVersion","job-planner-v1");
         ((ObjectNode)historical.path("job").path("spec")).remove("suspend");
-        String original=json.writeValueAsString(historical),hash=K6PlanEnvelope.hash(original);
+        String original=json.writeValueAsString(historical),hash=Sha256.hex(original);
         db.update("UPDATE experiment_execution_plan SET plan_json=?,sha256=? WHERE run_id=?",original,hash,run.id());
         assertThat(plans.get(run.id()).canonicalJson()).isEqualTo(original);
         assertThat(plans.workerJob(run).getSpec().getSuspend()).isNull();
@@ -1063,7 +1064,7 @@ class ExperimentSnapshotIntegrationTest {
         var destinations=new ExecutionDestinationPolicy(Map.of("https://fixture.invalid",List.of("192.0.2.10")),host->List.of(InetAddress.getByName("192.0.2.10")),Duration.ofSeconds(2));
         try {
             var clusters=clusterFixture(run);
-            if(origin!=null) when(clusters.binding(run.targetId(),executionPolicy().namespace())).thenReturn(new ExecutionClusterClients.Binding(run.targetId(),1,origin,List.of("127.0.0.1"),executionPolicy().namespace(),List.of("READ","STOP"),K6PlanEnvelope.hash(ca)));
+            if(origin!=null) when(clusters.binding(run.targetId(),executionPolicy().namespace())).thenReturn(new ExecutionClusterClients.Binding(run.targetId(),1,origin,List.of("127.0.0.1"),executionPolicy().namespace(),List.of("READ","STOP"),Sha256.hex(ca)));
             var gate=new ExecutionPreflight(runs,snapshots,plans,destinations,new ExecutionRuntimePolicy(executionPolicy()),clusters,sourcePolicy);
             var preview=gate.prepare(run.id());var saved=gate.persist(run.id(),preview.plan().sha256(),preview.destination(),"admin");
             return new PreparationFixture(run,saved,destinations,new WorkerPreparationDispatch(preparationReceipts,runs,plans,gate,json));

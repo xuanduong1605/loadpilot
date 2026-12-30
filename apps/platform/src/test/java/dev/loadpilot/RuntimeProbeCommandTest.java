@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.loadpilot.experiments.RuntimeProbeScopeApi;
 import dev.loadpilot.integrations.k6.*;
+import dev.loadpilot.shared.Sha256;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -24,7 +25,7 @@ class RuntimeProbeCommandTest {
         var test=new RuntimeProbeIssuerTest();test.directory=directory;
         try(var c=test.new Context()){
             var plan=(ObjectNode)json.readTree(c.original.canonicalJson());var input=json.createObjectNode();input.put("schemaVersion","experiment-input-v5").put("mode","SINGLE_RUN");input.putObject("target").put("id",c.bound.binding().targetId().toString()).put("baseUrl","https://fixture.invalid/ready");var script=input.putObject("scenario").putObject("script");script.put("approved",true).put("source",plan.path("files").path("data").path("scenario.js").asText()).put("sha256",plan.path("scriptSha256").asText());
-            String canonical=input.toString();plan.put("snapshotSha256",K6PlanEnvelope.hash(canonical));String text=plan.toString();var reviewed=new RuntimeProbeScopeApi.Review(new K6PlanEnvelope.Prepared(text,K6PlanEnvelope.hash(text)),canonical,false);
+            String canonical=input.toString();plan.put("snapshotSha256",Sha256.hex(canonical));String text=plan.toString();var reviewed=new RuntimeProbeScopeApi.Review(new K6PlanEnvelope.Prepared(text,Sha256.hex(text)),canonical,false);
             UUID id=UUID.randomUUID();var scope=new RuntimeProbeCommand.Scope(reviewed,id,List.of(test.node),test.canary,c.archives.toString(),c.reports.toString(),"operator",Map.of("operator",Base64.getEncoder().encodeToString(c.pair.getPublic().getEncoded())),"network-system","cni-agent",test.base.plusSeconds(600),null);
             Path scopeFile=directory.resolve("scope.json"),connection=directory.resolve("connection.json"),key=directory.resolve("private.pk8");Files.writeString(scopeFile,json.writeValueAsString(scope));Files.writeString(connection,json.writeValueAsString(new RuntimeProbeCommand.Material(c.server.origin(),c.server.ca,"fixture-token",1)));Files.write(key,c.pair.getPrivate().getEncoded());
             var out=new ByteArrayOutputStream();var error=new ByteArrayOutputStream();String[] begin={"begin",scopeFile.toString(),connection.toString(),key.toString()};assertThat(run(begin,out,error,c.time)).as(error.toString(StandardCharsets.UTF_8)).isZero();assertThat(json.readTree(out.toByteArray()).path("probeId").asText()).isEqualTo(id.toString());out.reset();

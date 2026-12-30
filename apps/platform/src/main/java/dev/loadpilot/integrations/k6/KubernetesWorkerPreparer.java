@@ -1,6 +1,7 @@
 package dev.loadpilot.integrations.k6;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.loadpilot.shared.Sha256;
 import io.kubernetes.client.openapi.*;
 import io.kubernetes.client.openapi.apis.*;
 import io.kubernetes.client.openapi.models.*;
@@ -22,7 +23,7 @@ public final class KubernetesWorkerPreparer implements AutoCloseable {
     private final ApiClient client;private final ObjectMapper json;
     public KubernetesWorkerPreparer(ApiClient ownedClient,ObjectMapper json){client=KubernetesWorkerTransport.bound(ownedClient);this.json=json;}
     public Receipt create(K6PlanEnvelope.Prepared plan,UUID submitOperationId,Resource resource) {
-        if(plan==null || plan.canonicalJson()==null || plan.canonicalJson().getBytes(StandardCharsets.UTF_8).length>524288 || submitOperationId==null || resource==null || !K6PlanEnvelope.hash(plan.canonicalJson()).equals(plan.sha256())) throw new IllegalArgumentException("An exact reviewed resource plan and submit intent are required.");
+        if(plan==null || plan.canonicalJson()==null || plan.canonicalJson().getBytes(StandardCharsets.UTF_8).length>524288 || submitOperationId==null || resource==null || !Sha256.hex(plan.canonicalJson()).equals(plan.sha256())) throw new IllegalArgumentException("An exact reviewed resource plan and submit intent are required.");
         V1Job job;V1ConfigMap files;V1NetworkPolicy network;
         try {
             var body=json.readTree(plan.canonicalJson());

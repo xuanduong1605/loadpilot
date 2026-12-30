@@ -85,6 +85,29 @@ public class InspectionCredentialVerifier {
         return verify(url, ca, token, targetNamespace, deploymentName, null);
     }
 
+    Identity verifyForSave(
+            String kubernetesUrl, String kubernetesCa, String kubernetesToken,
+            String prometheusUrl, String prometheusAuthMode,
+            String targetNamespace, String deploymentName,
+            String expectedServiceAccount, String expectedServiceAccountUid) {
+        if (kubernetesToken == null || kubernetesToken.isBlank()) throw ConnectionProblem.invalid();
+        String endpoint = ConnectionStore.validateClusterEndpoint(policy, kubernetesUrl.trim(), kubernetesCa.trim());
+        ConnectionStore.SharedPrometheusProxy sharedProxy = null;
+        if ("SHARED_KUBERNETES".equals(prometheusAuthMode)) {
+            ConnectionStore.validatePrometheusAuthMode(prometheusAuthMode, endpoint, prometheusUrl.trim());
+            sharedProxy = ConnectionStore.parseSharedPrometheusProxy(prometheusUrl.trim());
+        }
+        try {
+            Identity verified = verify(endpoint, kubernetesCa.trim(), kubernetesToken.trim(),
+                    targetNamespace, deploymentName, sharedProxy);
+            assertExpectedIdentity(verified, targetNamespace, expectedServiceAccount, expectedServiceAccountUid);
+            return verified;
+        } catch (Failure failure) {
+            throw new ConnectionProblem(failure.state() == State.BUSY ? 429 : 422,
+                    "INSPECTION_" + failure.state().name(), failure.getMessage());
+        }
+    }
+
     Identity verify(String url, String ca, String token, String targetNamespace, String deploymentName,
                     ConnectionStore.SharedPrometheusProxy sharedProxy) {
         if (targetNamespace == null || !targetNamespace.matches(DNS_LABEL)) {

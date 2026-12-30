@@ -3,6 +3,7 @@ package dev.loadpilot.integrations.k6;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
 import dev.loadpilot.experiments.*;
+import dev.loadpilot.shared.Sha256;
 import io.kubernetes.client.custom.IntOrString;
 import io.kubernetes.client.openapi.JSON;
 import io.kubernetes.client.openapi.models.*;
@@ -44,8 +45,8 @@ public final class RuntimeProbePlan {
                     || job.getSpec().getActiveDeadlineSeconds()==null || job.getSpec().getActiveDeadlineSeconds()>7200
                     || 3L*timeout+1000>=pod.getActiveDeadlineSeconds()*1000L)throw denied();
             if(pod.getAffinity()!=null || pod.getNodeName()!=null)throw denied();
-            String name="lpp-"+probeId.toString().replace("-","").substring(0,16)+"-"+phase.ordinal()+"-"+K6PlanEnvelope.hash(node.uid()).substring(0,8);
-            var labels=Map.of("app.kubernetes.io/name","loadpilot-runtime-probe","loadpilot.dev/probe",probeId.toString(),"loadpilot.dev/probe-phase",phase.name().toLowerCase(Locale.ROOT),"loadpilot.dev/probe-node",K6PlanEnvelope.hash(node.uid()).substring(0,16));
+            String name="lpp-"+probeId.toString().replace("-","").substring(0,16)+"-"+phase.ordinal()+"-"+Sha256.hex(node.uid()).substring(0,8);
+            var labels=Map.of("app.kubernetes.io/name","loadpilot-runtime-probe","loadpilot.dev/probe",probeId.toString(),"loadpilot.dev/probe-phase",phase.name().toLowerCase(Locale.ROOT),"loadpilot.dev/probe-node",Sha256.hex(node.uid()).substring(0,16));
             var annotations=Map.of("loadpilot.dev/probe-version",VERSION,"loadpilot.dev/runtime-profile",profile,"loadpilot.dev/probe-node-uid",node.uid());
             long maximum=job.getSpec().getActiveDeadlineSeconds();
             var options=new TreeMap<String,Object>();options.put("discardResponseBodies",true);options.put("maxRedirects",0);options.put("insecureSkipTLSVerify",false);
@@ -84,13 +85,13 @@ public final class RuntimeProbePlan {
             values.put("probeId",probeId.toString());values.put("phase",phase.name());values.put("node",node);values.put("createdAt",now.toString());values.put("prepareUntil",now.plusSeconds(startup).toString());
             values.put("clusterBinding",source.path("clusterBinding"));values.put("requestedHttpCalls",targetUrl==null?0:3);values.put("requestTimeoutMs",timeout);
             values.put("canary",canary);values.put("allowedUrl",allowed.toASCIIString());values.put("job",json.readValue(JSON.serialize(job),Object.class));values.put("files",json.readValue(JSON.serialize(files),Object.class));values.put("network",json.readValue(JSON.serialize(network),Object.class));
-            String text=json.writeValueAsString(values);if(text.getBytes(StandardCharsets.UTF_8).length>65536)throw denied();return new Prepared(text,K6PlanEnvelope.hash(text));
+            String text=json.writeValueAsString(values);if(text.getBytes(StandardCharsets.UTF_8).length>65536)throw denied();return new Prepared(text,Sha256.hex(text));
         }catch(Exception invalid){throw denied();}
     }
     /** Rebuild from original reviewed bytes; a caller-supplied hash is never authority for different probe code/spec. */
     public JsonNode verify(K6PlanEnvelope.Prepared original,Prepared prepared){
         try {
-            if(prepared==null || prepared.canonicalJson()==null || prepared.canonicalJson().getBytes(StandardCharsets.UTF_8).length>65536 || !K6PlanEnvelope.hash(prepared.canonicalJson()).equals(prepared.sha256()))throw denied();
+            if(prepared==null || prepared.canonicalJson()==null || prepared.canonicalJson().getBytes(StandardCharsets.UTF_8).length>65536 || !Sha256.hex(prepared.canonicalJson()).equals(prepared.sha256()))throw denied();
             var body=json.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(prepared.canonicalJson());
             var rebuilt=construct(original,UUID.fromString(body.path("probeId").asText()),json.treeToValue(body.path("node"),Node.class),json.treeToValue(body.path("canary"),Canary.class),
                     body.path("allowedUrl").asText(),Phase.valueOf(body.path("phase").asText()),Instant.parse(body.path("createdAt").asText()));

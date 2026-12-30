@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.targets.Target;
 import dev.loadpilot.targets.TargetProblem;
 import dev.loadpilot.targets.TargetStore;
@@ -80,7 +81,7 @@ public class ScenarioValidationApi {
             db.update("INSERT INTO scenario_validation(id,scenario_id,version,sha256,syntax_valid,policy_accepted,policy_version,parser_version,findings,created_by,execution_target_id,execution_target_name,execution_accepted,execution_findings,created_at) VALUES (?,?,?,?,?,?,?,?,?::jsonb,?,?,?,?,?::jsonb,clock_timestamp())",
                     id, saved.scenarioId(), saved.version(), saved.sha256(), result.syntaxValid(), result.policyAccepted(), result.policyVersion(), result.parserVersion(), findings, actor,
                     execution == null ? null : execution.targetId(), execution == null ? null : execution.targetName(), execution == null ? null : execution.accepted(), executionFindings);
-            db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES (?,'SCENARIO_CHECKED','SCENARIO',?,'SUCCESS')", actor, saved.scenarioId());
+            AuditLog.record(db, actor, "SCENARIO_CHECKED", "SCENARIO", saved.scenarioId());
             return new Review(id, saved.scenarioId(), saved.version(), saved.sha256(), result.syntaxValid(), result.policyAccepted(), result.policyVersion(), result.parserVersion(), result.findings(), actor, db.queryForObject("SELECT created_at FROM scenario_validation WHERE id=?", OffsetDateTime.class, id), true, execution);
         }
     }

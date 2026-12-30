@@ -3,13 +3,13 @@ package dev.loadpilot.integrations.k6;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import dev.loadpilot.experiments.*;
+import dev.loadpilot.shared.Sha256;
 import io.kubernetes.client.custom.IntOrString;
 import io.kubernetes.client.custom.Quantity;
 import io.kubernetes.client.openapi.models.*;
 import jakarta.validation.Validator;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.*;
 
@@ -41,7 +41,7 @@ public final class K6JobPlan {
         var address=literal(target.ip());
         require(!address.isAnyLocalAddress() && !address.isLoopbackAddress() && !address.isLinkLocalAddress() && !address.isMulticastAddress(),"Unsafe pinned destination address.");
         var script=input.scenario().script();
-        require(script.approved() && script.source().getBytes(StandardCharsets.UTF_8).length<=65536 && hash(script.source()).equals(script.sha256()),"Approved exact-source integrity failed.");
+        require(script.approved() && script.source().getBytes(StandardCharsets.UTF_8).length<=65536 && Sha256.hex(script.source()).equals(script.sha256()),"Approved exact-source integrity failed.");
         var labels=Map.of("app.kubernetes.io/name","loadpilot-k6","loadpilot.dev/run",ticket.runId().toString(),"loadpilot.dev/attempt",ticket.attemptId().toString(),"loadpilot.dev/shard",ticket.shardId().toString());
         var annotations=Map.of("loadpilot.dev/snapshot",snapshot.id().toString(),"loadpilot.dev/snapshot-sha256",snapshot.sha256(),"loadpilot.dev/script-sha256",script.sha256(),"loadpilot.dev/submit-operation",ticket.submitOperationId().toString());
         var scenario=new LinkedHashMap<String,Object>();
@@ -105,6 +105,5 @@ public final class K6JobPlan {
     }
     private static V1ObjectMeta meta(String name,String namespace,Map<String,String> labels,Map<String,String> annotations) { return new V1ObjectMeta().name(name).namespace(namespace).labels(labels).annotations(annotations); }
     private String encode(Object value) { try { return json.writeValueAsString(value); } catch(Exception invalid) { throw new IllegalArgumentException("Cannot encode k6 configuration.",invalid); } }
-    private static String hash(String source) { try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(source.getBytes(StandardCharsets.UTF_8))); } catch(Exception impossible) { throw new IllegalStateException(impossible); } }
     private static void require(boolean condition,String message) { if(!condition) throw new IllegalArgumentException(message); }
 }

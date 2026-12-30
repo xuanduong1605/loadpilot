@@ -1,5 +1,6 @@
 package dev.loadpilot.experiments;
 
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.integrations.k6.KubernetesWorkerStopper;
 import java.time.OffsetDateTime;
 import java.util.Set;
@@ -48,13 +49,13 @@ public class WorkerStopDispatch {
             var job=plans.workerJob(run);
             var command=new KubernetesWorkerStopper.Command(job.getMetadata().getNamespace(),run.workerName(),run.workerUid(),stop.id());
             db.update("INSERT INTO experiment_worker_stop_receipt(operation_id,run_id,job_uid,outcome) VALUES (?,?,?,'REQUESTED')",stop.id(),runId,run.workerUid());
-            db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES ('worker-stopper','WORKER_STOP_DISPATCH_INTENT','EXPERIMENT',?,'SUCCESS')",stop.id());
+            AuditLog.record(db, "worker-stopper", "WORKER_STOP_DISPATCH_INTENT", "EXPERIMENT", stop.id());
             return new Claim(command,get(stop.id()),true);
         }
         @Transactional public Receipt finish(UUID operationId,String outcome) {
             if(!Set.of("ACCEPTED","NOT_FOUND","UNCERTAIN","UID_CONFLICT","DENIED").contains(outcome)) throw new IllegalArgumentException("Invalid stop acknowledgement.");
             if(db.update("UPDATE experiment_worker_stop_receipt SET outcome=?,acknowledged_at=CURRENT_TIMESTAMP WHERE operation_id=? AND outcome='REQUESTED'",outcome,operationId)==1)
-                db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES ('worker-stopper','WORKER_STOP_ACK_RECORDED','EXPERIMENT',?,'SUCCESS')",operationId);
+                AuditLog.record(db, "worker-stopper", "WORKER_STOP_ACK_RECORDED", "EXPERIMENT", operationId);
             return get(operationId);
         }
     }

@@ -1,6 +1,7 @@
 package dev.loadpilot.integrations;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.experiments.RunIntents;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Min;
@@ -171,6 +172,17 @@ public class ProjectStore {
                     connectionRevision, kubernetesUrl, kubernetesCa, prometheusUrl, prometheusCa, hasPrometheusToken,
                     worker, hasClusterConnection ? 1 : 0, hasClusterConnection ? 1 : 0, "INDEPENDENT",
                     null, null, false, null, null, null, null, "NOT_ENROLLED", null, null);
+        }
+        ProjectView asRenewing() {
+            return new ProjectView(
+                    namespace, name, defaultBaseUrl, productionLocked, revision, updatedAt,
+                    hasClusterConnection, connectionRevision, kubernetesUrl, kubernetesCa,
+                    prometheusUrl, prometheusCa, hasPrometheusToken, worker,
+                    connectionVersion, prometheusVersion, prometheusAuthMode,
+                    inspectionAccountName, inspectionAccountUid, inspectionAutoRenewable,
+                    kubernetesTokenExpiresAt, kubernetesTokenExpiringSoon,
+                    prometheusTokenExpiresAt, prometheusTokenExpiringSoon,
+                    "RENEWING", "Automatic inspection token renewal is in progress.", inspectionLastRenewedAt);
         }
     }
 
@@ -702,7 +714,7 @@ public class ProjectStore {
                        c.renewal_status AS conn_renewal_status, c.renewal_message AS conn_renewal_message,
                        c.last_renewed_at AS conn_last_renewed_at, c.updated_at AS conn_updated_at,
                        w.revision AS worker_revision, w.version AS worker_version, w.kubernetes_url AS worker_url,
-                       w.kubernetes_ca AS worker_ca, w.runner_namespace AS worker_ns,
+                       w.kubernetes_ca AS worker_ca, w.kubernetes_token AS worker_token, w.runner_namespace AS worker_ns,
                        w.account_name AS worker_account_name, w.account_uid AS worker_account_uid
                 FROM project p
                 LEFT JOIN project_connection c ON c.namespace = p.namespace
@@ -714,18 +726,26 @@ public class ProjectStore {
             long workerRevision = row.getLong("worker_revision");
             boolean hasWorkerRow = !row.wasNull();
             if (!hasConnRow && !hasWorkerRow) return null;
-            ConnectionStore.WorkerView workerView = hasWorkerRow
-                    ? new ConnectionStore.WorkerView(
-                            workerRevision,
-                            row.getLong("worker_version"),
-                            row.getString("worker_url"),
-                            row.getString("worker_ca"),
-                            row.getString("worker_ns"),
-                            row.getString("worker_account_name"),
-                            row.getString("worker_account_uid"),
-                            false,
-                            true)
-                    : null;
+            Instant soon = Instant.now().plusSeconds(900);
+            ConnectionStore.WorkerView workerView = null;
+            if (hasWorkerRow) {
+                String workerToken = row.getString("worker_token");
+                Instant workerExp = cipher.available() && workerToken != null && !workerToken.isEmpty()
+                        ? JwtExpiry.extractExpiry(openToken(workerToken, "project:" + ns + ":execution"))
+                        : null;
+                workerView = new ConnectionStore.WorkerView(
+                        workerRevision,
+                        row.getLong("worker_version"),
+                        row.getString("worker_url"),
+                        row.getString("worker_ca"),
+                        row.getString("worker_ns"),
+                        row.getString("worker_account_name"),
+                        row.getString("worker_account_uid"),
+                        false,
+                        true,
+                        workerExp,
+                        workerExp != null ? !workerExp.isAfter(soon) : null);
+            }
             if (!hasConnRow) {
                 return new ConnectionStore.View(0, "", "", false, "", "", false, null, workerView, false);
             }
@@ -733,7 +753,6 @@ public class ProjectStore {
             String promToken = row.getString("conn_prom_token");
             String promAuthMode = Objects.requireNonNullElse(row.getString("conn_prom_auth_mode"), "INDEPENDENT");
             boolean sharedProm = "SHARED_KUBERNETES".equals(promAuthMode);
-            Instant soon = Instant.now().plusSeconds(900);
             Instant kubeExp = toInstant(row.getObject("conn_token_expires_at", OffsetDateTime.class));
             if (kubeExp == null && cipher.available() && kubeToken != null && !kubeToken.isEmpty()) {
                 kubeExp = JwtExpiry.extractExpiry(openToken(kubeToken, "project:" + ns + ":kube"));
@@ -805,14 +824,6 @@ public class ProjectStore {
         return new ConnectionStore.KubernetesMaterial(
                 worker.view().revision(), worker.view().version(), worker.view().url(), worker.view().ca(),
                 cipher.open(worker.token(), "project:" + ns + ":execution"));
-    }
-
-    Instant readWorkerTokenExpiryForNamespace(String namespace) {
-        String ns = safeNamespace(namespace);
-        if (ns == null || !cipher.available()) return null;
-        StoredWorker worker = readWorker(ns);
-        if (worker == null || worker.token() == null || worker.token().isEmpty()) return null;
-        return JwtExpiry.extractExpiry(openToken(worker.token(), "project:" + ns + ":execution"));
     }
 
     // ── Helpers ──
@@ -951,8 +962,7 @@ public class ProjectStore {
 
     private void recordAudit(String actor, String action, String outcome) {
         if (actor == null || actor.isBlank()) return;
-        database.update("INSERT INTO access_audit(actor, action, object_type, outcome) VALUES (?, ?, 'PROJECT', ?)",
-                actor, action, outcome);
+        AuditLog.record(database, actor, action, "PROJECT", null, outcome);
     }
 
     private String openToken(String sealed, String scope) {

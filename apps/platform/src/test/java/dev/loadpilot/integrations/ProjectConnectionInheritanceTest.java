@@ -51,6 +51,8 @@ class ProjectConnectionInheritanceTest {
         assertThat(view.worker()).isNotNull();
         assertThat(view.worker().inherited()).isTrue();
         assertThat(view.worker().namespace()).isEqualTo("loadpilot-workers");
+        verify(database, times(1)).query(anyString(), any(RowMapper.class), eq(targetId));
+        verify(projects, never()).readMaterialForNamespace("fixture");
 
         assertThat(store.material(targetId).kubernetesToken()).isEqualTo("shared-kube-token");
         assertThat(store.inspectionKubernetesMaterial(targetId).token()).isEqualTo("shared-kube-token");

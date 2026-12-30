@@ -18,40 +18,38 @@ public class ExecutionPreflight {
     public ExecutionPreflight(RunIntents runs,ExperimentSnapshots.Store snapshots,ExecutionPlans plans,ExecutionDestinationPolicy destinations,ExecutionRuntimePolicy runtime,ExecutionClusterClients clusters,ExecutionSourcePolicy source) {
         this.runs=runs;this.snapshots=snapshots;this.plans=plans;this.destinations=destinations;this.runtime=runtime;this.clusters=clusters;this.source=source;
     }
-    public Candidate prepare(UUID runId) {
-        var runtimePolicy=runtime.current();
-        var run=runs.get(runId);
-        var inputs=snapshots.get(run.snapshotId()).inputs();
+    private record Context(K6JobPlan.Policy runtime, ExecutionClusterClients.Binding binding, K6JobPlan.PinnedTarget pin) {}
+
+    private Context resolve(UUID runId, K6JobPlan.PinnedTarget expectedPin) {
+        var runtimePolicy = runtime.current();
+        var run = runs.get(runId);
+        var inputs = snapshots.get(run.snapshotId()).inputs();
         source.verify(inputs);
-        var binding=clusters.binding(run.targetId(),runtimePolicy.namespace());
-        var pin=destinations.pin(inputs.target().baseUrl());
-        return new Candidate(pin,plans.preview(runId,runtimePolicy,pin,binding));
+        var binding = clusters.binding(run.targetId(), runtimePolicy.namespace());
+        K6JobPlan.PinnedTarget pin;
+        if (expectedPin == null) {
+            pin = destinations.pin(inputs.target().baseUrl());
+        } else {
+            destinations.verifyPin(inputs.target().baseUrl(), expectedPin); // DNS runs outside plan-store transactions.
+            pin = expectedPin;
+        }
+        return new Context(runtimePolicy, binding, pin);
+    }
+
+    public Candidate prepare(UUID runId) {
+        var ctx = resolve(runId, null);
+        return new Candidate(ctx.pin(), plans.preview(runId, ctx.runtime(), ctx.pin(), ctx.binding()));
     }
     public ExecutionPlans.Saved persist(UUID runId,String expectedHash,K6JobPlan.PinnedTarget pin,String actor) {
-        var runtimePolicy=runtime.current();
-        var run=runs.get(runId);
-        var inputs=snapshots.get(run.snapshotId()).inputs();
-        source.verify(inputs);
-        var binding=clusters.binding(run.targetId(),runtimePolicy.namespace());
-        destinations.verifyPin(inputs.target().baseUrl(),pin); // DNS runs outside plan-store transactions.
-        return plans.persist(runId,expectedHash,runtimePolicy,pin,binding,actor);
+        var ctx = resolve(runId, pin);
+        return plans.persist(runId, expectedHash, ctx.runtime(), ctx.pin(), ctx.binding(), actor);
     }
     public ExecutionPlans.Saved verifySaved(UUID runId,String expectedHash,K6JobPlan.PinnedTarget pin) {
-        var runtimePolicy=runtime.current();
-        var run=runs.get(runId);
-        var inputs=snapshots.get(run.snapshotId()).inputs();
-        source.verify(inputs);
-        var binding=clusters.binding(run.targetId(),runtimePolicy.namespace());
-        destinations.verifyPin(inputs.target().baseUrl(),pin);
-        return plans.verifyCurrent(runId,expectedHash,runtimePolicy,pin,binding);
+        var ctx = resolve(runId, pin);
+        return plans.verifyCurrent(runId, expectedHash, ctx.runtime(), ctx.pin(), ctx.binding());
     }
     public ExecutionPlans.Saved verifyPrepared(UUID runId,String expectedHash,K6JobPlan.PinnedTarget pin) {
-        var runtimePolicy=runtime.current();
-        var run=runs.get(runId);
-        var inputs=snapshots.get(run.snapshotId()).inputs();
-        source.verify(inputs);
-        var binding=clusters.binding(run.targetId(),runtimePolicy.namespace());
-        destinations.verifyPin(inputs.target().baseUrl(),pin);
-        return plans.verifyPrepared(runId,expectedHash,runtimePolicy,pin,binding);
+        var ctx = resolve(runId, pin);
+        return plans.verifyPrepared(runId, expectedHash, ctx.runtime(), ctx.pin(), ctx.binding());
     }
 }

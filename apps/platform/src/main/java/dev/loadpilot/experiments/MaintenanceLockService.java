@@ -1,5 +1,6 @@
 package dev.loadpilot.experiments;
 
+import dev.loadpilot.audit.AuditLog;
 import java.time.OffsetDateTime;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -95,8 +96,7 @@ public class MaintenanceLockService {
                     expires_at = CURRENT_TIMESTAMP + ? * INTERVAL '1 second', updated_at = CURRENT_TIMESTAMP
                 WHERE lock_name = 'PRIMARY'
                 """, ownerId.trim(), reason == null || reason.isBlank() ? "Scheduled deployment or maintenance" : reason.trim(), boundedTtl);
-        db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, 'MAINTENANCE_LOCK_ACQUIRED', 'SYSTEM', ?, 'SUCCESS')",
-                actor, UUID.randomUUID());
+        AuditLog.record(db, actor, "MAINTENANCE_LOCK_ACQUIRED", "SYSTEM", UUID.randomUUID());
         return status();
     }
 
@@ -111,8 +111,7 @@ public class MaintenanceLockService {
                 SET locked = FALSE, owner_id = NULL, reason = NULL, acquired_at = NULL, expires_at = NULL, updated_at = CURRENT_TIMESTAMP
                 WHERE lock_name = 'PRIMARY'
                 """);
-        db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, 'MAINTENANCE_LOCK_RELEASED', 'SYSTEM', ?, 'SUCCESS')",
-                actor, UUID.randomUUID());
+        AuditLog.record(db, actor, "MAINTENANCE_LOCK_RELEASED", "SYSTEM", UUID.randomUUID());
         return status();
     }
 
@@ -139,11 +138,8 @@ public class MaintenanceLockService {
     }
 
     private int countActiveOrUnresolvedRuns() {
-        return Objects.requireNonNullElse(db.queryForObject("""
-                SELECT count(*) FROM experiment_run r
-                WHERE r.status IN ('QUEUED', 'SUBMITTING', 'RUNNING', 'STOPPING', 'RECOVERY_REQUIRED')
-                   OR %s
-                """.formatted(WorkerRecoveryStore.UNVERIFIED_RESOURCES), Integer.class), 0);
+        return Objects.requireNonNullElse(db.queryForObject(
+                "SELECT count(*) FROM experiment_run r WHERE " + RunIntents.ACTIVE_OR_UNRESOLVED, Integer.class), 0);
     }
 
     private int countUnresolvedWorkloads() {

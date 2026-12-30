@@ -4,11 +4,10 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.*;
 import dev.loadpilot.experiments.ExperimentSnapshots;
 import dev.loadpilot.experiments.RunDispatch;
+import dev.loadpilot.shared.Sha256;
 import io.kubernetes.client.openapi.JSON;
 import jakarta.validation.Validator;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.*;
 
@@ -52,11 +51,7 @@ public final class K6PlanEnvelope {
             values.put("options",canonical.readValue(plan.optionsJson(),Object.class));
             String text=canonical.writeValueAsString(values);
             if(text.getBytes(StandardCharsets.UTF_8).length>524288) throw new IllegalArgumentException("Execution plan exceeds the 512 KiB limit.");
-            return new Prepared(text,hash(text));
+            return new Prepared(text,Sha256.hex(text));
         } catch(JsonProcessingException invalid) { throw new IllegalArgumentException("Cannot serialize execution plan.",invalid); }
-    }
-    public static String hash(String value) {
-        try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
-        catch(NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
     }
 }

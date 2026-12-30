@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.*;
 import dev.loadpilot.integrations.ConnectionStore;
 import dev.loadpilot.integrations.k6.*;
+import dev.loadpilot.shared.Sha256;
 import io.kubernetes.client.openapi.*;
 import io.kubernetes.client.openapi.apis.BatchV1Api;
 import io.kubernetes.client.openapi.apis.CoreV1Api;
@@ -129,7 +130,7 @@ class KubernetesWorkerActivatorTest {
             server.job.getSpec().getTemplate().getMetadata().getLabels().put("batch.kubernetes.io/job-name",server.job.getMetadata().getName());
             server.job.getSpec().getTemplate().getSpec().schedulerName("default-scheduler").serviceAccount("loadpilot-runner");
             var command=activator.prepare(server.plan,uids);assertThat(server.requests).hasSize(3).allMatch(value->value.startsWith("GET "));
-            assertThat(command.patchHash()).isEqualTo(K6PlanEnvelope.hash(command.patchJson()));var patch=json.readTree(command.patchJson());
+            assertThat(command.patchHash()).isEqualTo(Sha256.hex(command.patchJson()));var patch=json.readTree(command.patchJson());
             assertThat(patch.get(0).path("path").asText()).isEqualTo("/metadata/uid");assertThat(patch.get(1).path("path").asText()).isEqualTo("/metadata/resourceVersion");assertThat(patch.get(2).path("path").asText()).isEqualTo("/spec");
             assertThat(patch.get(2).at("/value/template/metadata/creationTimestamp").isNull()).isTrue();
             assertThat(patch.get(2).at("/value/template/spec/hostNetwork").isMissingNode()).isTrue();

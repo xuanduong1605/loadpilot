@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.*;
 import dev.loadpilot.integrations.k6.*;
+import dev.loadpilot.shared.Sha256;
 import io.kubernetes.client.openapi.ApiClient;
 import jakarta.validation.Validation;
 import okhttp3.tls.*;
@@ -29,7 +30,7 @@ class KubernetesWorkerPreparerTest {
         return new Prepared(envelope,fixture.ticket().submitOperationId(),fixture.ticket().workerName());
     }
     K6PlanEnvelope.Prepared altered(Prepared prepared,Consumer<ObjectNode> change) throws Exception {
-        var value=(ObjectNode)json.readTree(prepared.plan().canonicalJson());change.accept(value);String text=json.writeValueAsString(value);return new K6PlanEnvelope.Prepared(text,K6PlanEnvelope.hash(text));
+        var value=(ObjectNode)json.readTree(prepared.plan().canonicalJson());change.accept(value);String text=json.writeValueAsString(value);return new K6PlanEnvelope.Prepared(text,Sha256.hex(text));
     }
     class Fixture implements AutoCloseable {
         final HttpsServer server;final ExecutorService executor=Executors.newFixedThreadPool(2);final String ca;

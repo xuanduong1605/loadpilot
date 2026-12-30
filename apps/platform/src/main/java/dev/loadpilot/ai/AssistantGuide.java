@@ -4,6 +4,7 @@ import dev.loadpilot.ai.AssistantApi.Destination;
 import dev.loadpilot.ai.AssistantApi.Link;
 import dev.loadpilot.ai.AssistantApi.Task;
 import dev.loadpilot.experiments.ExperimentDrafts;
+import dev.loadpilot.experiments.ExperimentLibrary;
 import dev.loadpilot.experiments.ExperimentSnapshots;
 import dev.loadpilot.experiments.RunIntents;
 import dev.loadpilot.experiments.RunResults;
@@ -15,7 +16,9 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -304,8 +307,12 @@ class AssistantGuide {
         return snapshots.get(snapshot).inputs();
     }
 
-    ExperimentSnapshots.Inputs snapshotInputs(UUID snapshotId) {
-        return snapshots.get(snapshotId).inputs();
+    Map<UUID, Supplier<ExperimentSnapshots.Inputs>> inputsFor(List<ExperimentLibrary.ComparisonCandidate> runs) {
+        return snapshots.inputsById(runs.stream().map(ExperimentLibrary.ComparisonCandidate::snapshotId).toList());
+    }
+
+    Map<UUID, Supplier<RunResults.Saved>> resultsFor(List<ExperimentLibrary.ComparisonCandidate> runs) {
+        return results.savedByRun(runs.stream().map(run -> run.entry().id()).toList());
     }
 
     private enum RecordType {

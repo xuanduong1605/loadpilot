@@ -86,7 +86,7 @@ class KubernetesWorkerCollectorTest {
                     .spec(JSON.<V1Job>deserialize(JSON.serialize(planned),V1Job.class).getSpec().getTemplate().getSpec())
                     .status(new V1PodStatus().phase("Succeeded").containerStatuses(List.of(new V1ContainerStatus().name("k6").image(factory.policy.imageDigest()).imageID("sha256:"+"a".repeat(64)).ready(false).restartCount(0).state(new V1ContainerState().terminated(ended)))));
             fixture.overridePods=List.of(worker);
-            var data=collector.collectFinal(f.ticket(),planned,"final-job",factory.json);
+            var data=collector.collectFinalWithPod(f.ticket(),planned,"final-job",factory.json,false).collected();
             assertThat(data.podUid()).isEqualTo("final-pod");assertThat(data.summary().httpRequests()).isEqualTo(100);assertThat(fixture.requests).hasSize(3).noneMatch(request->request.contains("/log"));
             for(String change:List.of("missing","truncated","restart","image","policy","multiple","not-terminated")) {
                 ended.message(message);worker.getStatus().getContainerStatuses().getFirst().restartCount(0);worker.getSpec().getContainers().getFirst().image(factory.policy.imageDigest()).terminationMessagePolicy("File");worker.getStatus().phase("Succeeded");fixture.overridePods=List.of(worker);
@@ -100,12 +100,12 @@ class KubernetesWorkerCollectorTest {
                     case "not-terminated"->worker.getStatus().phase("Running");
                 }
                 if(Set.of("missing","truncated").contains(change)) {
-                    var noSummary=collector.collectFinal(f.ticket(),planned,"final-job",factory.json);
+                    var noSummary=collector.collectFinalWithPod(f.ticket(),planned,"final-job",factory.json,false).collected();
                     assertThat(noSummary.podUid()).isEqualTo("final-pod");
                     assertThat(noSummary.exitCode()).isZero();
                     assertThat(noSummary.summary()).isNull();
                 } else {
-                    assertThatThrownBy(()->collector.collectFinal(f.ticket(),planned,"final-job",factory.json)).as(change).isInstanceOf(KubernetesWorkerCollector.Problem.class).hasMessageNotContaining("private-token");
+                    assertThatThrownBy(()->collector.collectFinalWithPod(f.ticket(),planned,"final-job",factory.json,false)).as(change).isInstanceOf(KubernetesWorkerCollector.Problem.class).hasMessageNotContaining("private-token");
                 }
             }
         }

@@ -79,7 +79,7 @@ class AccessSecurityTest {
             log.detachAppender(events);
             events.stop();
         }
-        verify(database).update(anyString(), isNull(), eq("LOGIN"), eq("DENIED"));
+        verify(database).update(anyString(), isNull(), eq("LOGIN"), eq("SESSION"), isNull(), eq("DENIED"));
     }
 
     @Test void realCsrfLoginRotatesSessionAndLogoutRevokesAccess() throws Exception {
@@ -101,12 +101,12 @@ class AccessSecurityTest {
                 .andExpect(cookie().maxAge("LOADPILOT_SESSION", 0));
         assertThat(session.isInvalid()).isTrue();
         mvc.perform(get("/api/access/session")).andExpect(status().isUnauthorized());
-        verify(database).update(anyString(), eq("admin"), eq("LOGIN"), eq("SUCCESS"));
-        verify(database).update(anyString(), eq("admin"), eq("LOGOUT"), eq("SUCCESS"));
+        verify(database).update(anyString(), eq("admin"), eq("LOGIN"), eq("SESSION"), isNull(), eq("SUCCESS"));
+        verify(database).update(anyString(), eq("admin"), eq("LOGOUT"), eq("SESSION"), isNull(), eq("SUCCESS"));
     }
 
     @Test void databaseAuditFailureCannotEstablishAccess() throws Exception {
-        when(database.update(anyString(), any(), any(), any())).thenThrow(new DataAccessResourceFailureException("private-detail"));
+        when(database.update(anyString(), any(), any(), any(), any(), any())).thenThrow(new DataAccessResourceFailureException("private-detail"));
         var session = new MockHttpSession();
         mvc.perform(post("/api/access/login").session(session).with(csrf())
                         .param("username", "admin").param("password", "integration-test-password-123"))

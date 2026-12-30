@@ -1,9 +1,12 @@
 package dev.loadpilot.experiments;
 
 import com.fasterxml.jackson.databind.*;
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.integrations.k6.*;
+import dev.loadpilot.shared.Sha256;
 import java.time.*;
 import java.util.*;
+import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -55,31 +58,35 @@ public class RunResults {
         var evidence=new Evidence(run.id(),run.attemptId(),run.shardId(),plan.id(),plan.sha256(),jobUid,collected.podUid(),collected.startedAt(),collected.finishedAt(),collected.exitCode(),
                 "k6 handleSummary / Kubernetes termination message","WHOLE_RUN_INCLUDING_WARMUP_NOT_SLO",
                 summary==null?"SUMMARY_UNAVAILABLE":summary.availability(),summary);
-        String text=encode(evidence),hash=K6PlanEnvelope.hash(text);var prior=saved(runId);
+        String text=encode(evidence),hash=Sha256.hex(text);var prior=saved(runId);
         if(prior!=null) {
             if(!prior.sha256().equals(hash) || !prior.evidence().equals(evidence)) throw new ExperimentDrafts.Problem(409,"This attempt already has different immutable result evidence.");
             return prior;
         }
         if(run.revision()!=revision) throw new ExperimentDrafts.Problem(409,"Run changed during final result collection. Reobserve before recording.");
         db.update("INSERT INTO experiment_worker_result(attempt_id,run_id,plan_id,job_uid,pod_uid,sha256,result_json) VALUES (?,?,?,?,?,?,?)",run.attemptId(),run.id(),plan.id(),jobUid,collected.podUid(),hash,text);
-        db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES ('worker-results','WORKER_RESULT_RECORDED','EXPERIMENT',?,'SUCCESS')",run.id());
+        AuditLog.record(db, "worker-results", "WORKER_RESULT_RECORDED", "EXPERIMENT", run.id());
         return saved(runId);
     }
     @Transactional(readOnly=true) public Saved saved(UUID runId) {
-        var rows=db.query("SELECT * FROM experiment_worker_result WHERE run_id=?",(row,index)->verifySaved(
-                runId,
-                row.getObject("attempt_id",UUID.class),
-                row.getObject("plan_id",UUID.class),
-                row.getString("job_uid"),
-                row.getString("pod_uid"),
-                row.getString("result_json"),
-                row.getString("sha256"),
-                row.getObject("recorded_at",OffsetDateTime.class)),runId);
-        return rows.isEmpty()?null:rows.getFirst();
+        var row=savedByRun(List.of(runId)).get(runId);
+        return row==null?null:row.get();
+    }
+    /** Loads several results in one query. Each hash and identity is checked when its result is read. */
+    @Transactional(readOnly=true) public Map<UUID,Supplier<Saved>> savedByRun(Collection<UUID> runIds) {
+        var found=new HashMap<UUID,Supplier<Saved>>();
+        if(runIds.isEmpty()) return found;
+        db.query("SELECT * FROM experiment_worker_result WHERE run_id=ANY(?)",row->{
+            UUID runId=row.getObject("run_id",UUID.class),attemptId=row.getObject("attempt_id",UUID.class),planId=row.getObject("plan_id",UUID.class);
+            String jobUid=row.getString("job_uid"),podUid=row.getString("pod_uid"),text=row.getString("result_json"),hash=row.getString("sha256");
+            var recordedAt=row.getObject("recorded_at",OffsetDateTime.class);
+            found.put(runId,()->verifySaved(runId,attemptId,planId,jobUid,podUid,text,hash,recordedAt));
+        },(Object)runIds.toArray(UUID[]::new));
+        return found;
     }
     private Saved verifySaved(UUID runId,UUID attemptId,UUID planId,String jobUid,String podUid,String text,String hash,OffsetDateTime recordedAt) {
         try {
-            if(text==null || hash==null || !K6PlanEnvelope.hash(text).equals(hash)) throw new IllegalArgumentException();
+            if(text==null || hash==null || !Sha256.hex(text).equals(hash)) throw new IllegalArgumentException();
             var evidence=json.readValue(text,Evidence.class);
             if(!runId.equals(evidence.runId()) || !attemptId.equals(evidence.attemptId())
                     || !planId.equals(evidence.planId()) || !jobUid.equals(evidence.jobUid()) || !podUid.equals(evidence.podUid())) throw new IllegalArgumentException();

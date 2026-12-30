@@ -10,7 +10,6 @@ public class TargetAudit {
     private final JdbcTemplate database;
     public TargetAudit(JdbcTemplate database) { this.database = database; }
     public void record(String actor, String action, UUID target) {
-        database.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, ?, 'TARGET', ?, 'SUCCESS')",
-                actor, action, target);
+        AuditLog.record(database, actor, action, "TARGET", target);
     }
 }

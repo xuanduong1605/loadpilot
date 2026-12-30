@@ -2,7 +2,9 @@ package dev.loadpilot.experiments;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.integrations.k6.*;
+import dev.loadpilot.shared.Sha256;
 import io.kubernetes.client.openapi.JSON;
 import io.kubernetes.client.openapi.models.V1Job;
 import jakarta.validation.Validator;
@@ -44,7 +46,7 @@ public class ExecutionPlans {
     private Saved find(UUID runId) {
         return db.query("SELECT * FROM experiment_execution_plan WHERE run_id=?",(row,index)->{
             String text=row.getString("plan_json"),hash=row.getString("sha256");
-            if(!K6PlanEnvelope.hash(text).equals(hash)) throw new ExperimentDrafts.Problem(503,"Stored execution plan integrity verification failed.");
+            if(!Sha256.hex(text).equals(hash)) throw new ExperimentDrafts.Problem(503,"Stored execution plan integrity verification failed.");
             try {
                 var body=json.readTree(text);
                 String schema=body.path("schemaVersion").asText();
@@ -101,7 +103,7 @@ public class ExecutionPlans {
         var run=runs.get(runId);var submit=run.operations().stream().filter(op->op.kind().equals("SUBMIT")).findFirst().orElseThrow();
         db.update("INSERT INTO experiment_execution_plan(id,run_id,attempt_id,submit_operation_id,run_revision,sha256,plan_json,prepared_by) VALUES (?,?,?,?,?,?,?,?)",
                 UUID.randomUUID(),runId,run.attemptId(),submit.id(),run.revision(),plan.sha256(),plan.canonicalJson(),actor);
-        db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES (?,'EXECUTION_PLAN_PREPARED','EXPERIMENT',?,'SUCCESS')",actor,runId);
+        AuditLog.record(db, actor, "EXECUTION_PLAN_PREPARED", "EXPERIMENT", runId);
         return get(runId);
     }
     @Transactional public Saved verifyCurrent(UUID runId,String expectedHash,K6JobPlan.Policy policy,K6JobPlan.PinnedTarget target) {

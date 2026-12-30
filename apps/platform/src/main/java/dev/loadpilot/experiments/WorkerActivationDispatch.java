@@ -1,7 +1,9 @@
 package dev.loadpilot.experiments;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.integrations.k6.*;
+import dev.loadpilot.shared.Sha256;
 import io.kubernetes.client.openapi.JSON;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -72,7 +74,7 @@ public class WorkerActivationDispatch {
         public Receipts(JdbcTemplate db,RunIntents runs,ExecutionPlans plans,WorkerPreparationDispatch.Receipts preparation,ObjectMapper json) {this.db=db;this.runs=runs;this.plans=plans;this.preparation=preparation;this.json=json;}
         private Receipt read(ResultSet row,int index) throws SQLException {
             String patch=row.getString("patch_json"),hash=row.getString("patch_sha256");
-            if(!K6PlanEnvelope.hash(patch).equals(hash)) throw new ExperimentDrafts.Problem(503,"Activation patch integrity cannot be verified.");
+            if(!Sha256.hex(patch).equals(hash)) throw new ExperimentDrafts.Problem(503,"Activation patch integrity cannot be verified.");
             return new Receipt(row.getObject("operation_id",UUID.class),row.getObject("plan_id",UUID.class),row.getObject("run_id",UUID.class),row.getString("plan_sha256"),row.getString("job_uid"),row.getString("resource_version"),patch,hash,row.getLong("run_revision"),row.getString("outcome"),row.getString("acknowledged_version"),row.getObject("requested_at",OffsetDateTime.class),row.getObject("acknowledged_at",OffsetDateTime.class));
         }
         @Transactional(readOnly=true) public Receipt get(UUID planId) {return db.query("SELECT * FROM experiment_worker_activation WHERE plan_id=?",this::read,planId).stream().findFirst().orElse(null);}
@@ -129,6 +131,6 @@ public class WorkerActivationDispatch {
             if(outcome.equals("ACKNOWLEDGED")) db.update("UPDATE experiment_operation SET status='CONFIRMED',updated_at=CURRENT_TIMESTAMP WHERE id=?",operation);
             audit("WORKER_ACTIVATION_ACK",operation);return get(receipt.planId());
         }
-        private void audit(String action,UUID id) {db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES ('worker-activator',?,'EXPERIMENT',?,'SUCCESS')",action,id);}
+        private void audit(String action,UUID id) {AuditLog.record(db, "worker-activator", action, "EXPERIMENT", id);}
     }
 }

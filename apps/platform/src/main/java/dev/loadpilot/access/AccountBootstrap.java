@@ -1,5 +1,6 @@
 package dev.loadpilot.access;
 
+import dev.loadpilot.audit.AuditLog;
 import java.nio.charset.StandardCharsets;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
@@ -41,7 +42,7 @@ public class AccountBootstrap implements ApplicationRunner {
                 throw new IllegalArgumentException("Initial PLATFORM_PASSWORD must contain 8 to 72 UTF-8 bytes");
             database.update("INSERT INTO users(username, password, enabled) VALUES (?, ?, true)", username, encoder.encode(password));
             database.update("INSERT INTO authorities(username, authority) VALUES (?, 'ROLE_OPERATOR')", username);
-            database.update("INSERT INTO access_audit(actor, action, object_type, outcome) VALUES (?, 'ACCOUNT_BOOTSTRAP', 'ACCOUNT', 'SUCCESS')", username);
+            AuditLog.record(database, username, "ACCOUNT_BOOTSTRAP", "ACCOUNT", null);
         });
     }
 }

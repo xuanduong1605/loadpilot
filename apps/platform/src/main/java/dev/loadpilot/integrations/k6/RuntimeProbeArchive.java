@@ -2,11 +2,11 @@ package dev.loadpilot.integrations.k6;
 
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
+import dev.loadpilot.shared.Sha256;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.security.MessageDigest;
 import java.util.*;
 import static java.nio.file.StandardOpenOption.*;
 
@@ -56,13 +56,13 @@ public final class RuntimeProbeArchive {
     /** Caller must validate/sanitize captured API/probe data before archiving. No raw log/error/credential API exists. */
     public Reference store(K6PlanEnvelope.Prepared original,RuntimeProbePlan.Prepared plan,byte[] verifiedArtifact){
         if(verifiedArtifact==null || verifiedArtifact.length==0 || verifiedArtifact.length>262144)throw denied();
-        prepare(original,plan);byte[] copy=verifiedArtifact.clone();String hash=hash(copy);writeOnce(hash+".artifact",copy);return new Reference(plan.sha256(),hash);
+        prepare(original,plan);byte[] copy=verifiedArtifact.clone();String hash=Sha256.hex(copy);writeOnce(hash+".artifact",copy);return new Reference(plan.sha256(),hash);
     }
     public byte[] read(K6PlanEnvelope.Prepared original,RuntimeProbePlan.Prepared plan,Reference reference){
         try{
             plans.verify(original,plan);if(reference==null || !plan.sha256().equals(reference.planSha256()) || !SignedRuntimeEvidence.sha(reference.artifactSha256()))throw denied();
             if(!Arrays.equals(readBounded(plan.sha256()+".plan.json",65536),bytes(plan.canonicalJson())))throw denied();
-            byte[] value=readBounded(reference.artifactSha256()+".artifact",262144);if(!hash(value).equals(reference.artifactSha256()))throw denied();return value;
+            byte[] value=readBounded(reference.artifactSha256()+".artifact",262144);if(!Sha256.hex(value).equals(reference.artifactSha256()))throw denied();return value;
         }catch(Exception invalid){throw denied();}
     }
     private byte[] readBounded(String name,int maximum) throws Exception {
@@ -88,6 +88,5 @@ public final class RuntimeProbeArchive {
         }
     }
     private static byte[] bytes(String value){return value.getBytes(StandardCharsets.UTF_8);}
-    private static String hash(byte[] bytes){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));}catch(Exception invalid){throw denied();}}
     private static IllegalStateException denied(){return new IllegalStateException("Probe archive could not preserve or verify immutable evidence.");}
 }

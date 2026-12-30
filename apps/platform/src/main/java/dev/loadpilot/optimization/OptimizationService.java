@@ -2,6 +2,7 @@ package dev.loadpilot.optimization;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.experiments.*;
 import dev.loadpilot.integrations.Inspection;
 import dev.loadpilot.integrations.SystemInspector;
@@ -182,35 +183,43 @@ public class OptimizationService {
 
     public String owner() { return owner; }
 
+    private record EvaluatedReadiness(Readiness readiness, ExperimentSnapshots.Inputs inputs, Instant workerTokenExpiresAt) {}
+
     /** Preflight check for CPU/replica optimization on a finalized snapshot. Never mutates workloads. */
     public Readiness readiness(UUID snapshotId) {
+        return evaluateReadiness(snapshotId).readiness();
+    }
+
+    private EvaluatedReadiness evaluateReadiness(UUID snapshotId) {
         var snapshot = snapshots.get(snapshotId);
         var inputs = snapshot.inputs();
         var target = inputs.target();
         Integer reqRate = inputs.measurementRate() != null ? inputs.measurementRate()
                 : inputs.settings() != null ? inputs.settings().minimumRate() : null;
         if (inputs.sloPolicy() == null) {
-            return new Readiness(false, "SLO_POLICY_REQUIRED", "Snapshot lacks an explicit SLO policy for optimization.",
-                    target.id(), target.namespace(), target.deployment(), target.container(), null, null, null, null, null, reqRate, false);
+            return new EvaluatedReadiness(new Readiness(false, "SLO_POLICY_REQUIRED", "Snapshot lacks an explicit SLO policy for optimization.",
+                    target.id(), target.namespace(), target.deployment(), target.container(), null, null, null, null, null, reqRate, false), inputs, null);
         }
         try {
             runs.verifySnapshotScope(snapshotId);
         } catch (ExperimentDrafts.Problem problem) {
-            return new Readiness(false, "SNAPSHOT_SCOPE_INVALID", problem.getMessage(),
-                    target.id(), target.namespace(), target.deployment(), target.container(), null, null, null, null, null, reqRate, false);
+            return new EvaluatedReadiness(new Readiness(false, "SNAPSHOT_SCOPE_INVALID", problem.getMessage(),
+                    target.id(), target.namespace(), target.deployment(), target.container(), null, null, null, null, null, reqRate, false), inputs, null);
         }
         try {
             sourcePolicy.verify(inputs);
         } catch (ExperimentDrafts.Problem problem) {
-            return new Readiness(false, "INVALID_SCRIPT_POLICY", problem.getMessage(),
-                    target.id(), target.namespace(), target.deployment(), target.container(), null, null, null, null, null, reqRate, false);
+            return new EvaluatedReadiness(new Readiness(false, "INVALID_SCRIPT_POLICY", problem.getMessage(),
+                    target.id(), target.namespace(), target.deployment(), target.container(), null, null, null, null, null, reqRate, false), inputs, null);
         }
+        Instant workerTokenExpiresAt = null;
         if (workers != null) {
             var workerCheck = workers.check(target.id());
             if (workerCheck.state() != WorkerCredentialVerifier.State.READY) {
-                return new Readiness(false, "WORKER_CONNECTION_NOT_READY", workerCheck.message(),
-                        target.id(), target.namespace(), target.deployment(), target.container(), null, null, null, null, null, reqRate, false);
+                return new EvaluatedReadiness(new Readiness(false, "WORKER_CONNECTION_NOT_READY", workerCheck.message(),
+                        target.id(), target.namespace(), target.deployment(), target.container(), null, null, null, null, null, reqRate, false), inputs, null);
             }
+            workerTokenExpiresAt = workerCheck.tokenExpiresAt();
         }
         String workloadUid = null;
         Integer curReplicas = null;
@@ -237,35 +246,40 @@ public class OptimizationService {
         boolean grantConfigured = mutationAdapter != null
                 && mutationAdapter.isConfiguredFor(target.id(), target.namespace(), target.deployment(), target.container());
         if (!grantConfigured) {
-            return new Readiness(false, "MUTATION_GRANT_REQUIRED",
+            return new EvaluatedReadiness(new Readiness(false, "MUTATION_GRANT_REQUIRED",
                     "Target-cluster Deployment mutation grant is not configured for " + target.namespace() + "/" + target.deployment()
                             + " (" + target.container() + "). Read-only inspection accounts and k6 worker credentials cannot mutate target workloads.",
                     target.id(), target.namespace(), target.deployment(), target.container(),
-                    workloadUid, curReplicas, curCpu, curMemReq, curMemLim, reqRate, false);
+                    workloadUid, curReplicas, curCpu, curMemReq, curMemLim, reqRate, false), inputs, workerTokenExpiresAt);
         }
         if (!monitoring) {
-            return new Readiness(false, "MONITOR_DISABLED", RunStarts.Gate.MONITOR_DISABLED.message(),
+            return new EvaluatedReadiness(new Readiness(false, "MONITOR_DISABLED", RunStarts.Gate.MONITOR_DISABLED.message(),
                     target.id(), target.namespace(), target.deployment(), target.container(),
-                    workloadUid, curReplicas, curCpu, curMemReq, curMemLim, reqRate, true);
+                    workloadUid, curReplicas, curCpu, curMemReq, curMemLim, reqRate, true), inputs, workerTokenExpiresAt);
         }
         if (workloadUid == null || workloadUid.isBlank()) {
-            return new Readiness(false, "TARGET_INSPECTION_REQUIRED",
+            return new EvaluatedReadiness(new Readiness(false, "TARGET_INSPECTION_REQUIRED",
                     "Cannot verify target Deployment UID via read-only inspection before authorizing workload mutation.",
                     target.id(), target.namespace(), target.deployment(), target.container(),
-                    null, curReplicas, curCpu, curMemReq, curMemLim, reqRate, true);
+                    null, curReplicas, curCpu, curMemReq, curMemLim, reqRate, true), inputs, workerTokenExpiresAt);
         }
-        return new Readiness(true, "READY",
+        return new EvaluatedReadiness(new Readiness(true, "READY",
                 "Optimization is ready for bounded CPU/replica trials (memory stays fixed; original fields restore automatically on every exit).",
                 target.id(), target.namespace(), target.deployment(), target.container(),
-                workloadUid, curReplicas, curCpu, curMemReq, curMemLim, reqRate, true);
+                workloadUid, curReplicas, curCpu, curMemReq, curMemLim, reqRate, true), inputs, workerTokenExpiresAt);
     }
 
     /** Checks explicit authorization, scope and live permission. Changes nothing. */
     public Readiness authorize(StartRequest request) {
+        return authorizeForStart(request).readiness();
+    }
+
+    private EvaluatedReadiness authorizeForStart(StartRequest request) {
         if (!request.mutationAuthorized()) {
             throw new ExperimentDrafts.Problem(400, "Explicit workload mutation authorization is required.");
         }
-        var preflight = readiness(request.snapshotId());
+        var evaluated = evaluateReadiness(request.snapshotId());
+        var preflight = evaluated.readiness();
         if (!preflight.mutationGrantConfigured()) {
             throw new ExperimentDrafts.Problem(403, preflight.message());
         }
@@ -278,7 +292,7 @@ public class OptimizationService {
         }
         String refused = mutationAdapter.permissionProblem(preflight.targetId());
         if (refused != null) throw new ExperimentDrafts.Problem(403, refused);
-        return preflight;
+        return evaluated;
     }
 
     /**
@@ -286,13 +300,14 @@ public class OptimizationService {
      * Nothing is changed here; the runner picks the session up.
      */
     public SessionView start(StartRequest request, String actor) {
-        var preflight = authorize(request);
+        var evaluated = authorizeForStart(request);
+        var preflight = evaluated.readiness();
         var method = request.method() == null ? Method.SEARCH : request.method();
         boolean grid = method == Method.FULL_GRID;
         if (grid && request.policy().setups() > FullGrid.MAXIMUM_SETUPS)
             throw new ExperimentDrafts.Problem(400, "These bounds give " + request.policy().setups() + " setups. A full grid can test up to " + FullGrid.MAXIMUM_SETUPS + ".");
         var policy = grid ? request.policy().withMaximumCandidates(request.policy().setups()) : request.policy();
-        var inputs = snapshots.get(request.snapshotId()).inputs();
+        var inputs = evaluated.inputs();
         var settings = inputs.settings();
         if (!"experiment-input-v5".equals(inputs.schemaVersion()) || inputs.executionBounds() == null)
             throw new ExperimentDrafts.Problem(409, "Review a new snapshot before optimizing.");
@@ -306,7 +321,7 @@ public class OptimizationService {
         if (request.timeBudgetSeconds() < needed)
             throw new ExperimentDrafts.Problem(400, "Allow at least " + Math.ceilDiv(needed, 60L) + " minutes: " + least + " setups with " + MATCHING_RESULTS + " tests each.");
         requireValidUntil(mutationAdapter.permissionExpiresAt(preflight.targetId()), request.timeBudgetSeconds(), "change");
-        requireValidUntil(workers.check(preflight.targetId()).tokenExpiresAt(), request.timeBudgetSeconds(), "load test");
+        requireValidUntil(evaluated.workerTokenExpiresAt(), request.timeBudgetSeconds(), "load test");
 
         UUID id = UUID.randomUUID();
         try (var port = mutationAdapter.openPort(preflight.targetId(), preflight.namespace(), preflight.deployment(),
@@ -478,7 +493,7 @@ public class OptimizationService {
     }
 
     private void audit(String actor, String action, UUID id, String outcome) {
-        db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, ?, 'EXPERIMENT', ?, ?)", actor, action, id, outcome);
+        AuditLog.record(db, actor, action, "EXPERIMENT", id, outcome);
     }
 
     @Transactional(readOnly = true)

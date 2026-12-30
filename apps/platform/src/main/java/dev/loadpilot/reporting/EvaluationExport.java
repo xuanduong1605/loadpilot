@@ -111,24 +111,32 @@ public class EvaluationExport {
 
     @Transactional(readOnly = true)
     public Export read(UUID targetId) {
-        return new Export(FORMAT, Instant.now(), rows(Table.SESSIONS, targetId), rows(Table.TRIALS, targetId),
-                rows(Table.OPTIMIZATIONS, targetId), rows(Table.SETUPS, targetId), rows(Table.SETUP_TESTS, targetId));
+        UUID[] adaptiveIds = sessionIds("adaptive_load_session", targetId);
+        UUID[] optIds = sessionIds("optimization_session", targetId);
+        return new Export(FORMAT, Instant.now(),
+                adaptiveIds.length == 0 ? List.of() : rows(Table.SESSIONS.sql, adaptiveIds),
+                adaptiveIds.length == 0 ? List.of() : rows(Table.TRIALS.sql, adaptiveIds),
+                optIds.length == 0 ? List.of() : rows(Table.OPTIMIZATIONS.sql, optIds),
+                optIds.length == 0 ? List.of() : rows(Table.SETUPS.sql, optIds),
+                optIds.length == 0 ? List.of() : rows(Table.SETUP_TESTS.sql, optIds));
     }
 
-    private List<Map<String, Object>> rows(Table table, UUID targetId) {
+    private UUID[] sessionIds(String source, UUID targetId) {
         var ids = targetId == null
-                ? db.queryForList("SELECT id FROM " + table.source() + " ORDER BY created_at LIMIT ?", UUID.class, MAXIMUM_SESSIONS + 1)
-                : db.queryForList("SELECT id FROM " + table.source() + " WHERE target_id = ? ORDER BY created_at LIMIT ?", UUID.class, targetId, MAXIMUM_SESSIONS + 1);
+                ? db.queryForList("SELECT id FROM " + source + " ORDER BY created_at LIMIT ?", UUID.class, MAXIMUM_SESSIONS + 1)
+                : db.queryForList("SELECT id FROM " + source + " WHERE target_id = ? ORDER BY created_at LIMIT ?", UUID.class, targetId, MAXIMUM_SESSIONS + 1);
         // Refuse rather than silently leave sessions out of an evaluation.
         if (ids.size() > MAXIMUM_SESSIONS)
             throw new ExperimentDrafts.Problem(409, "More than " + MAXIMUM_SESSIONS + " sessions match. Export one service at a time.");
-        return rows(table.sql, ids.toArray(UUID[]::new));
+        return ids.toArray(UUID[]::new);
     }
 
     @Transactional(readOnly = true)
     public String csv(UUID targetId, Table table) {
-        var rows = rows(table, targetId);
-        var csv = new StringBuilder(String.join(",", columns(table))).append('\n');
+        UUID[] ids = sessionIds(table.source(), targetId);
+        var rows = ids.length == 0 ? List.<Map<String, Object>>of() : rows(table.sql, ids);
+        var headers = rows.isEmpty() ? columns(table) : rows.getFirst().keySet();
+        var csv = new StringBuilder(String.join(",", headers)).append('\n');
         for (var row : rows) {
             var cells = new StringJoiner(",");
             row.values().forEach(value -> cells.add(value == null ? "" : ReportExporter.sanitizeCsvCell(value.toString())));

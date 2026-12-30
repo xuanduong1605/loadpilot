@@ -2,9 +2,11 @@ package dev.loadpilot.loadtesting;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.experiments.*;
 import dev.loadpilot.loadtesting.AdaptiveModels.*;
 import dev.loadpilot.measurements.SloVerdict;
+import dev.loadpilot.targets.TargetStore;
 import jakarta.validation.constraints.*;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -121,9 +123,7 @@ public class AdaptiveSessionStore {
         if (bounds == null || bounds.precisionIterationsPerSecond() == null) {
             throw new ExperimentDrafts.Problem(400, "Adaptive snapshot must specify an explicit precision step.");
         }
-        if (Boolean.TRUE.equals(db.queryForObject(
-                "SELECT EXISTS (SELECT 1 FROM project WHERE namespace = ? AND production_locked = TRUE)",
-                Boolean.class, inputs.target().namespace()))) {
+        if (TargetStore.productionLocked(db, inputs.target().namespace())) {
             throw new ExperimentDrafts.Problem(409, "This project has production lock enabled. Unlock it in Projects before starting an adaptive session.");
         }
 
@@ -153,8 +153,7 @@ public class AdaptiveSessionStore {
                 initial.proposedRate(), initial.action() == Action.STOP ? initial.reason() : null,
                 actor, method.name());
         insertDecision(id, 0, List.of(), initial);
-        db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, 'ADAPTIVE_SESSION_CREATED', 'EXPERIMENT', ?, 'SUCCESS')",
-                actor, id);
+        AuditLog.record(db, actor, "ADAPTIVE_SESSION_CREATED", "EXPERIMENT", id);
         return get(id);
     }
 
@@ -216,8 +215,7 @@ public class AdaptiveSessionStore {
                 decision.action() == Action.STOP ? decision.reason() : null,
                 allTrials.size(), totalElapsed, nextStatus, sessionId);
 
-        db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, 'ADAPTIVE_TRIAL_RECORDED', 'EXPERIMENT', ?, 'SUCCESS')",
-                actor == null ? "adaptive-orchestrator" : actor, sessionId);
+        AuditLog.record(db, actor == null ? "adaptive-orchestrator" : actor, "ADAPTIVE_TRIAL_RECORDED", "EXPERIMENT", sessionId);
         return get(sessionId);
     }
 
@@ -291,34 +289,38 @@ public class AdaptiveSessionStore {
                 WHERE id = ?
                 """, decision.conclusion().name(), decision.highestValidPassRate(), decision.lowestValidFailRate(),
                 decision.reason(), elapsed, sessionId);
-        db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, 'ADAPTIVE_BUDGET_EXHAUSTED', 'EXPERIMENT', ?, 'SUCCESS')",
-                actor == null ? "adaptive-orchestrator" : actor, sessionId);
+        AuditLog.record(db, actor == null ? "adaptive-orchestrator" : actor, "ADAPTIVE_BUDGET_EXHAUSTED", "EXPERIMENT", sessionId);
         return get(sessionId);
     }
 
     @Transactional
     public SessionView stop(UUID sessionId, String actor) {
-        var locked = db.queryForList("SELECT status FROM adaptive_load_session WHERE id = ? FOR UPDATE", String.class, sessionId);
+        var locked = db.query("SELECT * FROM adaptive_load_session WHERE id = ? FOR UPDATE",
+                (row, i) -> new Object[]{mapSummary(row), decode(row.getString("config_json"), Config.class)}, sessionId);
         if (locked.isEmpty()) throw new ExperimentDrafts.Problem(404, "Adaptive session not found.");
-        if ("CANCELLED".equals(locked.getFirst()) || "COMPLETED".equals(locked.getFirst())) {
-            return get(sessionId); // Idempotent stop
+        SessionSummary summary = (SessionSummary) locked.getFirst()[0];
+        Config config = (Config) locked.getFirst()[1];
+        Map<Integer, UUID> runIds = new HashMap<>();
+        List<TrialObservation> trials = loadTrials(sessionId, runIds);
+        List<DecisionRecord> decisions = new ArrayList<>(loadDecisions(sessionId));
+        if ("CANCELLED".equals(summary.status()) || "COMPLETED".equals(summary.status())) {
+            return buildView(summary, config, trials, decisions, runIds); // Idempotent stop
         }
-        var current = get(sessionId);
-        Decision decision = AdaptiveLoadEngine.decide(current.summary().algorithmVersion(), current.config(), current.trials(), current.summary().elapsedSeconds(), true);
-        List<UUID> evidenceIds = current.trials().stream().map(TrialObservation::evidenceId).filter(Objects::nonNull).toList();
-        insertDecision(sessionId, current.decisions().size(), evidenceIds, decision);
+        Decision decision = AdaptiveLoadEngine.decide(summary.algorithmVersion(), config, trials, summary.elapsedSeconds(), true);
+        List<UUID> evidenceIds = trials.stream().map(TrialObservation::evidenceId).filter(Objects::nonNull).toList();
+        decisions.add(insertDecision(sessionId, decisions.size(), evidenceIds, decision));
 
-        db.update("""
+        SessionSummary updated = db.queryForObject("""
                 UPDATE adaptive_load_session
                 SET status = 'CANCELLED', finished_at = CURRENT_TIMESTAMP, conclusion = ?, next_proposed_rate = NULL, stop_reason = ?,
                     active_trial_index = NULL, active_run_id = NULL, active_trial_snapshot_id = NULL,
                     waiting_reason = NULL, waiting_detail = NULL, waiting_profile_sha256 = NULL,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
-                """, decision.conclusion().name(), decision.reason(), sessionId);
-        db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, 'ADAPTIVE_SESSION_STOPPED', 'EXPERIMENT', ?, 'SUCCESS')",
-                actor, sessionId);
-        return get(sessionId);
+                RETURNING *
+                """, (row, i) -> mapSummary(row), decision.conclusion().name(), decision.reason(), sessionId);
+        AuditLog.record(db, actor, "ADAPTIVE_SESSION_STOPPED", "EXPERIMENT", sessionId);
+        return buildView(updated, config, trials, List.copyOf(decisions), runIds);
     }
 
     @Transactional(readOnly = true)
@@ -328,23 +330,20 @@ public class AdaptiveSessionStore {
         if (rows.isEmpty()) throw new ExperimentDrafts.Problem(404, "Adaptive session not found.");
         SessionSummary summary = (SessionSummary) rows.getFirst()[0];
         Config config = (Config) rows.getFirst()[1];
-        List<TrialObservation> trials = loadTrials(sessionId);
+        Map<Integer, UUID> runIds = new HashMap<>();
+        List<TrialObservation> trials = loadTrials(sessionId, runIds);
         List<DecisionRecord> decisions = loadDecisions(sessionId);
-        Map<Integer, UUID> runIds = loadTrialRunIds(sessionId);
+        return buildView(summary, config, trials, decisions, runIds);
+    }
+
+    private SessionView buildView(SessionSummary summary, Config config, List<TrialObservation> trials,
+                                  List<DecisionRecord> decisions, Map<Integer, UUID> runIds) {
         Decision replayed = AdaptiveLoadEngine.decide(summary.algorithmVersion(), config, trials, summary.elapsedSeconds(), "CANCELLED".equals(summary.status()));
         boolean replayMatches = replayed.conclusion() == summary.conclusion()
                 && Objects.equals(replayed.proposedRate(), summary.nextProposedRate())
                 && Objects.equals(replayed.highestValidPassRate(), summary.highestValidPassRate())
                 && Objects.equals(replayed.lowestValidFailRate(), summary.lowestValidFailRate());
-        return new SessionView(summary, config, trials, decisions, replayMatches, runIds);
-    }
-
-    private Map<Integer, UUID> loadTrialRunIds(UUID sessionId) {
-        Map<Integer, UUID> map = new LinkedHashMap<>();
-        db.query("SELECT trial_index, run_id FROM adaptive_load_trial WHERE session_id = ? AND run_id IS NOT NULL ORDER BY trial_index",
-                (row, i) -> { map.put(row.getInt("trial_index"), row.getObject("run_id", UUID.class)); return null; },
-                sessionId);
-        return Map.copyOf(map);
+        return new SessionView(summary, config, trials, decisions, replayMatches, Map.copyOf(runIds));
     }
 
     @Transactional(readOnly = true)
@@ -358,18 +357,23 @@ public class AdaptiveSessionStore {
                 (row, i) -> mapSummary(row), capped);
     }
 
-    private List<TrialObservation> loadTrials(UUID sessionId) {
-        return db.query("SELECT * FROM adaptive_load_trial WHERE session_id = ? ORDER BY trial_index",
-                (row, i) -> new TrialObservation(
-                        row.getInt("trial_index"),
-                        row.getInt("requested_rate"),
-                        row.getObject("achieved_rate") == null ? null : row.getDouble("achieved_rate"),
-                        SloVerdict.Outcome.valueOf(row.getString("outcome")),
-                        row.getObject("evidence_id", UUID.class),
-                        row.getLong("elapsed_seconds"),
-                        row.getBoolean("generator_saturated"),
-                        row.getString("note")
-                ), sessionId);
+    private List<TrialObservation> loadTrials(UUID sessionId) { return loadTrials(sessionId, new HashMap<>()); }
+
+    /** Also records which run produced each trial in {@code runIds}. */
+    private List<TrialObservation> loadTrials(UUID sessionId, Map<Integer, UUID> runIds) {
+        return db.query("SELECT * FROM adaptive_load_trial WHERE session_id = ? ORDER BY trial_index", (row, i) -> {
+            UUID runId = row.getObject("run_id", UUID.class);
+            if (runId != null) runIds.put(row.getInt("trial_index"), runId);
+            return new TrialObservation(
+                    row.getInt("trial_index"),
+                    row.getInt("requested_rate"),
+                    row.getObject("achieved_rate") == null ? null : row.getDouble("achieved_rate"),
+                    SloVerdict.Outcome.valueOf(row.getString("outcome")),
+                    row.getObject("evidence_id", UUID.class),
+                    row.getLong("elapsed_seconds"),
+                    row.getBoolean("generator_saturated"),
+                    row.getString("note"));
+        }, sessionId);
     }
 
     private List<DecisionRecord> loadDecisions(UUID sessionId) {
@@ -387,15 +391,19 @@ public class AdaptiveSessionStore {
                 ), sessionId);
     }
 
-    private void insertDecision(UUID sessionId, int index, List<UUID> evidenceIds, Decision decision) {
-        db.update("""
+    private DecisionRecord insertDecision(UUID sessionId, int index, List<UUID> evidenceIds, Decision decision) {
+        UUID id = UUID.randomUUID();
+        OffsetDateTime decidedAt = db.queryForObject("""
                 INSERT INTO adaptive_load_decision
                     (id, session_id, decision_index, algorithm_version, supporting_evidence_ids,
                      action, proposed_rate, conclusion, reason)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, UUID.randomUUID(), sessionId, index, decision.algorithmVersion(),
+                RETURNING decided_at
+                """, OffsetDateTime.class, id, sessionId, index, decision.algorithmVersion(),
                 encode(evidenceIds), decision.action().name(), decision.proposedRate(),
                 decision.conclusion().name(), decision.reason());
+        return new DecisionRecord(id, index, decision.algorithmVersion(), evidenceIds, decision.action(),
+                decision.proposedRate(), decision.conclusion(), decision.reason(), decidedAt);
     }
 
     private SessionSummary mapSummary(ResultSet row) throws SQLException {

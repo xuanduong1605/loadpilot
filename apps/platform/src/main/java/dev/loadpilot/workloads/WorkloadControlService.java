@@ -1,5 +1,6 @@
 package dev.loadpilot.workloads;
 
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.experiments.ExperimentDrafts;
 import dev.loadpilot.targets.TargetStore;
 import dev.loadpilot.workloads.WorkloadModels.*;
@@ -96,9 +97,7 @@ public class WorkloadControlService {
         int boundedLease = Math.max(30, Math.min(leaseSeconds, 3600));
         var target = targets.forReview(targetId);
         if (target.archivedAt() != null) throw new ExperimentDrafts.Problem(409, "Archived targets cannot be mutated.");
-        if (Boolean.TRUE.equals(db.queryForObject(
-                "SELECT EXISTS (SELECT 1 FROM project WHERE namespace = ? AND production_locked = TRUE)",
-                Boolean.class, target.namespace()))) {
+        if (TargetStore.productionLocked(db, target.namespace())) {
             throw new ExperimentDrafts.Problem(409, "This project has production lock enabled; workload mutation is denied.");
         }
 
@@ -597,8 +596,7 @@ public class WorkloadControlService {
     }
 
     private void audit(String actor, String action, UUID objectId, String outcome) {
-        db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, ?, 'WORKLOAD', ?, ?)",
-                actor == null || actor.isBlank() ? "workload-control" : actor, action, objectId, outcome);
+        AuditLog.record(db, actor == null || actor.isBlank() ? "workload-control" : actor, action, "WORKLOAD", objectId, outcome);
     }
 
     private static String safeMsg(RuntimeException e) {

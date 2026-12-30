@@ -1,6 +1,7 @@
 package dev.loadpilot.integrations;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.audit.TargetAudit;
 import dev.loadpilot.experiments.RunIntents;
 import dev.loadpilot.targets.Target;
@@ -92,6 +93,16 @@ public class ConnectionStore {
             this(revision, kubernetesUrl, kubernetesCa, hasKubernetesToken, prometheusUrl, prometheusCa, hasPrometheusToken,
                     updatedAt, hasKubernetesToken ? new WorkerView(revision, 1, kubernetesUrl, kubernetesCa, null, null, null, true, false) : null, false, null, null, null, null);
         }
+        View asRenewing() {
+            return new View(
+                    revision, kubernetesUrl, kubernetesCa, hasKubernetesToken,
+                    prometheusUrl, prometheusCa, hasPrometheusToken, updatedAt,
+                    worker, inherited, kubernetesTokenExpiresAt, kubernetesTokenExpiringSoon,
+                    prometheusTokenExpiresAt, prometheusTokenExpiringSoon,
+                    version, prometheusVersion, prometheusAuthMode,
+                    inspectionAccountName, inspectionAccountUid, inspectionAutoRenewable,
+                    "RENEWING", "Automatic inspection token renewal is in progress.", inspectionLastRenewedAt);
+        }
     }
 
     public record WorkerView(long revision, long version, String url, String ca, String namespace,
@@ -156,10 +167,64 @@ public class ConnectionStore {
                 row.getObject("updated_at", OffsetDateTime.class).toInstant()), id).stream().findFirst().orElse(null);
     }
 
+    private record DirectRows(Stored connection, WorkerStored worker) {}
+
+    record TargetView(View view, String namespace) {}
+
+    private DirectRows readDirect(UUID id) {
+        return database.query("""
+                SELECT c.revision AS c_revision, c.version AS c_version, c.prometheus_version AS c_prom_version,
+                       c.prometheus_auth_mode AS c_prom_auth_mode, c.kubernetes_url AS c_kube_url,
+                       c.kubernetes_ca AS c_kube_ca, c.kubernetes_token AS c_kube_token,
+                       c.prometheus_url AS c_prom_url, c.prometheus_ca AS c_prom_ca,
+                       c.prometheus_token AS c_prom_token, c.account_name AS c_account_name,
+                       c.account_uid AS c_account_uid, c.account_namespace AS c_account_namespace,
+                       c.auto_renewable AS c_auto_renewable, c.token_expires_at AS c_token_expires_at,
+                       c.renewal_status AS c_renewal_status, c.renewal_message AS c_renewal_message,
+                       c.last_renewed_at AS c_last_renewed_at, c.next_retry_at AS c_next_retry_at,
+                       c.consecutive_failures AS c_consecutive_failures, c.updated_at AS c_updated_at,
+                       w.revision AS w_revision, w.version AS w_version, w.kubernetes_url AS w_kube_url,
+                       w.kubernetes_ca AS w_kube_ca, w.runner_namespace AS w_runner_namespace,
+                       w.account_name AS w_account_name, w.account_uid AS w_account_uid,
+                       w.legacy AS w_legacy, w.kubernetes_token AS w_kube_token
+                FROM (SELECT ?::uuid AS target_id) q
+                LEFT JOIN system_connection c ON c.target_id = q.target_id
+                LEFT JOIN worker_connection w ON w.target_id = q.target_id
+                """, (row, index) -> {
+            long cRev = row.getLong("c_revision");
+            Stored conn = row.wasNull() ? null : new Stored(
+                    cRev, row.getLong("c_version"), row.getLong("c_prom_version"),
+                    Objects.requireNonNullElse(row.getString("c_prom_auth_mode"), "INDEPENDENT"),
+                    row.getString("c_kube_url"), row.getString("c_kube_ca"), row.getString("c_kube_token"),
+                    row.getString("c_prom_url"), row.getString("c_prom_ca"), row.getString("c_prom_token"),
+                    row.getString("c_account_name"), row.getString("c_account_uid"), row.getString("c_account_namespace"),
+                    row.getBoolean("c_auto_renewable"),
+                    toInstant(row.getObject("c_token_expires_at", OffsetDateTime.class)),
+                    Objects.requireNonNullElse(row.getString("c_renewal_status"), "NOT_ENROLLED"),
+                    row.getString("c_renewal_message"),
+                    toInstant(row.getObject("c_last_renewed_at", OffsetDateTime.class)),
+                    toInstant(row.getObject("c_next_retry_at", OffsetDateTime.class)),
+                    row.getInt("c_consecutive_failures"),
+                    row.getObject("c_updated_at", OffsetDateTime.class).toInstant());
+            long wRev = row.getLong("w_revision");
+            WorkerStored worker = row.wasNull() ? null : new WorkerStored(
+                    new WorkerView(wRev, row.getLong("w_version"), row.getString("w_kube_url"),
+                            row.getString("w_kube_ca"), row.getString("w_runner_namespace"),
+                            row.getString("w_account_name"), row.getString("w_account_uid"), row.getBoolean("w_legacy")),
+                    row.getString("w_kube_token"));
+            return new DirectRows(conn, worker);
+        }, id).stream().findFirst().orElse(new DirectRows(null, null));
+    }
+
     public View view(UUID id) {
+        return viewWithNamespace(id).view();
+    }
+
+    TargetView viewWithNamespace(UUID id) {
         var target = targets.get(id);
-        Stored stored = read(id);
-        var execution = readWorker(id);
+        DirectRows direct = readDirect(id);
+        Stored stored = direct.connection();
+        WorkerStored execution = direct.worker();
         Instant soon = Instant.now().plusSeconds(900);
         WorkerView worker = null;
         if (execution != null) {
@@ -175,39 +240,24 @@ public class ConnectionStore {
                 ? projects.readConnectionViewForNamespace(target.namespace()) : null;
         if (worker == null && projectView != null && projectView.worker() != null) {
             var pw = projectView.worker();
-            Instant workerExp = cipher.available() && projects != null
-                    ? projects.readWorkerTokenExpiryForNamespace(target.namespace())
-                    : null;
-            worker = new WorkerView(pw.revision(), pw.version(), pw.url(), pw.ca(),
+            worker = pw.inherited() ? pw : new WorkerView(pw.revision(), pw.version(), pw.url(), pw.ca(),
                     pw.namespace(), pw.accountName(), pw.accountUid(), pw.legacy(), true,
-                    workerExp, workerExp != null ? !workerExp.isAfter(soon) : null);
+                    pw.tokenExpiresAt(), pw.tokenExpiringSoon());
         }
         if (stored == null) {
             if (projectView != null && projectView.hasKubernetesToken()) {
-                Instant kubeExp = projectView.kubernetesTokenExpiresAt();
-                Instant promExp = projectView.prometheusTokenExpiresAt();
-                if ((kubeExp == null || promExp == null) && cipher.available() && projects != null) {
-                    var mat = projects.readMaterialForNamespace(target.namespace());
-                    if (mat != null) {
-                        if (kubeExp == null) kubeExp = JwtExpiry.extractExpiry(mat.kubernetesToken());
-                        if (promExp == null) {
-                            promExp = "SHARED_KUBERNETES".equals(projectView.prometheusAuthMode())
-                                    ? kubeExp : JwtExpiry.extractExpiry(mat.prometheusToken());
-                        }
-                    }
-                }
-                return new View(
+                return new TargetView(new View(
                         projectView.revision(), projectView.kubernetesUrl(), projectView.kubernetesCa(),
                         projectView.hasKubernetesToken(), projectView.prometheusUrl(), projectView.prometheusCa(),
                         projectView.hasPrometheusToken(), projectView.updatedAt(), worker, true,
-                        kubeExp, kubeExp != null ? !kubeExp.isAfter(soon) : null,
-                        promExp, promExp != null ? !promExp.isAfter(soon) : null,
+                        projectView.kubernetesTokenExpiresAt(), projectView.kubernetesTokenExpiringSoon(),
+                        projectView.prometheusTokenExpiresAt(), projectView.prometheusTokenExpiringSoon(),
                         projectView.version(), projectView.prometheusVersion(), projectView.prometheusAuthMode(),
                         projectView.inspectionAccountName(), projectView.inspectionAccountUid(),
                         projectView.inspectionAutoRenewable(), projectView.inspectionRenewalStatus(),
-                        projectView.inspectionRenewalMessage(), projectView.inspectionLastRenewedAt());
+                        projectView.inspectionRenewalMessage(), projectView.inspectionLastRenewedAt()), target.namespace());
             }
-            return new View(0, "", "", false, "", "", false, null, worker, false);
+            return new TargetView(new View(0, "", "", false, "", "", false, null, worker, false), target.namespace());
         }
         boolean sharedProm = "SHARED_KUBERNETES".equals(stored.promAuthMode);
         Instant kubeExp = stored.tokenExpiresAt;
@@ -217,7 +267,7 @@ public class ConnectionStore {
         Instant promExp = sharedProm
                 ? kubeExp
                 : (cipher.available() ? JwtExpiry.extractExpiry(openInspectionToken(stored.promToken, id + ":prom")) : null);
-        return new View(
+        return new TargetView(new View(
                 stored.revision, stored.kubeUrl, stored.kubeCa, !stored.kubeToken.isEmpty(),
                 stored.promUrl, stored.promCa, sharedProm ? !stored.kubeToken.isEmpty() : !stored.promToken.isEmpty(),
                 stored.updated, worker, false,
@@ -225,7 +275,7 @@ public class ConnectionStore {
                 promExp, promExp != null ? !promExp.isAfter(soon) : null,
                 stored.version, stored.promVersion, stored.promAuthMode,
                 stored.accountName, stored.accountUid, stored.autoRenewable,
-                stored.renewalStatus, stored.renewalMessage, stored.lastRenewedAt);
+                stored.renewalStatus, stored.renewalMessage, stored.lastRenewedAt), target.namespace());
     }
 
     private WorkerStored readWorker(UUID id) {
@@ -440,8 +490,7 @@ public class ConnectionStore {
                 Math.max(0, consecutiveFailures), targetId, expectedVersion, expectedRevision);
         if (updated != 1) return false;
         if (auditAction != null && !auditAction.isBlank() && actor != null && !actor.isBlank()) {
-            database.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, ?, 'TARGET', ?, ?)",
-                    actor, auditAction, targetId, auditOutcome == null ? "FAILED" : auditOutcome);
+            AuditLog.record(database, actor, auditAction, "TARGET", targetId, auditOutcome == null ? "FAILED" : auditOutcome);
         }
         return true;
     }

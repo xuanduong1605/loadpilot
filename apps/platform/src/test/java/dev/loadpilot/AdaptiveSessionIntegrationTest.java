@@ -120,7 +120,12 @@ class AdaptiveSessionIntegrationTest {
 
         mvc.perform(get("/api/experiments/adaptive/readiness?snapshotId=" + derived.id()))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("MODE_MISMATCH"));
+                .andExpect(jsonPath("$.code").value("MODE_MISMATCH"))
+                .andExpect(jsonPath("$.message").value("Adaptive readiness requires a finalized ADAPTIVE_LOAD snapshot."));
+        mvc.perform(get("/api/experiments/adaptive/" + java.util.UUID.randomUUID()))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("ADAPTIVE_ERROR"));
+        mvc.perform(get("/api/experiments/adaptive/not-an-id"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("ADAPTIVE_INVALID"));
 
         // Advancing an active session without runtime admission configured records a clear waiting diagnostic without failing the session
         var session = adaptive.create(adaptiveSnap.id(), "admin");

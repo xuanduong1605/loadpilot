@@ -3,6 +3,7 @@ package dev.loadpilot;
 import com.fasterxml.jackson.databind.*;
 import dev.loadpilot.experiments.*;
 import dev.loadpilot.integrations.k6.*;
+import dev.loadpilot.shared.Sha256;
 import jakarta.validation.Validation;
 import java.util.*;
 import org.junit.jupiter.api.Test;
@@ -16,7 +17,7 @@ class RuntimeProbeScopeTest {
     final ObjectMapper json=new ObjectMapper().findAndRegisterModules();
     @Test void prototypeUsesExactReviewedInputsCurrentScopeAndExplicitRuntimeWithoutReservingARun() throws Exception{
         var owner=new K6JobPlanTest();var fixture=owner.fixture(owner.steady(),"export default function(){}\n");var snap=fixture.snapshot();String canonical=json.writeValueAsString(snap.inputs());
-        var real=new ExperimentSnapshots.Snapshot(snap.id(),snap.inputs(),K6PlanEnvelope.hash(canonical),snap.createdBy(),snap.createdAt(),true,false);
+        var real=new ExperimentSnapshots.Snapshot(snap.id(),snap.inputs(),Sha256.hex(canonical),snap.createdBy(),snap.createdAt(),true,false);
         var snapshots=mock(ExperimentSnapshots.Store.class);when(snapshots.get(real.id())).thenReturn(real);when(snapshots.canonicalInputs(real.id())).thenReturn(canonical);var runs=mock(RunIntents.class);var clusters=mock(ExecutionClusterClients.class);var source=mock(ExecutionSourcePolicy.class);var destinations=mock(ExecutionDestinationPolicy.class);
         var binding=new ExecutionClusterClients.Binding(real.inputs().target().id(),1,"https://cluster.invalid",List.of("192.0.2.20"),owner.policy.namespace(),List.of("RUNTIME","PROBE_READ"),"a".repeat(64));when(clusters.binding(real.inputs().target().id(),owner.policy.namespace())).thenReturn(binding);when(destinations.pin(real.inputs().target().baseUrl())).thenReturn(owner.destination);
         var api=new RuntimeProbeScopeApi(snapshots,runs,new ExecutionRuntimePolicy(owner.policy),destinations,clusters,source,json,Validation.buildDefaultValidatorFactory().getValidator(),86400);var review=api.review(real.id());assertThat(review.maximumEvidenceValiditySeconds()).isEqualTo(86400);

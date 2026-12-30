@@ -1,6 +1,7 @@
 package dev.loadpilot.experiments;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.integrations.k6.*;
 import dev.loadpilot.integrations.k6.KubernetesWorkerPreparer.Resource;
 import java.sql.ResultSet;
@@ -128,6 +129,6 @@ public class WorkerPreparationDispatch {
             audit("WORKER_PREPARATION_ACK",id);
             return get(receipt.planId(),receipt.resource());
         }
-        private void audit(String action,UUID id) {db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES ('worker-preparer',?,'EXPERIMENT',?,'SUCCESS')",action,id);}
+        private void audit(String action,UUID id) {AuditLog.record(db, "worker-preparer", action, "EXPERIMENT", id);}
     }
 }

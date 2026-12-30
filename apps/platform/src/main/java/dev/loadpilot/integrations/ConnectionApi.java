@@ -71,21 +71,13 @@ public class ConnectionApi {
     }
 
     @GetMapping("/targets/{id}/connection") ConnectionStore.View connection(@PathVariable UUID id) {
-        ConnectionStore.View view = store.view(id);
+        ConnectionStore.TargetView resolved = store.viewWithNamespace(id);
+        ConnectionStore.View view = resolved.view();
         if (inspectionRenewer != null && view.revision() > 0) {
             boolean activeRenew = view.inherited()
-                    ? (targets != null && inspectionRenewer.isRenewingProject(targets.get(id).namespace()))
+                    ? inspectionRenewer.isRenewingProject(resolved.namespace())
                     : inspectionRenewer.isRenewingTarget(id);
-            if (activeRenew) {
-                return new ConnectionStore.View(
-                        view.revision(), view.kubernetesUrl(), view.kubernetesCa(), view.hasKubernetesToken(),
-                        view.prometheusUrl(), view.prometheusCa(), view.hasPrometheusToken(), view.updatedAt(),
-                        view.worker(), view.inherited(), view.kubernetesTokenExpiresAt(), view.kubernetesTokenExpiringSoon(),
-                        view.prometheusTokenExpiresAt(), view.prometheusTokenExpiringSoon(),
-                        view.version(), view.prometheusVersion(), view.prometheusAuthMode(),
-                        view.inspectionAccountName(), view.inspectionAccountUid(), view.inspectionAutoRenewable(),
-                        "RENEWING", "Automatic inspection token renewal is in progress.", view.inspectionLastRenewedAt());
-            }
+            if (activeRenew) return view.asRenewing();
         }
         return view;
     }
@@ -102,23 +94,11 @@ public class ConnectionApi {
                 var existing = store.readDirectInspectionForVerify(id);
                 tokenToVerify = existing == null ? "" : existing.token();
             }
-            if (tokenToVerify == null || tokenToVerify.isBlank()) throw ConnectionProblem.invalid();
-            String endpoint = store.validateWorkerEndpoint(input.kubernetesUrl(), input.kubernetesCa());
-            String promAuthMode = input.normalizedPrometheusAuthMode();
-            ConnectionStore.SharedPrometheusProxy sharedProxy = null;
-            if ("SHARED_KUBERNETES".equals(promAuthMode)) {
-                ConnectionStore.validatePrometheusAuthMode(promAuthMode, endpoint, input.prometheusUrl().trim());
-                sharedProxy = ConnectionStore.parseSharedPrometheusProxy(input.prometheusUrl().trim());
-            }
-            try {
-                verified = inspectionVerifier.verify(endpoint, input.kubernetesCa().trim(), tokenToVerify.trim(),
-                        target.namespace(), target.deployment(), sharedProxy);
-                InspectionCredentialVerifier.assertExpectedIdentity(
-                        verified, target.namespace(), input.expectedServiceAccount(), input.expectedServiceAccountUid());
-            } catch (InspectionCredentialVerifier.Failure failure) {
-                throw new ConnectionProblem(failure.state() == InspectionCredentialVerifier.State.BUSY ? 429 : 422,
-                        "INSPECTION_" + failure.state().name(), failure.getMessage());
-            }
+            verified = inspectionVerifier.verifyForSave(
+                    input.kubernetesUrl(), input.kubernetesCa(), tokenToVerify,
+                    input.prometheusUrl(), input.normalizedPrometheusAuthMode(),
+                    target.namespace(), target.deployment(),
+                    input.expectedServiceAccount(), input.expectedServiceAccountUid());
         }
         ConnectionStore.View saved = store.save(id, input, verified, actor.getName());
         if (metricCatalog != null) metricCatalog.evictTarget(id);

@@ -1,5 +1,6 @@
 package dev.loadpilot.experiments;
 
+import dev.loadpilot.audit.AuditLog;
 import jakarta.validation.Validator;
 import jakarta.validation.constraints.*;
 import java.util.Objects;
@@ -84,7 +85,7 @@ public class RunObservations {
             db.update("UPDATE experiment_operation SET status='CONFIRMED',updated_at=CURRENT_TIMESTAMP WHERE id=?",submit.id());
         if(next==RunLifecycle.Status.CANCELLED || (next==RunLifecycle.Status.FAILED && run.status()==RunLifecycle.Status.STOPPING))
             db.update("UPDATE experiment_operation SET status='CONFIRMED',updated_at=CURRENT_TIMESTAMP WHERE attempt_id=? AND kind='STOP'",run.attemptId());
-        db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES ('worker-observer','WORKER_OBSERVED','EXPERIMENT',?,'SUCCESS')",runId);
+        AuditLog.record(db, "worker-observer", "WORKER_OBSERVED", "EXPERIMENT", runId);
         return runs.get(runId);
     }
 }

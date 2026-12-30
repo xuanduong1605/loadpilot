@@ -13,7 +13,6 @@ import java.security.Principal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.web.bind.annotation.*;
@@ -32,18 +31,17 @@ public class ProjectApi {
     private final InspectionTokenRenewer inspectionRenewer;
     private final TargetStore targets;
     private final MetricCatalogService metricCatalog;
-    private final EndpointPolicy policy;
 
     public ProjectApi(ProjectStore projects, WorkerCredentialVerifier verifier, SystemInspector inspector,
                       WorkerTokenRenewer renewer) {
-        this(projects, verifier, inspector, renewer, null, null, null, null, null);
+        this(projects, verifier, inspector, renewer, null, null, null, null);
     }
 
     @Autowired
     public ProjectApi(ProjectStore projects, WorkerCredentialVerifier verifier, SystemInspector inspector,
                       WorkerTokenRenewer renewer, InspectionCredentialVerifier inspectionVerifier,
                       InspectionTokenRenewer inspectionRenewer, TargetStore targets,
-                      MetricCatalogService metricCatalog, EndpointPolicy policy) {
+                      MetricCatalogService metricCatalog) {
         this.projects = projects;
         this.verifier = verifier;
         this.inspector = inspector;
@@ -52,7 +50,6 @@ public class ProjectApi {
         this.inspectionRenewer = inspectionRenewer;
         this.targets = targets;
         this.metricCatalog = metricCatalog;
-        this.policy = policy;
     }
 
     public record BatchServiceItem(
@@ -105,29 +102,16 @@ public class ProjectApi {
         TransportGuards.requireSecureTransport(request);
         String ns = ProjectStore.normalizeNamespace(namespace);
         InspectionCredentialVerifier.Identity verified = null;
-        if (input.shouldVerifyAndEnroll() && inspectionVerifier != null && policy != null) {
+        if (input.shouldVerifyAndEnroll() && inspectionVerifier != null) {
             String tokenToVerify = input.kubernetesToken();
             if (tokenToVerify == null || tokenToVerify.isBlank()) {
                 var existing = projects.readInspectionForVerify(ns);
                 tokenToVerify = existing == null ? "" : existing.token();
             }
-            if (tokenToVerify == null || tokenToVerify.isBlank()) throw ConnectionProblem.invalid();
-            String endpoint = ConnectionStore.validateClusterEndpoint(policy, input.kubernetesUrl().trim(), input.kubernetesCa().trim());
-            String promAuthMode = input.normalizedPrometheusAuthMode();
-            ConnectionStore.SharedPrometheusProxy sharedProxy = null;
-            if ("SHARED_KUBERNETES".equals(promAuthMode)) {
-                ConnectionStore.validatePrometheusAuthMode(promAuthMode, endpoint, input.prometheusUrl().trim());
-                sharedProxy = ConnectionStore.parseSharedPrometheusProxy(input.prometheusUrl().trim());
-            }
-            try {
-                verified = inspectionVerifier.verify(endpoint, input.kubernetesCa().trim(), tokenToVerify.trim(),
-                        ns, null, sharedProxy);
-                InspectionCredentialVerifier.assertExpectedIdentity(
-                        verified, ns, input.expectedServiceAccount(), input.expectedServiceAccountUid());
-            } catch (InspectionCredentialVerifier.Failure failure) {
-                throw new ConnectionProblem(failure.state() == InspectionCredentialVerifier.State.BUSY ? 429 : 422,
-                        "INSPECTION_" + failure.state().name(), failure.getMessage());
-            }
+            verified = inspectionVerifier.verifyForSave(
+                    input.kubernetesUrl(), input.kubernetesCa(), tokenToVerify,
+                    input.prometheusUrl(), input.normalizedPrometheusAuthMode(),
+                    ns, null, input.expectedServiceAccount(), input.expectedServiceAccountUid());
         }
         ProjectStore.ProjectView saved = projects.saveConnection(ns, input, verified, actor == null ? "system" : actor.getName());
         if (metricCatalog != null) metricCatalog.evictNamespace(ns);
@@ -171,9 +155,7 @@ public class ProjectApi {
             projects.upsert(ns, new ProjectStore.UpsertInput(ns, "", false), who);
         }
 
-        List<Target> existing = targets.list(0, 100, false).items().stream()
-                .filter(t -> ns.equals(t.namespace()))
-                .toList();
+        List<Target> existing = targets.activeInNamespace(ns);
         List<Target> created = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
 
@@ -227,14 +209,6 @@ public class ProjectApi {
     private ProjectStore.ProjectView withLiveRenewalStatus(ProjectStore.ProjectView view) {
         if (inspectionRenewer == null || !view.hasClusterConnection()) return view;
         if (!inspectionRenewer.isRenewingProject(view.namespace())) return view;
-        return new ProjectStore.ProjectView(
-                view.namespace(), view.name(), view.defaultBaseUrl(), view.productionLocked(), view.revision(),
-                view.updatedAt(), view.hasClusterConnection(), view.connectionRevision(), view.kubernetesUrl(),
-                view.kubernetesCa(), view.prometheusUrl(), view.prometheusCa(), view.hasPrometheusToken(),
-                view.worker(), view.connectionVersion(), view.prometheusVersion(), view.prometheusAuthMode(),
-                view.inspectionAccountName(), view.inspectionAccountUid(), view.inspectionAutoRenewable(),
-                view.kubernetesTokenExpiresAt(), view.kubernetesTokenExpiringSoon(),
-                view.prometheusTokenExpiresAt(), view.prometheusTokenExpiringSoon(),
-                "RENEWING", "Automatic inspection token renewal is in progress.", view.inspectionLastRenewedAt());
+        return view.asRenewing();
     }
 }

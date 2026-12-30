@@ -1,5 +1,6 @@
 package dev.loadpilot.access;
 
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.shared.HttpRequestLog;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -18,8 +19,7 @@ public class AccessAudit {
 
     public boolean record(HttpServletResponse response, String actor, String action, String outcome) throws IOException {
         try {
-            database.update("INSERT INTO access_audit(actor, action, object_type, outcome) VALUES (?, ?, 'SESSION', ?)",
-                    actor, action, outcome);
+            AuditLog.record(database, actor, action, "SESSION", null, outcome);
             return true;
         } catch (DataAccessException unavailable) {
             HttpRequestLog.recordFailure(unavailable);

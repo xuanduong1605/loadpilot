@@ -1,10 +1,11 @@
 package dev.loadpilot.reporting;
 
 import com.fasterxml.jackson.databind.*;
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.experiments.*;
-import dev.loadpilot.integrations.k6.K6PlanEnvelope;
 import dev.loadpilot.measurements.*;
 import dev.loadpilot.reporting.ReportModels.*;
+import dev.loadpilot.shared.Sha256;
 import dev.loadpilot.workloads.WorkloadControlService;
 import dev.loadpilot.workloads.WorkloadModels.RestorationState;
 import java.sql.ResultSet;
@@ -76,18 +77,17 @@ public class ReportService {
         var verdict = measurements.find(runId);
         // Attach a workload session only when it is unresolved or was created at/after this run,
         // avoiding false attribution of older completed workload sessions to an unrelated run.
-        OffsetDateTime runCreatedAt = db.queryForObject(
-                "SELECT created_at FROM experiment_run WHERE id = ?", OffsetDateTime.class, runId);
         var wkIds = db.queryForList("""
                 SELECT o.workload_session_id FROM optimization_trial t JOIN optimization_session o ON o.id = t.session_id WHERE t.run_id = ?
                 """, UUID.class, runId);
         if (wkIds.isEmpty()) wkIds = db.queryForList("""
                 SELECT id FROM workload_mutation_session
                 WHERE target_id = ?
-                  AND (restoration_state NOT IN ('NOT_REQUIRED', 'RESTORED') OR created_at >= ?)
+                  AND (restoration_state NOT IN ('NOT_REQUIRED', 'RESTORED')
+                       OR created_at >= (SELECT created_at FROM experiment_run WHERE id = ?))
                 ORDER BY CASE WHEN restoration_state NOT IN ('NOT_REQUIRED', 'RESTORED') THEN 0 ELSE 1 END, created_at DESC
                 LIMIT 1
-                """, UUID.class, run.targetId(), runCreatedAt);
+                """, UUID.class, run.targetId(), runId);
         var wk = wkIds.isEmpty() ? null : workloads.getSession(wkIds.getFirst());
 
         List<String> limitations = new ArrayList<>();
@@ -182,16 +182,16 @@ public class ReportService {
         );
 
         String encoded = encode(doc);
-        String sha256 = K6PlanEnvelope.hash(encoded);
-        db.update("""
+        String sha256 = Sha256.hex(encoded);
+        OffsetDateTime createdAt = db.queryForObject("""
                 INSERT INTO report_snapshot
                     (id, run_id, snapshot_id, verdict_id, workload_session_id, schema_version, report_json, sha256, created_by)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, reportId, run.id(), snap.id(), verdict == null ? null : verdict.id(),
+                RETURNING created_at
+                """, OffsetDateTime.class, reportId, run.id(), snap.id(), verdict == null ? null : verdict.id(),
                 wk == null ? null : wk.id(), ReportModels.SCHEMA_VERSION, encoded, sha256, actor);
-        db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, 'REPORT_SNAPSHOT_CREATED', 'EXPERIMENT', ?, 'SUCCESS')",
-                actor, reportId);
-        return get(reportId);
+        AuditLog.record(db, actor, "REPORT_SNAPSHOT_CREATED", "EXPERIMENT", reportId);
+        return new SavedReport(reportId, run.id(), snap.id(), ReportModels.SCHEMA_VERSION, doc, sha256, actor, createdAt);
     }
 
     @Transactional(readOnly = true)
@@ -261,28 +261,24 @@ public class ReportService {
         Instant cutoff = Instant.now().minus(Duration.ofDays(boundedDays));
         OffsetDateTime cutoffTs = cutoff.atOffset(ZoneOffset.UTC);
 
-        int protectedActive = Objects.requireNonNullElse(db.queryForObject("""
-                SELECT count(*) FROM experiment_run r
-                WHERE r.created_at < ?
-                  AND (r.status IN ('QUEUED', 'SUBMITTING', 'RUNNING', 'STOPPING', 'RECOVERY_REQUIRED')
-                       OR EXISTS (SELECT 1 FROM workload_lease wl WHERE wl.target_id = r.target_id AND wl.status IN ('ACTIVE', 'RECOVERY_LOCKED'))
-                       OR EXISTS (SELECT 1 FROM workload_mutation_session wm WHERE wm.target_id = r.target_id AND wm.restoration_state NOT IN ('NOT_REQUIRED', 'RESTORED')))
-                """, Integer.class, cutoffTs), 0);
-
-        int protectedReports = Objects.requireNonNullElse(db.queryForObject("""
-                SELECT count(*) FROM experiment_run r
-                WHERE r.created_at < ?
-                  AND EXISTS (SELECT 1 FROM report_snapshot rs WHERE rs.run_id = r.id)
-                """, Integer.class, cutoffTs), 0);
-
-        int eligible = Objects.requireNonNullElse(db.queryForObject("""
-                SELECT count(*) FROM experiment_run r
-                WHERE r.created_at < ?
-                  AND r.status IN ('COMPLETED', 'FAILED', 'CANCELLED')
-                  AND NOT EXISTS (SELECT 1 FROM report_snapshot rs WHERE rs.run_id = r.id)
-                  AND NOT EXISTS (SELECT 1 FROM workload_lease wl WHERE wl.target_id = r.target_id AND wl.status IN ('ACTIVE', 'RECOVERY_LOCKED'))
-                  AND NOT EXISTS (SELECT 1 FROM workload_mutation_session wm WHERE wm.target_id = r.target_id AND wm.restoration_state NOT IN ('NOT_REQUIRED', 'RESTORED'))
-                """, Integer.class, cutoffTs), 0);
+        int[] counts = db.queryForObject("""
+                WITH aged AS (
+                    SELECT r.status IN ('COMPLETED', 'FAILED', 'CANCELLED') AS is_terminal,
+                           (r.status IN ('QUEUED', 'SUBMITTING', 'RUNNING', 'STOPPING', 'RECOVERY_REQUIRED')
+                            OR EXISTS (SELECT 1 FROM workload_lease wl WHERE wl.target_id = r.target_id AND wl.status IN ('ACTIVE', 'RECOVERY_LOCKED'))
+                            OR EXISTS (SELECT 1 FROM workload_mutation_session wm WHERE wm.target_id = r.target_id AND wm.restoration_state NOT IN ('NOT_REQUIRED', 'RESTORED'))) AS is_active,
+                           EXISTS (SELECT 1 FROM report_snapshot rs WHERE rs.run_id = r.id) AS has_report
+                    FROM experiment_run r
+                    WHERE r.created_at < ?
+                )
+                SELECT count(*) FILTER (WHERE is_active)::int AS protected_active,
+                       count(*) FILTER (WHERE has_report)::int AS protected_reports,
+                       count(*) FILTER (WHERE is_terminal AND NOT is_active AND NOT has_report)::int AS eligible
+                FROM aged
+                """, (row, idx) -> new int[]{row.getInt("protected_active"), row.getInt("protected_reports"), row.getInt("eligible")}, cutoffTs);
+        int protectedActive = counts == null ? 0 : counts[0];
+        int protectedReports = counts == null ? 0 : counts[1];
+        int eligible = counts == null ? 0 : counts[2];
 
         int deleted = 0;
         if (!dryRun && eligible > 0) {
@@ -297,8 +293,7 @@ public class ReportService {
                       AND NOT EXISTS (SELECT 1 FROM workload_lease wl WHERE wl.target_id = r.target_id AND wl.status IN ('ACTIVE', 'RECOVERY_LOCKED'))
                       AND NOT EXISTS (SELECT 1 FROM workload_mutation_session wm WHERE wm.target_id = r.target_id AND wm.restoration_state NOT IN ('NOT_REQUIRED', 'RESTORED'))
                     """, cutoffTs);
-            db.update("INSERT INTO access_audit(actor, action, object_type, object_id, outcome) VALUES (?, 'RETENTION_PURGE', 'SYSTEM', ?, 'SUCCESS')",
-                    actor, UUID.randomUUID());
+            AuditLog.record(db, actor, "RETENTION_PURGE", "SYSTEM", UUID.randomUUID());
         }
         return new RetentionResult(dryRun, cutoff, eligible, protectedActive, protectedReports, deleted);
     }
@@ -316,7 +311,7 @@ public class ReportService {
     private SavedReport verify(UUID id, UUID runId, UUID snapshotId, String schemaVersion,
                                String jsonText, String sha256, String createdBy, OffsetDateTime createdAt) {
         try {
-            if (!K6PlanEnvelope.hash(jsonText).equals(sha256)) throw new IllegalArgumentException("Hash mismatch");
+            if (!Sha256.hex(jsonText).equals(sha256)) throw new IllegalArgumentException("Hash mismatch");
             var doc = canonical.readValue(jsonText, ReportDocument.class);
             if (!id.equals(doc.reportId()) || !runId.equals(doc.runId())) throw new IllegalArgumentException("Identity mismatch");
             return new SavedReport(id, runId, snapshotId, schemaVersion, doc, sha256, createdBy, createdAt);

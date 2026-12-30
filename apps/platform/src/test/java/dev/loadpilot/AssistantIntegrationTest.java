@@ -41,6 +41,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.Mockito.*;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -817,7 +818,13 @@ class AssistantIntegrationTest {
         stubComparisonInputs(differentRate, 6);
         stubComparisonInputs(partialOnly, 5);
         doReturn(viewWithWhole(baseline, 210.0)).when(runResults).read(baseline);
-        doReturn(viewWithWhole(eligible, 180.0).result()).when(runResults).saved(eligible);
+        doReturn(java.util.Map.<UUID, java.util.function.Supplier<RunResults.Saved>>of(eligible, () -> viewWithWhole(eligible, 180.0).result()))
+                .when(runResults).savedByRun(anyCollection());
+        doAnswer(call -> {
+            var inputs = new java.util.HashMap<UUID, java.util.function.Supplier<ExperimentSnapshots.Inputs>>();
+            for (UUID id : call.<java.util.Collection<UUID>>getArgument(0)) inputs.put(id, () -> snapshots.get(id).inputs());
+            return inputs;
+        }).when(snapshots).inputsById(anyCollection());
         addWorkerResultRow(eligible);
         addWorkerResultRow(differentRate);
         String path = "/api/assistant/runs/" + baseline + "/comparison-options";

@@ -2,7 +2,9 @@ package dev.loadpilot.experiments;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.*;
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.integrations.k6.*;
+import dev.loadpilot.shared.Sha256;
 import java.time.*;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -47,7 +49,7 @@ public class StartWorkflows {
     @Transactional(readOnly=true) public View read(UUID id){
         runs.get(id);var rows=db.query("SELECT * FROM experiment_start_workflow WHERE run_id=?",(row,index)->{
             RuntimeAdmission.Grant grant=null;String text=row.getString("admission_json");
-            if(text!=null)try{if(!K6PlanEnvelope.hash(text).equals(row.getString("admission_sha256")))throw new IllegalArgumentException();grant=json.readValue(text,RuntimeAdmission.Grant.class);var saved=plans.get(id);if(!saved.id().equals(row.getObject("plan_id",UUID.class)) || !saved.sha256().equals(grant.planSha256()))throw new IllegalArgumentException();}
+            if(text!=null)try{if(!Sha256.hex(text).equals(row.getString("admission_sha256")))throw new IllegalArgumentException();grant=json.readValue(text,RuntimeAdmission.Grant.class);var saved=plans.get(id);if(!saved.id().equals(row.getObject("plan_id",UUID.class)) || !saved.sha256().equals(grant.planSha256()))throw new IllegalArgumentException();}
             catch(Exception invalid){throw new ExperimentDrafts.Problem(503,"Stored start admission cannot be verified.");}
             return new View(id,row.getString("state"),row.getString("reason"),row.getObject("plan_id",UUID.class),grant,row.getObject("updated_at",OffsetDateTime.class),row.getString("admission_detail"));
         },id);return rows.isEmpty()?new View(id,"NOT_SCHEDULED","WAITING",null,null,null,null):rows.getFirst();
@@ -56,9 +58,9 @@ public class StartWorkflows {
         requireOwner(claim);var run=runs.get(claim.runId());
         if(grant==null || grant.verificationId()==null || !plan.runId().equals(run.id()) || !plan.sha256().equals(grant.planSha256()) || grant.evidenceSha256()==null || !grant.evidenceSha256().matches("[a-f0-9]{64}") || grant.validUntil()==null || grant.validUntil().isBefore(run.deadlineAt().toInstant()))throw new ExperimentDrafts.Problem(503,"Runtime admission does not cover this exact bounded worker.");
         var old=read(run.id());if(old.admission()!=null){if(!old.planId().equals(plan.id()) || !old.admission().equals(grant))throw new ExperimentDrafts.Problem(409,"Start already has different admission evidence.");return;}
-        try{String text=json.writeValueAsString(grant);if(db.update("UPDATE experiment_start_workflow SET plan_id=?,admission_json=?,admission_sha256=?,updated_at=clock_timestamp() WHERE run_id=? AND lease_token=? AND plan_id IS NULL",plan.id(),text,K6PlanEnvelope.hash(text),run.id(),claim.token())!=1)throw new IllegalStateException();}
+        try{String text=json.writeValueAsString(grant);if(db.update("UPDATE experiment_start_workflow SET plan_id=?,admission_json=?,admission_sha256=?,updated_at=clock_timestamp() WHERE run_id=? AND lease_token=? AND plan_id IS NULL",plan.id(),text,Sha256.hex(text),run.id(),claim.token())!=1)throw new IllegalStateException();}
         catch(JsonProcessingException invalid){throw new IllegalStateException("Cannot persist runtime admission.");}
-        db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES (?,'RUN_ADMISSION_RECORDED','EXPERIMENT',?,'SUCCESS')",actor(run.id()),run.id());
+        AuditLog.record(db, actor(run.id()), "RUN_ADMISSION_RECORDED", "EXPERIMENT", run.id());
     }
     @Transactional public void finish(Claim claim,String state,String reason){
         finish(claim,state,reason,null);
@@ -77,6 +79,6 @@ public class StartWorkflows {
         String next=run.status()==RunLifecycle.Status.STOPPING && "USER".equals(reason)?"CANCELLED":"FAILED";
         db.update("UPDATE experiment_run SET status=?,revision=revision+1,updated_at=clock_timestamp() WHERE id=?",next,id);
         db.update("UPDATE experiment_operation SET status=CASE WHEN kind='STOP' THEN 'CONFIRMED' ELSE 'CANCELLED' END,updated_at=clock_timestamp() WHERE attempt_id=? AND status='PENDING'",run.attemptId());
-        db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES ('start-coordinator','RUN_START_NO_EFFECTS_REJECTED','EXPERIMENT',?,'SUCCESS')",id);return true;
+        AuditLog.record(db, "start-coordinator", "RUN_START_NO_EFFECTS_REJECTED", "EXPERIMENT", id);return true;
     }
 }

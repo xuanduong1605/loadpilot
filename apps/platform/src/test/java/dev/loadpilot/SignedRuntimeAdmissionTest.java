@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.*;
 import dev.loadpilot.integrations.ConnectionStore;
 import dev.loadpilot.integrations.k6.*;
+import dev.loadpilot.shared.Sha256;
 import java.io.IOException;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
@@ -126,7 +127,7 @@ class SignedRuntimeAdmissionTest {
             assertThat(SignedRuntimeEvidence.profile(prepared(changed),json)).as(field).isNotEqualTo(profile);
         }
     }
-    K6PlanEnvelope.Prepared prepared(JsonNode body){String text=body.toString();return new K6PlanEnvelope.Prepared(text,K6PlanEnvelope.hash(text));}
+    K6PlanEnvelope.Prepared prepared(JsonNode body){String text=body.toString();return new K6PlanEnvelope.Prepared(text,Sha256.hex(text));}
     Map<String,JsonNode> reads(K6PlanEnvelope.Prepared plan) throws Exception {
         var body=json.readTree(plan.canonicalJson());var paths=KubernetesRuntimeState.paths(body,"network-system","cni-agent");Map<String,JsonNode> reads=new LinkedHashMap<>();
         reads.put(paths.get(0),json.readTree("{\"metadata\":{\"resourceVersion\":\"1\"},\"items\":[{\"metadata\":{\"name\":\"node-a\",\"uid\":\"node-uid\",\"labels\":{\"kubernetes.io/os\":\"linux\"}},\"spec\":{},\"status\":{\"nodeInfo\":{\"bootID\":\"boot-a\",\"containerRuntimeVersion\":\"containerd://fixture\"},\"conditions\":[{\"type\":\"Ready\",\"status\":\"True\"}]}}]}"));
@@ -212,10 +213,9 @@ class SignedRuntimeAdmissionTest {
             var state=new KubernetesRuntimeState(b.clients(),json,"network-system","cni-agent");var admission=new SignedRuntimeAdmission(evidence(),state,Clock.fixed(now,ZoneOffset.UTC));
             var grant=admission.verify(b.plan());assertThat(grant.planSha256()).isEqualTo(b.plan().sha256());assertThat(server.requests).hasSize(14).allMatch(s->s.startsWith("GET "));
             assertThatThrownBy(()->b.clients().openBound(b.scope(),b.binding())).isInstanceOf(ExecutionClusterClients.Problem.class);
-            assertThatThrownBy(()->b.clients().openRuntimeRead(b.scope(),b.binding(),b.plan(),"network-system","cni-agent","/api/v1/secrets")).isInstanceOf(ExecutionClusterClients.Problem.class);
             var foreign=(ObjectNode)json.readTree(b.plan().canonicalJson());((ObjectNode)foreign.path("policy")).put("namespace","foreign");
-            assertThatThrownBy(()->b.clients().openRuntimeRead(b.scope(),b.binding(),prepared(foreign),"network-system","cni-agent","/api/v1/namespaces/foreign")).isInstanceOf(ExecutionClusterClients.Problem.class);
-            try(var session=b.clients().openRuntimeRead(b.scope(),b.binding(),b.plan(),"network-system","cni-agent","/api/v1/nodes?limit=33")){
+            assertThatThrownBy(()->b.clients().openRuntimeReadBatch(b.scope(),b.binding(),prepared(foreign),"network-system","cni-agent")).isInstanceOf(ExecutionClusterClients.Problem.class);
+            try(var session=b.clients().openRuntimeReadBatch(b.scope(),b.binding(),b.plan(),"network-system","cni-agent")){
                 for(String url:List.of("/api/v1/nodes?limit=99","/api/v1/nodes?limit=33&continue=extra","/api/v1/secrets"))assertThatThrownBy(()->session.client().getHttpClient().newCall(new Request.Builder().url(server.origin()+url).build()).execute()).isInstanceOf(IOException.class);
                 assertThatThrownBy(()->session.client().getHttpClient().newCall(new Request.Builder().url(server.origin()+"/api/v1/nodes?limit=33").delete().build()).execute()).isInstanceOf(IOException.class);
             }
@@ -227,7 +227,7 @@ class SignedRuntimeAdmissionTest {
     @Test void inspectionAndLegacyWorkerGrantsNeverInheritRuntimeReadAuthority() throws Exception {
         try(var server=new Server()){
             var b=bound(server,List.of("READ","STOP","PREPARE","METRICS","ACTIVATE","RECOVER"));
-            assertThatThrownBy(()->b.clients().openRuntimeRead(b.scope(),b.binding(),b.plan(),"network-system","cni-agent","/api/v1/nodes?limit=33")).isInstanceOf(ExecutionClusterClients.Problem.class);assertThat(server.requests).isEmpty();
+            assertThatThrownBy(()->b.clients().openRuntimeReadBatch(b.scope(),b.binding(),b.plan(),"network-system","cni-agent")).isInstanceOf(ExecutionClusterClients.Problem.class);assertThat(server.requests).isEmpty();
         }
     }
     @Test void preflightDistinguishesExpiredFromValidityTooShortAndDetectsActiveProbeEgressPolicy() throws Exception {

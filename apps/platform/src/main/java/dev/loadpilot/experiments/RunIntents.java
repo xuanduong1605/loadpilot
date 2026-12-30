@@ -1,5 +1,6 @@
 package dev.loadpilot.experiments;
 
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.scenarios.ScenarioStore;
 import dev.loadpilot.targets.TargetStore;
 import jakarta.validation.constraints.*;
@@ -50,21 +51,24 @@ public class RunIntents {
                             SELECT 1 FROM experiment_run_monitor m
                             WHERE m.run_id=r.id AND NOT m.finished AND m.attempts>0
                         ) THEN 'EVALUATING' ELSE 'UNEVALUATED' END) AS verdict,
-                    COALESCE(r.display_name,s.display_name) AS effective_name
+                    COALESCE(r.display_name,s.display_name) AS effective_name,
+                    o.id operation_id,o.kind operation_kind,o.status operation_status
                 FROM experiment_run r JOIN experiment_attempt a ON a.run_id=r.id
                 JOIN experiment_input_snapshot s ON s.id=r.snapshot_id
                 LEFT JOIN experiment_measurement_verdict v ON v.run_id=r.id
-                WHERE r.id=? AND a.attempt_number=1
+                LEFT JOIN experiment_operation o ON o.attempt_id=a.id
+                WHERE r.id=? AND a.attempt_number=1 ORDER BY o.created_at,o.id
                 """,
                 (row, index) -> new Run(row.getObject("id", UUID.class), row.getObject("snapshot_id", UUID.class), row.getObject("target_id", UUID.class),
                         row.getObject("request_key", UUID.class), RunLifecycle.Status.valueOf(row.getString("status")), row.getLong("revision"),
                         row.getObject("deadline_at", OffsetDateTime.class), row.getObject("attempt_id", UUID.class), row.getObject("shard_id", UUID.class),
-                        row.getString("worker_name"), row.getInt("maximum_seconds"), List.of(), row.getString("verdict"), row.getString("worker_uid"), row.getString("worker_state"),
+                        row.getString("worker_name"), row.getInt("maximum_seconds"),
+                        row.getObject("operation_id") == null ? List.of() : List.of(new Operation(row.getObject("operation_id", UUID.class), row.getString("operation_kind"), row.getString("operation_status"))), row.getString("verdict"), row.getString("worker_uid"), row.getString("worker_state"),
                         row.getString("effective_name"), row.getObject("repeat_of_run_id", UUID.class), row.getString("activation_release")), id);
         if (rows.isEmpty()) throw new ExperimentDrafts.Problem(404, "Experiment run not found.");
         var run = rows.getFirst();
-        var operations = db.query("SELECT * FROM experiment_operation WHERE attempt_id=? ORDER BY created_at,id",
-                (row, index) -> new Operation(row.getObject("id", UUID.class), row.getString("kind"), row.getString("status")), run.attemptId());
+        if (rows.size() == 1) return run;
+        var operations = rows.stream().flatMap(row -> row.operations().stream()).toList();
         return new Run(run.id(), run.snapshotId(), run.targetId(), run.requestKey(), run.status(), run.revision(), run.deadlineAt(), run.attemptId(), run.shardId(), run.workerName(), run.maximumSeconds(), operations, run.verdict(), run.workerUid(), run.workerState(), run.displayName(), run.repeatOfRunId(), run.activationRelease());
     }
     /** Internal reservation for a future preflighted adapter. API cannot invoke it while no adapter exists. */
@@ -115,18 +119,15 @@ public class RunIntents {
         audit(actor,"RUN_RESERVED",id);
         return get(id);
     }
-    public boolean hasActiveOrUnresolvedRun(UUID targetId) {
-        return Boolean.TRUE.equals(db.queryForObject("""
-            SELECT EXISTS (SELECT 1 FROM experiment_run r WHERE r.target_id=?
-                AND (r.status IN ('QUEUED','SUBMITTING','RUNNING','STOPPING','RECOVERY_REQUIRED') OR %s))
-            """.formatted(WorkerRecoveryStore.UNVERIFIED_RESOURCES),Boolean.class,targetId));
+    /** SQL condition on experiment_run r: the run is active, or its worker resources are not confirmed removed. */
+    public static final String ACTIVE_OR_UNRESOLVED="(r.status IN ('QUEUED','SUBMITTING','RUNNING','STOPPING','RECOVERY_REQUIRED') OR "
+            +WorkerRecoveryStore.UNVERIFIED_RESOURCES+")";
+    public boolean hasActiveOrUnresolvedRun(UUID targetId) {return hasActiveOrUnresolvedRun(db,targetId);}
+    public static boolean hasActiveOrUnresolvedRun(JdbcTemplate db,UUID targetId) {
+        return Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS (SELECT 1 FROM experiment_run r WHERE r.target_id=? AND "+ACTIVE_OR_UNRESOLVED+")",Boolean.class,targetId));
     }
     public boolean hasActiveOrUnresolvedRunInNamespace(String namespace) {
-        return Boolean.TRUE.equals(db.queryForObject("""
-            SELECT EXISTS (SELECT 1 FROM experiment_run r JOIN registered_target t ON t.id=r.target_id
-                WHERE t.namespace=?
-                AND (r.status IN ('QUEUED','SUBMITTING','RUNNING','STOPPING','RECOVERY_REQUIRED') OR %s))
-            """.formatted(WorkerRecoveryStore.UNVERIFIED_RESOURCES),Boolean.class,namespace));
+        return Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS (SELECT 1 FROM experiment_run r JOIN registered_target t ON t.id=r.target_id WHERE t.namespace=? AND "+ACTIVE_OR_UNRESOLVED+")",Boolean.class,namespace));
     }
     private UUID runForSnapshot(UUID snapshotId) {
         return db.queryForList("SELECT id FROM experiment_run WHERE snapshot_id=? ORDER BY created_at DESC LIMIT 1", UUID.class, snapshotId).stream().findFirst().orElse(null);
@@ -146,9 +147,7 @@ public class RunIntents {
     private void verifyScope(ExperimentSnapshots.Inputs input) {
         var target = targets.forReview(input.target().id());
         if (target.archivedAt() != null || target.revision() != input.target().revision()) throw new ExperimentDrafts.Problem(409, "Target changed after review. Review a new snapshot.");
-        if (Boolean.TRUE.equals(db.queryForObject(
-                "SELECT EXISTS (SELECT 1 FROM project WHERE namespace = ? AND production_locked = TRUE)",
-                Boolean.class, target.namespace()))) {
+        if (TargetStore.productionLocked(db, target.namespace())) {
             throw new ExperimentDrafts.Problem(409, "This project has production lock enabled. Unlock it in Projects before starting an experiment.");
         }
         var script = input.scenario().script();
@@ -170,9 +169,7 @@ public class RunIntents {
     @Transactional(readOnly=true) public UUID findRequest(UUID key){return db.queryForList("SELECT id FROM experiment_run WHERE request_key=?",UUID.class,key).stream().findFirst().orElse(null);}
     @Transactional public Run abortExecution(UUID id){
         var run=lock(id);if(run.status().terminal() || run.status()==RunLifecycle.Status.STOPPING)return run;
-        db.update("UPDATE experiment_run SET status='STOPPING',stop_reason='EXECUTION',revision=revision+1,updated_at=clock_timestamp() WHERE id=?",id);
-        db.update("INSERT INTO experiment_operation(id,attempt_id,kind,status) VALUES (?,?,'STOP','PENDING') ON CONFLICT (attempt_id,kind) DO NOTHING",UUID.randomUUID(),run.attemptId());
-        audit("start-coordinator","RUN_EXECUTION_ABORT_REQUESTED",id);return get(id);
+        return end(run,RunLifecycle.Status.STOPPING,"EXECUTION","start-coordinator","RUN_EXECUTION_ABORT_REQUESTED");
     }
     @Transactional public Run claimSubmission(UUID id) {
         var run=lock(id);
@@ -197,20 +194,21 @@ public class RunIntents {
         int seconds=snapshots.get(run.snapshotId()).inputs().executionBounds().startupTimeoutSeconds();
         boolean expired=Boolean.TRUE.equals(db.queryForObject("SELECT submission_started_at + ? * INTERVAL '1 second' <= clock_timestamp() AND startup_observed_at IS NULL FROM experiment_attempt WHERE id=?",Boolean.class,seconds,run.attemptId()));
         if(!expired) return run;
-        db.update("UPDATE experiment_run SET status='STOPPING',stop_reason='STARTUP',revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",id);
-        db.update("INSERT INTO experiment_operation(id,attempt_id,kind,status) VALUES (?,?,'STOP','PENDING') ON CONFLICT (attempt_id,kind) DO NOTHING",UUID.randomUUID(),run.attemptId());
-        audit("run-monitor","RUN_STARTUP_UNCONFIRMED",id);
-        return get(id);
+        return end(run,RunLifecycle.Status.STOPPING,"STARTUP","run-monitor","RUN_STARTUP_UNCONFIRMED");
     }
     @Transactional public Run stop(UUID id,String actor) {
         var run=lock(id); var next=run.status().requestStop();
         if(next==run.status()) return run;
-        db.update("UPDATE experiment_run SET status=?,stop_reason='USER',revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",next.name(),id);
-        if(next==RunLifecycle.Status.CANCELLED)
-            db.update("UPDATE experiment_operation SET status='CANCELLED',updated_at=CURRENT_TIMESTAMP WHERE attempt_id=? AND kind='SUBMIT'",run.attemptId());
-        else db.update("INSERT INTO experiment_operation(id,attempt_id,kind,status) VALUES (?,?,'STOP','PENDING') ON CONFLICT (attempt_id,kind) DO NOTHING",UUID.randomUUID(),run.attemptId());
-        audit(actor,"RUN_STOP_REQUESTED",id);
-        return get(id);
+        return end(run,next,"USER",actor,"RUN_STOP_REQUESTED");
+    }
+    /** A run that never submitted ends at once. Any other run needs a confirmed worker stop. */
+    private Run end(Run run,RunLifecycle.Status next,String reason,String actor,String action) {
+        db.update("UPDATE experiment_run SET status=?,stop_reason=?,revision=revision+1,updated_at=clock_timestamp() WHERE id=?",next.name(),reason,run.id());
+        if(next==RunLifecycle.Status.STOPPING)
+            db.update("INSERT INTO experiment_operation(id,attempt_id,kind,status) VALUES (?,?,'STOP','PENDING') ON CONFLICT (attempt_id,kind) DO NOTHING",UUID.randomUUID(),run.attemptId());
+        else db.update("UPDATE experiment_operation SET status='CANCELLED',updated_at=clock_timestamp() WHERE attempt_id=? AND kind='SUBMIT'",run.attemptId());
+        audit(actor,action,run.id());
+        return get(run.id());
     }
     /** Uses the database clock; a missed deadline never proves that a worker terminated. */
     @Transactional public Run enforceDeadline(UUID id) {
@@ -218,14 +216,9 @@ public class RunIntents {
         if(run.status().terminal() || run.status()==RunLifecycle.Status.STOPPING ||
                 !Boolean.TRUE.equals(db.queryForObject("SELECT deadline_at <= clock_timestamp() FROM experiment_run WHERE id=?",Boolean.class,id))) return run;
         var next=run.status()==RunLifecycle.Status.QUEUED?RunLifecycle.Status.FAILED:RunLifecycle.Status.STOPPING;
-        db.update("UPDATE experiment_run SET status=?,stop_reason='DEADLINE',revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",next.name(),id);
-        if(next==RunLifecycle.Status.FAILED)
-            db.update("UPDATE experiment_operation SET status='CANCELLED',updated_at=CURRENT_TIMESTAMP WHERE attempt_id=? AND kind='SUBMIT'",run.attemptId());
-        else db.update("INSERT INTO experiment_operation(id,attempt_id,kind,status) VALUES (?,?,'STOP','PENDING') ON CONFLICT (attempt_id,kind) DO NOTHING",UUID.randomUUID(),run.attemptId());
-        audit("run-monitor","RUN_DEADLINE_EXPIRED",id);
-        return get(id);
+        return end(run,next,"DEADLINE","run-monitor","RUN_DEADLINE_EXPIRED");
     }
     private void audit(String actor,String action,UUID id) {
-        db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES (?,?,'EXPERIMENT',?,'SUCCESS')",actor,action,id);
+        AuditLog.record(db, actor, action, "EXPERIMENT", id);
     }
 }

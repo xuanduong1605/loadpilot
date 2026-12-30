@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
 import dev.loadpilot.experiments.RuntimeProbeScopeApi;
 import dev.loadpilot.integrations.ConnectionStore;
+import dev.loadpilot.shared.Sha256;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -88,8 +89,8 @@ public final class RuntimeProbeCommand {
         try{
             if(review==null || review.executionAvailable() || review.maximumEvidenceValiditySeconds()<1 || review.maximumEvidenceValiditySeconds()>604800 || review.inputsCanonicalJson()==null || review.inputsCanonicalJson().getBytes(StandardCharsets.UTF_8).length>524288)throw denied();
             var source=review.sourcePlan();SignedRuntimeEvidence.profile(source,json);var plan=json.readTree(source.canonicalJson());var inputs=json.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(review.inputsCanonicalJson());
-            if(!K6PlanEnvelope.hash(review.inputsCanonicalJson()).equals(plan.path("snapshotSha256").asText()) || !"experiment-input-v5".equals(inputs.path("schemaVersion").asText()) || !"SINGLE_RUN".equals(inputs.path("mode").asText()) || !inputs.path("target").path("id").equals(plan.path("clusterBinding").path("targetId")))throw denied();
-            var script=inputs.path("scenario").path("script");if(!script.path("approved").asBoolean() || !plan.path("scriptSha256").asText().equals(script.path("sha256").asText()) || !K6PlanEnvelope.hash(script.path("source").asText()).equals(script.path("sha256").asText()) || !script.path("source").equals(plan.path("files").path("data").path("scenario.js")))throw denied();return inputs.path("target").path("baseUrl").asText();
+            if(!Sha256.hex(review.inputsCanonicalJson()).equals(plan.path("snapshotSha256").asText()) || !"experiment-input-v5".equals(inputs.path("schemaVersion").asText()) || !"SINGLE_RUN".equals(inputs.path("mode").asText()) || !inputs.path("target").path("id").equals(plan.path("clusterBinding").path("targetId")))throw denied();
+            var script=inputs.path("scenario").path("script");if(!script.path("approved").asBoolean() || !plan.path("scriptSha256").asText().equals(script.path("sha256").asText()) || !Sha256.hex(script.path("source").asText()).equals(script.path("sha256").asText()) || !script.path("source").equals(plan.path("files").path("data").path("scenario.js")))throw denied();return inputs.path("target").path("baseUrl").asText();
         }catch(Exception invalid){throw denied();}
     }
     private static byte[] read(Path path,int maximum) throws Exception{if(Files.isSymbolicLink(path) || !Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS))throw denied();try(var input=Files.newInputStream(path)){byte[] bytes=input.readNBytes(maximum+1);if(bytes.length==0 || bytes.length>maximum)throw denied();return bytes;}}

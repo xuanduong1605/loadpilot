@@ -115,12 +115,15 @@ public class RunStarts {
                     ? "TRUST_CONFIG_INVALID" : null;
             return new Readiness(gate, message, existingRunId, null, null, false, null, null, failureKind, null, null);
         }
-        var worker = checkWorker(snapshotId);
+        var snapshot = snapshots.get(snapshotId);
+        var worker = workers.check(snapshot.inputs().target().id());
         if (worker.state() != WorkerCredentialVerifier.State.READY)
             return new Readiness(Gate.WORKER_CONNECTION_NOT_READY, worker.message(), null, worker.state(), worker.tokenExpiresAt(), worker.expiringSoon(), null, null);
+        boolean sourceVerified = false;
         if (sourcePolicy != null) {
             try {
-                sourcePolicy.verify(snapshots.get(snapshotId).inputs());
+                sourcePolicy.verify(snapshot.inputs());
+                sourceVerified = true;
             } catch (ExecutionSourcePolicy.Violation violation) {
                 return new Readiness(Gate.INVALID_SCRIPT_POLICY, violation.getMessage(), null, worker.state(),
                         worker.tokenExpiresAt(), worker.expiringSoon(), null, null,
@@ -138,8 +141,8 @@ public class RunStarts {
         Integer verifiedNodes = null;
         if (probeScope != null && admission.checksProfileOnReadiness()) {
             try {
-                var review = probeScope.review(snapshotId);
-                var preflight = admission.preflight(review.sourcePlan());
+                var plan = probeScope.preparePreflightPlan(snapshot, !sourceVerified);
+                var preflight = admission.preflight(plan);
                 profileHash = preflight.profileSha256();
                 evidenceValidUntil = preflight.validUntil();
                 runBudgetDeadline = preflight.runBudgetDeadline();
@@ -194,7 +197,8 @@ public class RunStarts {
         if (!repeat && existing != null) {
             return runs.reserve(input, actor); // Replays same requestKey or returns 409 under the reservation lock.
         }
-        var worker = checkWorker(input.snapshotId());
+        var snapshot = snapshots.get(input.snapshotId());
+        var worker = workers.check(snapshot.inputs().target().id());
         if (worker.state() != WorkerCredentialVerifier.State.READY) {
             HttpRequestLog.recordReason("WORKER_" + worker.state().name());
             throw new Unavailable(Gate.WORKER_CONNECTION_NOT_READY, worker.message());
@@ -202,8 +206,8 @@ public class RunStarts {
         if (probeScope != null && admission.checksProfileOnReadiness()) {
             RuntimeAdmission.Preflight preflight;
             try {
-                var review = probeScope.review(input.snapshotId());
-                preflight = admission.preflight(review.sourcePlan());
+                var plan = probeScope.preparePreflightPlan(snapshot, true);
+                preflight = admission.preflight(plan);
             } catch (ExperimentDrafts.Problem | ExecutionClusterClients.Problem problem) {
                 throw problem;
             } catch (RuntimeException unavailable) {
@@ -234,8 +238,5 @@ public class RunStarts {
         } catch (RuntimeException unconfigured) {
             return false;
         }
-    }
-    private WorkerCredentialVerifier.Check checkWorker(UUID snapshotId) {
-        return workers.check(snapshots.get(snapshotId).inputs().target().id());
     }
 }

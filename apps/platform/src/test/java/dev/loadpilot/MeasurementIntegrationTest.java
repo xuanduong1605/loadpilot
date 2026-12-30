@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.loadpilot.experiments.*;
 import dev.loadpilot.measurements.*;
 import dev.loadpilot.scenarios.*;
+import dev.loadpilot.shared.Sha256;
 import dev.loadpilot.targets.*;
 import java.time.Instant;
 import java.util.*;
@@ -105,7 +106,7 @@ class MeasurementIntegrationTest {
         // The same evidence was Insufficient data under slo-eval-v1. Store that row as an old release would have.
         var row = db.queryForMap("SELECT evidence_json, verdict_json FROM experiment_measurement_verdict WHERE run_id = ?", run.id());
         String oldVerdict = ((String) row.get("verdict_json")).replace("slo-eval-v2", "slo-eval-v1").replaceFirst("\"outcome\":\"FAIL\"", "\"outcome\":\"INSUFFICIENT_DATA\"");
-        String hash = dev.loadpilot.integrations.k6.K6PlanEnvelope.hash(run.id() + "|" + run.attemptId() + "|" + run.snapshotId()
+        String hash = Sha256.hex(run.id() + "|" + run.attemptId() + "|" + run.snapshotId()
                 + "|slo-eval-v1|INSUFFICIENT_DATA|" + row.get("evidence_json") + "|" + oldVerdict);
         db.update("UPDATE experiment_measurement_verdict SET algorithm_version='slo-eval-v1', outcome='INSUFFICIENT_DATA', verdict_json=?, sha256=? WHERE run_id=?",
                 oldVerdict, hash, run.id());

@@ -3,6 +3,7 @@ package dev.loadpilot.integrations.k6;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.*;
+import dev.loadpilot.shared.Sha256;
 import java.util.*;
 import okhttp3.Request;
 
@@ -95,7 +96,7 @@ public final class KubernetesRuntimeState {
                 cniPods.add(clean(pod,mapper));
             }
             if(!covered.equals(nodeNames))throw SignedRuntimeEvidence.denied();normalized.put("cniPods",sorted(cniPods,mapper));
-            var json=mapper.copy().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);return K6PlanEnvelope.hash(json.writeValueAsString(normalized));
+            var json=mapper.copy().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);return Sha256.hex(json.writeValueAsString(normalized));
         }catch(RuntimeAdmission.Rejection rejected){throw rejected;}
         catch(Exception invalid){throw new RuntimeAdmission.Rejection("RUNTIME_STATE_CHANGED","Cluster runtime state does not match the signed probe baseline.");}
     }

@@ -1,6 +1,7 @@
 package dev.loadpilot.targets;
 
 import dev.loadpilot.audit.TargetAudit;
+import dev.loadpilot.experiments.RunIntents;
 import java.net.URI;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -35,6 +36,11 @@ public class TargetStore {
                 mapper, limit, offset), database.queryForObject("SELECT count(*) FROM registered_target" + where, Long.class), offset, limit);
     }
 
+    /** Every active service of one namespace. */
+    public List<Target> activeInNamespace(String namespace) {
+        return database.query("SELECT * FROM registered_target WHERE namespace=? AND archived_at IS NULL ORDER BY created_at DESC, id", mapper, namespace);
+    }
+
     public Target get(UUID id) {
         return database.query("SELECT * FROM registered_target WHERE id=?", mapper, id).stream().findFirst()
                 .orElseThrow(() -> new TargetProblem(404, "TARGET_NOT_FOUND", "System not found."));
@@ -57,17 +63,10 @@ public class TargetStore {
 
     private String reference(String value) { return value == null || value.isBlank() ? null : value.trim(); }
 
-    private boolean hasActiveOrUnresolvedRun(UUID id) {
-        return Boolean.TRUE.equals(database.queryForObject("""
-                SELECT EXISTS (
-                    SELECT 1 FROM experiment_run r WHERE r.target_id = ?
-                      AND (r.status IN ('QUEUED','SUBMITTING','RUNNING','STOPPING','RECOVERY_REQUIRED')
-                        OR EXISTS (SELECT 1 FROM experiment_execution_plan p
-                                   JOIN experiment_worker_preparation w ON w.plan_id = p.id
-                                   LEFT JOIN experiment_resource_recovery c ON c.preparation_id = w.id
-                                   WHERE p.run_id = r.id AND c.absence_verified_at IS NULL))
-                )
-                """, Boolean.class, id));
+    /** Projects marked as production refuse experiments and workload changes. */
+    public static boolean productionLocked(JdbcTemplate database, String namespace) {
+        return Boolean.TRUE.equals(database.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM project WHERE namespace = ? AND production_locked = TRUE)", Boolean.class, namespace));
     }
 
     private void ensureProject(String namespace) {
@@ -95,7 +94,7 @@ public class TargetStore {
         if (input.revision() == null) throw TargetProblem.invalid("revision");
         database.queryForList("SELECT id FROM registered_target WHERE id=? FOR UPDATE", UUID.class, id);
         Target previous = get(id);
-        if (!previous.namespace().equals(input.namespace()) && hasActiveOrUnresolvedRun(id)) {
+        if (!previous.namespace().equals(input.namespace()) && RunIntents.hasActiveOrUnresolvedRun(database, id)) {
             throw new TargetProblem(409, "TARGET_IN_USE", "Wait for active or unresolved runs to finish before changing a service namespace.");
         }
         if (id.toString().equals(previous.credentialRef()) && (!Objects.equals(reference(input.credentialRef()), previous.credentialRef())
@@ -123,7 +122,7 @@ public class TargetStore {
         database.queryForList("SELECT id FROM registered_target WHERE id=? FOR UPDATE", UUID.class, id);
         Target previous = get(id);
         if (previous.archivedAt() != null) return previous;
-        if (hasActiveOrUnresolvedRun(id)) {
+        if (RunIntents.hasActiveOrUnresolvedRun(database, id)) {
             throw new TargetProblem(409, "TARGET_IN_USE", "Wait for active or unresolved runs to finish before archiving this service.");
         }
         int updated = database.update("UPDATE registered_target SET archived_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP,revision=revision+1 WHERE id=? AND revision=? AND archived_at IS NULL", id, revision);

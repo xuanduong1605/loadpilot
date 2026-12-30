@@ -6,6 +6,7 @@ import dev.loadpilot.integrations.k6.K6JobPlan;
 import dev.loadpilot.integrations.k6.K6PlanEnvelope;
 import dev.loadpilot.integrations.k6.ExecutionClusterClients;
 import dev.loadpilot.scenarios.*;
+import dev.loadpilot.shared.Sha256;
 import jakarta.validation.Validation;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -138,7 +139,7 @@ class K6JobPlanTest {
         var envelopes=new K6PlanEnvelope(json,Validation.buildDefaultValidatorFactory().getValidator());
         var first=envelopes.prepare(f.snapshot(),f.ticket(),policy,destination,now);
         assertThat(envelopes.prepare(f.snapshot(),f.ticket(),policy,destination,now.plusSeconds(1))).isEqualTo(first);
-        assertThat(K6PlanEnvelope.hash(first.canonicalJson())).isEqualTo(first.sha256());
+        assertThat(Sha256.hex(first.canonicalJson())).isEqualTo(first.sha256());
         var body=json.readTree(first.canonicalJson());
         assertThat(body.path("plannerVersion").asText()).isEqualTo("job-planner-v7");
         assertThat(body.path("workerClock").path("version").asText()).isEqualTo("worker-clock-v1");

@@ -1,5 +1,6 @@
 package dev.loadpilot.experiments;
 
+import dev.loadpilot.audit.AuditLog;
 import dev.loadpilot.integrations.k6.*;
 import java.time.OffsetDateTime;
 import java.util.*;
@@ -94,5 +95,5 @@ public class WorkerRecoveryStore {
         }
         db.update("UPDATE experiment_start_workflow SET state=CASE WHEN ?='FAILED' THEN 'FAILED' ELSE 'HALTED' END,reason='STOP_REQUESTED',lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE run_id=? AND state IN ('RECOVERY_REQUIRED','DISPATCHING','OBSERVING')",run.status().name(),id);
     }
-    private void audit(String action,UUID run){db.update("INSERT INTO access_audit(actor,action,object_type,object_id,outcome) VALUES ('resource-recovery',?,'EXPERIMENT',?,'SUCCESS')",action,run);}
+    private void audit(String action,UUID run){AuditLog.record(db, "resource-recovery", action, "EXPERIMENT", run);}
 }
