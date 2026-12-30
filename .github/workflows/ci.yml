@@ -124,6 +124,8 @@ jobs:
       VPS_USER: ${{ vars.VPS_USER || 'deploy' }}
       VPS_SSH_PORT: ${{ vars.VPS_SSH_PORT || '22' }}
       VPS_PUBLIC_URL: ${{ vars.VPS_PUBLIC_URL }}
+      # Only for a host behind a tunnel, for example http://127.0.0.1:8088.
+      VPS_LOCAL_ORIGIN: ${{ vars.VPS_LOCAL_ORIGIN }}
     steps:
       - name: Download tested release
         uses: actions/download-artifact@v8
@@ -138,6 +140,7 @@ jobs:
           [[ "$VPS_PUBLIC_URL" =~ ^(http|https)://[A-Za-z0-9][A-Za-z0-9.-]*(:([0-9]{1,5}))?$ ]]
           public_port=${BASH_REMATCH[3]}
           if [[ -n "$public_port" ]]; then ((10#$public_port >= 1 && 10#$public_port <= 65535)); fi
+          [[ -z "$VPS_LOCAL_ORIGIN" || "$VPS_LOCAL_ORIGIN" =~ ^http://127\.0\.0\.1:[0-9]{1,5}$ ]]
           [[ ! "$VPS_HOST $VPS_USER $VPS_PUBLIC_URL" =~ REPLACE|example\.(com|org|net) ]]
       - name: Verify tested release
         env:
@@ -148,6 +151,14 @@ jobs:
           test -f release/platform.jar && test -f release/deploy-vps.sh
           tar -tzf release/web.tar.gz | awk '/^\// || /(^|\/)\.\.(\/|$)/ || /\\/ || /^[A-Za-z]:/ {bad=1} END {exit bad}'
           tar -tvzf release/web.tar.gz | awk 'substr($0,1,1) !~ /[d-]/ {bad=1} END {exit bad}'
+      - name: Join the private network
+        if: vars.DEPLOY_OVER_TAILSCALE == 'true'
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          ping: ${{ vars.VPS_HOST }}
       - name: Install SSH identity
         env:
           SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
@@ -164,7 +175,7 @@ jobs:
           release_id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           tar -C release -czf release.tgz .
           scp -P "$VPS_SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 release.tgz "$VPS_USER@$VPS_HOST:/opt/loadpilot/incoming/$release_id.tgz"
-          ssh -p "$VPS_SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "$VPS_USER@$VPS_HOST" "umask 022; mkdir /opt/loadpilot/releases/$release_id && tar -xzf /opt/loadpilot/incoming/$release_id.tgz -C /opt/loadpilot/releases/$release_id --no-same-owner && env LOADPILOT_ALLOW_APP_ROLLBACK=true LOADPILOT_PUBLIC_URL='$VPS_PUBLIC_URL' bash /opt/loadpilot/releases/$release_id/deploy-vps.sh /opt/loadpilot/releases/$release_id"
+          ssh -p "$VPS_SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "$VPS_USER@$VPS_HOST" "umask 022; mkdir /opt/loadpilot/releases/$release_id && tar -xzf /opt/loadpilot/incoming/$release_id.tgz -C /opt/loadpilot/releases/$release_id --no-same-owner && env LOADPILOT_ALLOW_APP_ROLLBACK=true LOADPILOT_PUBLIC_URL='$VPS_PUBLIC_URL' LOADPILOT_LOCAL_ORIGIN='$VPS_LOCAL_ORIGIN' bash /opt/loadpilot/releases/$release_id/deploy-vps.sh /opt/loadpilot/releases/$release_id"
       - name: Verify public frontend and API routes
         run: |
           expected=$(cat release/COMMIT)

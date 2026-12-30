@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploy a trusted release on the native VPS. No build or database restore here.
+# Deploy a trusted release on the native host (VPS or laptop). No build or database restore here.
 set -Eeuo pipefail
 umask 077
 root=/opt/loadpilot
@@ -17,7 +17,17 @@ if [[ -z "$health_port" ]]; then
 fi
 ((10#$health_port >= 1 && 10#$health_port <= 65535)) || { echo 'Invalid public HTTP(S) port' >&2; exit 1; }
 # Preserve Host and HTTPS certificate/SNI checks while connecting locally.
+local_url=$public_url
 local_route=(--noproxy '*' --connect-to "$health_host:$health_port:127.0.0.1:$health_port")
+backend_health=(--noproxy '*' http://127.0.0.1:8080/actuator/health)
+# Behind a tunnel nothing listens on the public port here, so check the loopback site directly.
+if [[ -n "${LOADPILOT_LOCAL_ORIGIN:-}" ]]; then
+  [[ "$LOADPILOT_LOCAL_ORIGIN" =~ ^http://127\.0\.0\.1:[0-9]{1,5}$ ]] || { echo 'Expected a local origin such as http://127.0.0.1:8088' >&2; exit 1; }
+  local_url=$LOADPILOT_LOCAL_ORIGIN
+  local_route=(--noproxy '*' --header "Host: $health_host")
+  # The backend may use another port on this host; its Nginx site knows which one.
+  backend_health=("${local_route[@]}" "$local_url/healthz")
+fi
 attempts=${LOADPILOT_HEALTH_ATTEMPTS:-30}
 interval=${LOADPILOT_HEALTH_INTERVAL:-2}
 [[ "$attempts" =~ ^[0-9]+$ && "$interval" =~ ^[0-9]+$ ]] && ((attempts >= 1 && attempts <= 60 && interval <= 10)) || exit 1
@@ -45,10 +55,10 @@ healthy() {
   local expected=$1
   for ((attempt=1; attempt<=attempts; attempt++)); do
     if systemctl is-active --quiet loadpilot.service \
-      && curl --fail --silent --max-time 3 http://127.0.0.1:8080/actuator/health | jq -e '.status == "UP"' >/dev/null \
-      && [[ $(curl --fail --silent --max-time 5 "${local_route[@]}" "$public_url/.well-known/loadpilot-release") == "$expected" ]] \
-      && curl --fail --silent --max-time 5 "${local_route[@]}" "$public_url/login/" >/dev/null \
-      && [[ $(curl --silent --max-time 5 --output /dev/null --write-out '%{http_code}' "${local_route[@]}" "$public_url/api/status") == 401 ]]; then
+      && curl --fail --silent --max-time 3 "${backend_health[@]}" | jq -e '.status == "UP"' >/dev/null \
+      && [[ $(curl --fail --silent --max-time 5 "${local_route[@]}" "$local_url/.well-known/loadpilot-release") == "$expected" ]] \
+      && curl --fail --silent --max-time 5 "${local_route[@]}" "$local_url/login/" >/dev/null \
+      && [[ $(curl --silent --max-time 5 --output /dev/null --write-out '%{http_code}' "${local_route[@]}" "$local_url/api/status") == 401 ]]; then
       return 0
     fi
     sleep "$interval"

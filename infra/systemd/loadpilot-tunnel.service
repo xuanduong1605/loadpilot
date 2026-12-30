@@ -1,0 +1,22 @@
+# Publishes the loopback Nginx site through Cloudflare Tunnel. No inbound port is opened.
+# Needs a system user named cloudflared and /etc/cloudflared/loadpilot.yml.
+[Unit]
+Description=Loadpilot Cloudflare Tunnel
+Wants=network-online.target
+After=network-online.target nginx.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=cloudflared
+Group=cloudflared
+ExecStart=/usr/bin/cloudflared --no-autoupdate --config /etc/cloudflared/loadpilot.yml tunnel run
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
